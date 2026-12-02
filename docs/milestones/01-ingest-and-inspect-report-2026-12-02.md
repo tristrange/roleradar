@@ -6,7 +6,8 @@ Implementer: Mistral (implementation owner per AGENTS.md). Reviewer: Codex.
 
 - Branch: `feat/m01-ingest-and-inspect` (from `main` @ `429ecb8`).
 - Implementation commit: `42dc91e8b4ae859404706536300b89c8dc51a0c0`; this report
-  is committed on top of it, so the branch head at handoff is the report commit.
+  is committed on top of it, plus an empty index-nudge commit and its revert (the
+  PR diff is identical to the report commit `51573dd`).
 - Not merged into `main`.
 
 Setup (all run from the repository root on the development Mac):
