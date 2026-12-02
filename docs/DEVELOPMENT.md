@@ -32,9 +32,10 @@ same Python 3.13 and PostgreSQL 17 as local.
    ```
 
    Ingest exit codes: `0` completed, `1` partial or failed (earlier committed
-   pages are preserved), `2` disabled or unknown source/scope or usage error
-   (zero requests), `3` another ingestion run holds the database lock, `4` the
-   source's `min_run_interval_seconds` cadence has not elapsed (zero requests;
+   pages are preserved), `2` disabled, unknown source/scope, unregistered
+   provider `kind`, or other usage/config error (zero requests), `3` another
+   ingestion run holds the database lock, `4` the source's
+   `min_run_interval_seconds` cadence has not elapsed (zero requests;
    enforced per source across ALL scopes, e.g. Jobicy's one pass per hour).
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the

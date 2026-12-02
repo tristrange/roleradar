@@ -25,6 +25,7 @@ from roleradar.domain import (
     InvalidResponseError,
     ObservationPage,
     PermanentRequestError,
+    RunBudgetExceededError,
     SearchScope,
     ThrottledError,
     TransportError,
@@ -190,6 +191,11 @@ class IngestionService:
     ) -> RunResult:
         start = self._monotonic()
         budget = self._http.run_budget_seconds
+        # Let the provider's request pacing see the remaining run budget, so a
+        # source-level minimum interval can never sleep past the budget.
+        set_budget = getattr(provider, "set_remaining_budget", None)
+        if callable(set_budget):
+            set_budget(lambda: budget - (self._monotonic() - start))
         timeout = httpx.Timeout(
             self._http.read_timeout_seconds, connect=self._http.connect_timeout_seconds
         )
@@ -317,6 +323,9 @@ class IngestionService:
             try:
                 page = provider.fetch_page(client, scope, position, page_size)
                 return page, None, retries
+            except RunBudgetExceededError:
+                # Pacing hit the run budget; no request is sent past it.
+                return None, "run_budget_exceeded", retries
             except (ThrottledError, TransportError) as exc:
                 retries += 1
                 wait = 0.5 * (2 ** (attempt - 1)) + random.uniform(0, 0.25)

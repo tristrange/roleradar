@@ -5,8 +5,9 @@ Commands:
   roleradar serve [--host H] [--port P]
 
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
-source/scope, or usage error, 3 another ingestion run holds the lock, 4 the
-source's run cadence has not elapsed yet (no requests were made).
+source/scope, unregistered provider kind, or other usage/config error, 3
+another ingestion run holds the lock, 4 the source's run cadence has not
+elapsed yet (no requests were made).
 """
 
 from __future__ import annotations
@@ -79,7 +80,12 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
 
     engine = make_engine(config.database.url)
     try:
-        provider = build_provider(source_config)
+        try:
+            provider = build_provider(source_config)
+        except ValueError as exc:
+            # Unregistered provider kind: a configuration error, not a crash.
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         service = IngestionService(engine, config.http)
         try:
             result = service.run(

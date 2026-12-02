@@ -118,3 +118,13 @@ class InvalidResponseError(FetchError):
     """The response envelope is invalid. Fails the page; not retried."""
 
     kind = "invalid_response"
+
+
+class RunBudgetExceededError(FetchError):
+    """The run budget was exhausted before a request could be sent.
+
+    Raised by provider request pacing when the remaining run budget cannot
+    cover the source's minimum request interval. Not retried; stops the run.
+    """
+
+    kind = "run_budget_exceeded"

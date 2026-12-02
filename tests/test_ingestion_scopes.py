@@ -181,6 +181,51 @@ def test_ashby_board_run_persists_and_replays(
     assert replay.rows_inserted == 0 and replay.rows_updated == 2
 
 
+def test_provider_pacing_never_exceeds_run_budget(
+    engine: Engine, http_budgets: HttpBudgets
+) -> None:
+    """A 60s source interval with a 20s run budget: the second request's pacing
+    wait is capped by the remaining budget and no request is sent past it."""
+    from roleradar.config import HttpBudgets as _HB
+
+    cfg = SourceConfig(
+        **{**make_source_config("freehire").__dict__, "min_request_interval_seconds": 60.0}
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500, text="{}")
+
+    transport = httpx.MockTransport(handler)
+    budgets = _HB(
+        connect_timeout_seconds=5.0,
+        read_timeout_seconds=15.0,
+        attempts_per_page=3,
+        run_budget_seconds=20.0,
+    )
+    clock = FakeClock()
+    now = [datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)]
+    service = IngestionService(
+        engine,
+        budgets,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        now=lambda: now[0],
+        client_factory=lambda **kwargs: httpx.Client(transport=transport, **kwargs),
+    )
+    result = service.run(
+        FreehireProvider(cfg, sleep=clock.sleep, monotonic=clock.monotonic), cfg, 3, 3
+    )
+    assert result.stop_reason == "run_budget_exceeded"
+    assert result.pages_committed == 0
+    assert result.outcome is RunOutcome.FAILED
+    # Only the first request was sent; the second pacing wait would have
+    # slept past the 20s budget, so the run stopped instead.
+    assert len(requests) == 1
+    assert result.elapsed_ms <= 20_000
+
+
 def test_ashby_malformed_board_is_partial_but_persists_valid_rows(
     engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker
 ) -> None:

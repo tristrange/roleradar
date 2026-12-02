@@ -24,6 +24,14 @@ base_url = "https://off.test/api"
 page_size = 5
 [sources.off.scopes.default]
 q = "x"
+
+[sources.weird]
+kind = "no-such-kind"
+enabled = true
+base_url = "https://weird.test/api"
+page_size = 5
+[sources.weird.scopes.default]
+q = "x"
 """
 
 
@@ -56,3 +64,12 @@ def test_unknown_scope_exits_2(tmp_path: Path) -> None:
         )
         == 2
     )
+
+
+def test_unknown_provider_kind_exits_2_without_traceback(tmp_path: Path, capsys) -> None:
+    # An enabled source with an unregistered kind is a configuration error:
+    # exit 2 with a clear message, not an uncaught ValueError traceback.
+    assert main(["--config", str(write_config(tmp_path)), "ingest", "--source", "weird"]) == 2
+    captured = capsys.readouterr()
+    assert "no adapter registered for kind 'no-such-kind'" in captured.err
+    assert "Traceback" not in captured.err

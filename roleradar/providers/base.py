@@ -18,6 +18,7 @@ from roleradar.config import SourceConfig
 from roleradar.domain import (
     ObservationPage,
     PermanentRequestError,
+    RunBudgetExceededError,
     SearchScope,
     ThrottledError,
     TransportError,
@@ -46,7 +47,10 @@ class MinIntervalGate:
     """Enforces a source's minimum delay between requests.
 
     The interval belongs to the provider instance (one per run), so it paces
-    every request of that source regardless of the selected search scope.
+    every request of that source regardless of the selected search scope. The
+    runner installs a remaining-budget hook (`set_remaining_budget`), and the
+    pacing wait is capped by it: pacing never sleeps past the run budget, and
+    no request is sent once the budget is exhausted.
     """
 
     def __init__(
@@ -60,15 +64,28 @@ class MinIntervalGate:
         self._sleep = sleep
         self._monotonic = monotonic
         self._last: float | None = None
+        self._remaining: Callable[[], float] | None = None
+
+    def set_remaining_budget(self, remaining: Callable[[], float] | None) -> None:
+        """Runner hook: seconds left in the run budget, or None if unknown."""
+        self._remaining = remaining
 
     def respect(self) -> None:
         now = self._monotonic()
         if self._last is not None and self._min > 0:
             wait = self._min - (now - self._last)
+            if self._remaining is not None:
+                wait = min(wait, max(0.0, self._remaining()))
             if wait > 0:
                 self._sleep(wait)
                 now = self._monotonic()
-        self._last = now
+            self._last = now
+            if self._remaining is not None and self._remaining() <= 0:
+                # Recheck after the pacing wait: do not send a request once
+                # the run budget is exhausted.
+                raise RunBudgetExceededError("run budget exhausted during request pacing")
+        else:
+            self._last = now
 
 
 ProviderFactory = Callable[..., Provider]

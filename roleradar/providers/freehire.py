@@ -9,6 +9,7 @@ it drops parameters; RoleRadar does not rely on ignored parameters.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -54,6 +55,10 @@ class FreehireProvider:
         self._gate = MinIntervalGate(
             config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
         )
+
+    def set_remaining_budget(self, remaining: Callable[[], float]) -> None:
+        """Runner hook: seconds left in the run budget; pacing stays within it."""
+        self._gate.set_remaining_budget(remaining)
 
     def fetch_page(
         self,

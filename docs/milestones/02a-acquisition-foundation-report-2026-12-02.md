@@ -72,3 +72,10 @@ API spot checks (`uv run roleradar serve`, loopback): `/jobs?source=...` totals 
 - **Live-verified scope count is smaller than configured scope count by design:** Jobicy allows one automated pass per hour, so only `eu-anywhere-engineering` was run live; `denmark-all` is exercised by the hourly scheduled passes from M02D onward. Freehire ran all three scopes (6 requests).
 - Teton's board grew between the research probe (4 jobs) and the live run (39 listed jobs) the same day — board content changes; the run record and `first_observed_at` preserve what was seen.
 - Open question for review: whether the cadence guard should also apply to manual replays of the *same* scope (currently yes, when configured — Jobicy's fair use counts a pass as a pass; a `--force` flag could be added if manual replay needs an override).
+
+## Addendum — PR #3 review fixes (2026-12-02, after Codex review of `7ff25b8`)
+
+Both P2 findings were fixed; the suite grew from 81 to 87 tests (`87 passed`; ruff format/check and mypy strict still clean):
+
+1. **Unknown provider kind is a CLI configuration error.** `build_provider`'s `ValueError` is now caught at the CLI boundary: exit code 2 with a clear message and zero requests, instead of a traceback. New `test_unknown_provider_kind_exits_2_without_traceback`.
+2. **Provider pacing stays inside the run budget.** `MinIntervalGate` (shared by freehire/jobicy/ashby) accepts a remaining-budget hook installed by the runner (`set_remaining_budget` on each provider); the pacing wait is capped by the remaining run budget and, after the wait, the gate raises the new non-retryable `RunBudgetExceededError` instead of letting a request go out past the budget. The service maps it to `stop_reason=run_budget_exceeded` without retry. New `tests/test_pacing.py` (capped wait, raise-on-exhausted, uncapped without hook, normal within budget) and `test_provider_pacing_never_exceeds_run_budget` (60 s source interval vs 20 s run budget: one request sent, run stops `run_budget_exceeded`, elapsed ≤ budget).
