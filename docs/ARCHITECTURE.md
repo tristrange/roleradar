@@ -59,9 +59,11 @@ M01 runs sources sequentially. A session-scoped PostgreSQL advisory lock on a de
 
 Track what the source proved. A search result is a listing observation. Failed calls, limited pages, arbitrary filters, and rolling windows give no basis for marking an occurrence missing. A complete authoritative board can support a missing observation and recheck. An explicit status response can verify availability for that occurrence. Only evidence about the underlying vacancy can confirm canonical closure. Provider expiry can suppress provider content from active views without asserting canonical closure.
 
-## Remote work and ranking
+## Location, eligibility, and ranking
 
 Represent work mode and eligibility independently. Work mode can be remote, hybrid, onsite, or unknown. Denmark eligibility can be eligible, ineligible, or unknown, with source evidence and the basis used to decide. Keep countries, regions, and time-zone restrictions separately when available. Resolve conflicting requirements conservatively. A provider's Denmark filter is a discovery signal.
+
+The local feed applies the configured municipality list to normalized workplace evidence. Keep that list independent of acquisition filters, which can return a wider set of candidates. [Product scope](PRODUCT.md#the-job-search).
 
 Build an explainable baseline before model inference. Match role, seniority and experience claims, eligibility, and required versus preferred skills. Later, compare lexical search and ranking with a local model on the same held-out examples. Cache enrichment by vacancy content revision, model, and prompt or schema version. Deduplicate first and send only data permitted by the source and user. Store derived claims with evidence and their version.
 
