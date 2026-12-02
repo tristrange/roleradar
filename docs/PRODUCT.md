@@ -16,9 +16,11 @@ The first milestone lets the owner fetch a small current sample, read source and
 
 Later, the owner can save and dismiss vacancies, track applications, and compare the requirements with an editable experience profile. Ranking explains both the matches and the evidence gaps. Source performance and market summaries show their date range, coverage, and denominators.
 
-## Private app and portfolio demo
+## Public code and private data
 
-Keep the job search app private. Plan a public portfolio demo with synthetic vacancies, profile data, and application records. Run it independently of the private database and provider credentials.
+Publish source code, documentation, tests, synthetic fixtures, and example configuration in the public repository. Keep the single-user job search instance private, including live vacancy data, credentials, the owner's profile and CV, application history, and any logs or backups that contain this data.
+
+Plan a public portfolio demo with synthetic vacancies, profile data, and application records. Run it independently of the private instance. Revisit authentication, data isolation, and provider terms before adding users or sharing live listings.
 
 ## Open operational decisions
 

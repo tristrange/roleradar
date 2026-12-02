@@ -19,6 +19,8 @@ Run the formatter check, lint, type check, and pytest using the locked project e
 
 Ordinary tests and CI use synthetic provider responses and make no external provider calls. Run the live probe explicitly when verifying provider availability, schema, filters, authentication, rate behavior, or costs. Record request shape, scope, outcome, and safe counts in the source register. Respect the provider's request and retention rules.
 
+Review public PR text, screenshots, and CI logs and artifacts for live provider content, secrets, and personal data. Use synthetic records in examples and screenshots. Report live checks with request shapes, aggregate counts, and sanitized failures. [GitHub repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+
 ## Hand a milestone back
 
 Branch from the reviewed base and keep changes scoped to the milestone. Run the brief's acceptance checks and add a dated completion report next to the brief. Include exact commands, test results, safe live counts, and outstanding dependencies. Preserve local databases and existing workspace changes. Use the [agent instructions](../AGENTS.md) to route architecture and scope decisions.

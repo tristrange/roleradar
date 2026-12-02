@@ -2,6 +2,8 @@
 
 RoleRadar is a personal job intelligence platform for finding software, AI, machine learning, and data engineering vacancies around Copenhagen or available remotely from Denmark. It brings listings together, preserves where they came from, and will help surface roles suited to someone with limited professional experience.
 
+The code is public. The job-search instance and its live data are private. The planned portfolio demo uses synthetic data. [Product and data boundaries](docs/PRODUCT.md#public-code-and-private-data).
+
 The repository is at the architecture stage. The first implementation milestone will ingest and inspect real vacancies with a local database, CLI, and read-only API.
 
 | Start here | Use it to |
