@@ -1,2 +1,17 @@
-# roleradar
-Multi-source job intelligence platform for automated vacancy discovery, deduplication and personalized job matching.
+# RoleRadar
+
+RoleRadar is a personal job intelligence platform for finding software, AI, machine learning, and data engineering vacancies around Copenhagen or available remotely from Denmark. It brings listings together, preserves where they came from, and will help surface roles suited to someone with limited professional experience.
+
+The repository is at the architecture stage. The first implementation milestone will ingest and inspect real vacancies with a local database, CLI, and read-only API.
+
+| Start here | Use it to |
+| --- | --- |
+| [First implementation milestone](docs/milestones/01-ingest-and-inspect.md) | Build and verify the first working slice. |
+| [Product](docs/PRODUCT.md) | Understand the job search, feed behavior, and owner decisions. |
+| [Architecture](docs/ARCHITECTURE.md) | See how providers, vacancy identity, storage, and read clients fit together. |
+| [Source register](docs/SOURCES.md) | Check live probe results, provider terms, and the acquisition queue. |
+| [Roadmap](docs/ROADMAP.md) | See milestone order, dependencies, and exit criteria. |
+| [Development](docs/DEVELOPMENT.md) | Follow the local development and review workflow. |
+| [Agent instructions](AGENTS.md) | Find the context and rules for a milestone. |
+
+Architecture decisions live in [docs/decisions](docs/decisions/).
