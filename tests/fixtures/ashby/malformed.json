@@ -1,0 +1,43 @@
+{
+  "jobs": [
+    {
+      "id": "synthetic-uuid-3",
+      "title": "Unlisted Direct-Link Role",
+      "location": "Copenhagen",
+      "workplaceType": "Hybrid",
+      "isRemote": true,
+      "isListed": false,
+      "publishedAt": "2026-11-01T09:00:00Z",
+      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-3",
+      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-3/application"
+    },
+    {
+      "title": "Missing ID row",
+      "location": "Copenhagen"
+    },
+    "not-an-object",
+    {
+      "id": "synthetic-uuid-4",
+      "title": "Hybrid Role",
+      "location": "Copenhagen",
+      "workplaceType": "Hybrid",
+      "isRemote": true,
+      "isListed": true,
+      "publishedAt": "2026-11-30",
+      "jobUrl": "not-a-url",
+      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-4/application"
+    },
+    {
+      "id": "synthetic-uuid-5",
+      "title": "Valid Hybrid Role",
+      "location": "Copenhagen",
+      "workplaceType": "Hybrid",
+      "isRemote": true,
+      "isListed": true,
+      "publishedAt": "2026-11-30",
+      "address": {"postalAddress": {"addressLocality": "Copenhagen", "addressCountry": "Denmark"}},
+      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-5",
+      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-5/application"
+    }
+  ]
+}

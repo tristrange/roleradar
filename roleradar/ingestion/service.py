@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
@@ -33,11 +33,26 @@ from roleradar.ingestion.lock import IngestionLock, LockBusyError
 from roleradar.models import IngestionRun, RunOutcome, RunStatus
 from roleradar.providers.base import Provider
 
-__all__ = ["IngestionService", "LockBusyError", "RunResult", "SourceDisabledError"]
+__all__ = [
+    "IngestionService",
+    "LockBusyError",
+    "RunResult",
+    "SourceCadenceError",
+    "SourceDisabledError",
+]
 
 
 class SourceDisabledError(Exception):
     """The requested source is disabled in configuration. Zero requests are made."""
+
+
+class SourceCadenceError(Exception):
+    """A run for this source started too recently (source-level cadence).
+
+    Cadence is enforced per source across ALL named scopes, so provider rules
+    like Jobicy's one automated pass per hour hold no matter which scope runs.
+    Zero requests are made.
+    """
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,8 @@ class IngestionService:
         source_config: SourceConfig,
         max_pages: int,
         page_size: int | None = None,
+        *,
+        scope_name: str = "default",
     ) -> RunResult:
         if max_pages < 1:
             raise ValueError("max_pages must be >= 1")
@@ -97,19 +114,49 @@ class IngestionService:
         if not 1 <= size <= 100:
             raise ValueError("page_size must be between 1 and 100")
 
-        scope = SearchScope(source_key=source_config.source_key, params=dict(source_config.scope))
+        params = source_config.scope_params(scope_name)
+        scope = SearchScope(source_key=source_config.source_key, params=params)
         with IngestionLock(self._engine):
-            run_id = self._create_run(source_config.source_key, scope, max_pages, size)
+            self._check_cadence(source_config)
+            run_id = self._create_run(source_config.source_key, scope_name, scope, max_pages, size)
             return self._run_locked(provider, source_config, scope, run_id, max_pages, size)
 
+    def _check_cadence(self, source_config: SourceConfig) -> None:
+        """Refuse a run that starts within the source's run cadence (all scopes)."""
+        cadence = source_config.min_run_interval_seconds
+        if cadence <= 0:
+            return
+        session = self._session_factory()
+        try:
+            last_started = session.execute(
+                select(func.max(IngestionRun.started_at)).where(
+                    IngestionRun.source_key == source_config.source_key
+                )
+            ).scalar_one()
+        finally:
+            session.close()
+        if last_started is None:
+            return
+        elapsed = (self._now() - last_started).total_seconds()
+        if elapsed < cadence:
+            raise SourceCadenceError(
+                f"source {source_config.source_key!r}: last run started {elapsed:.0f}s ago; "
+                f"minimum run interval is {cadence:.0f}s across all scopes; no requests were made"
+            )
+
     def _create_run(
-        self, source_key: str, scope: SearchScope, max_pages: int, page_size: int
+        self, source_key: str, scope_name: str, scope: SearchScope, max_pages: int, page_size: int
     ) -> int:
         session = self._session_factory()
         try:
             run = IngestionRun(
                 source_key=source_key,
-                scope={"params": scope.params, "max_pages": max_pages, "page_size": page_size},
+                scope={
+                    "scope": scope_name,
+                    "params": scope.params,
+                    "max_pages": max_pages,
+                    "page_size": page_size,
+                },
                 status=RunStatus.RUNNING,
                 outcome=None,
                 stop_reason=None,

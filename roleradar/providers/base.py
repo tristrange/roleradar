@@ -42,22 +42,92 @@ SleepFn = Callable[[float], None]
 MonotonicFn = Callable[[], float]
 
 
+class MinIntervalGate:
+    """Enforces a source's minimum delay between requests.
+
+    The interval belongs to the provider instance (one per run), so it paces
+    every request of that source regardless of the selected search scope.
+    """
+
+    def __init__(
+        self,
+        min_interval_seconds: float,
+        *,
+        sleep: SleepFn,
+        monotonic: MonotonicFn,
+    ) -> None:
+        self._min = max(0.0, min_interval_seconds)
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._last: float | None = None
+
+    def respect(self) -> None:
+        now = self._monotonic()
+        if self._last is not None and self._min > 0:
+            wait = self._min - (now - self._last)
+            if wait > 0:
+                self._sleep(wait)
+                now = self._monotonic()
+        self._last = now
+
+
+ProviderFactory = Callable[..., Provider]
+
+_PROVIDER_FACTORIES: dict[str, ProviderFactory] = {}
+
+
+def register_provider(kind: str) -> Callable[[ProviderFactory], ProviderFactory]:
+    """Register an adapter factory under a provider kind."""
+
+    def decorator(factory: ProviderFactory) -> ProviderFactory:
+        _PROVIDER_FACTORIES[kind] = factory
+        return factory
+
+    return decorator
+
+
+@register_provider("freehire")
+def _freehire_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.freehire import FreehireProvider
+
+    return FreehireProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("jobicy")
+def _jobicy_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.jobicy import JobicyProvider
+
+    return JobicyProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("ashby")
+def _ashby_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.ashby import AshbyProvider
+
+    return AshbyProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
 def build_provider(
     source_config: SourceConfig,
     *,
     sleep: SleepFn = time.sleep,
     monotonic: MonotonicFn = time.monotonic,
 ) -> Provider:
-    """Construct the adapter for a configured source."""
-    if source_config.source_key == "freehire":
-        from roleradar.providers.freehire import FreehireProvider
-
-        return FreehireProvider(source_config)
-    if source_config.source_key == "jobicy":
-        from roleradar.providers.jobicy import JobicyProvider
-
-        return JobicyProvider(source_config, sleep=sleep, monotonic=monotonic)
-    raise ValueError(f"no adapter registered for source: {source_config.source_key!r}")
+    """Construct the adapter for a configured source via the kind registry."""
+    kind = source_config.provider_kind
+    try:
+        factory = _PROVIDER_FACTORIES[kind]
+    except KeyError:
+        raise ValueError(
+            f"no adapter registered for kind {kind!r} (source {source_config.source_key!r})"
+        ) from None
+    return factory(source_config, sleep=sleep, monotonic=monotonic)
 
 
 def is_http_url(value: object) -> bool:
