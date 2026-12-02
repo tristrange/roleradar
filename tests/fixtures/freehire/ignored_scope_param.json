@@ -1,0 +1,12 @@
+{
+  "data": [
+    {
+      "public_slug": "synthetic-ignored-scope-008",
+      "title": "Row From Ignored Scope",
+      "company": "Example ApS",
+      "work_mode": "onsite",
+      "posted_at": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "meta": {"total": 1, "limit": 3, "offset": 0, "ignored_params": ["source_type", "page"]}
+}

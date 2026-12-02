@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "source": "comeet",
+      "title": "Row Without Slug",
+      "company": "Example ApS"
+    },
+    {
+      "public_slug": "synthetic-valid-row-006",
+      "title": "Valid Row In Mixed Page",
+      "company": "DataWorks",
+      "location": "Copenhagen",
+      "work_mode": "onsite",
+      "apply_url": "https://freehire.me/api/v1/go/synthetic-valid-row-006?src=web",
+      "posted_at": "2026-12-01T00:00:00Z"
+    },
+    {
+      "public_slug": "synthetic-bad-url-007",
+      "title": "Row With Invalid Link",
+      "company": "DataWorks",
+      "url": "ftp://not-http.example.com/job",
+      "posted_at": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "meta": {"total": 5, "limit": 3, "offset": 0}
+}

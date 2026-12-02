@@ -1,0 +1,170 @@
+"""Test harness.
+
+Tests run against a disposable PostgreSQL database (same major as local and
+CI) pointed to by ROLERADAR_TEST_DATABASE_URL. All provider HTTP is mocked
+with synthetic fixtures; no test makes external calls.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import pytest
+from alembic.config import Config as AlembicConfig
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
+
+from alembic import command
+from roleradar.config import HttpBudgets, SourceConfig
+from roleradar.ingestion.service import IngestionService
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+TEST_DATABASE_URL = os.environ.get(
+    "ROLERADAR_TEST_DATABASE_URL",
+    "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test",
+)
+
+
+def load_fixture(*parts: str) -> str:
+    return (FIXTURES.joinpath(*parts)).read_text()
+
+
+@pytest.fixture(scope="session")
+def engine() -> Engine:
+    # Apply migrations to the disposable test database (idempotent at head).
+    alembic_cfg = AlembicConfig(str(Path(__file__).parent.parent / "alembic.ini"))
+    alembic_cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
+    command.upgrade(alembic_cfg, "head")
+    # lock_timeout turns a stuck test into an error instead of a hang.
+    eng = create_engine(
+        TEST_DATABASE_URL,
+        pool_pre_ping=True,
+        connect_args={"options": "-c lock_timeout=5000"},
+    )
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture()
+def session_factory(engine: Engine) -> sessionmaker:
+    with engine.begin() as conn:
+        conn.execute(
+            text("TRUNCATE ingestion_runs, source_occurrences, vacancies RESTART IDENTITY CASCADE")
+        )
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+@pytest.fixture()
+def http_budgets() -> HttpBudgets:
+    return HttpBudgets(
+        connect_timeout_seconds=5.0,
+        read_timeout_seconds=15.0,
+        attempts_per_page=3,
+        run_budget_seconds=90.0,
+    )
+
+
+def make_source_config(
+    source_key: str, *, enabled: bool = True, page_size: int = 3
+) -> SourceConfig:
+    if source_key == "freehire":
+        scope = {
+            "cities": "Copenhagen",
+            "q": "software",
+            "work_mode": "onsite,hybrid",
+            "source_type": "ats,company",
+            "sort": "posted_at",
+            "order": "desc",
+        }
+        base_url = "https://freehire.test/api/v1/jobs/search"
+    else:
+        scope = {"geo": "denmark", "industry": "engineering"}
+        base_url = "https://jobicy.test/api/jobs"
+    return SourceConfig(
+        source_key=source_key,
+        enabled=enabled,
+        base_url=base_url,
+        page_size=page_size,
+        display_name=source_key.capitalize(),
+        site_url=f"https://{source_key}.test",
+        scope=scope,
+        min_request_interval_seconds=1.0 if source_key == "jobicy" else 0.0,
+    )
+
+
+class FakeClock:
+    """Controllable monotonic clock and sleep for budget/retry tests."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def make_service(
+    engine: Engine,
+    http_budgets: HttpBudgets,
+    transport: httpx.MockTransport,
+    *,
+    clock: FakeClock | None = None,
+) -> IngestionService:
+    clock = clock or FakeClock()
+    return IngestionService(
+        engine,
+        http_budgets,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        client_factory=lambda **kwargs: httpx.Client(transport=transport, **kwargs),
+    )
+
+
+def paged_transport(
+    pages: dict[str, str],
+    *,
+    first_key: str = "0",
+    request_log: list[httpx.Request] | None = None,
+    scripted: list[Callable[[httpx.Request, int], httpx.Response]] | None = None,
+) -> httpx.MockTransport:
+    """Mock transport that serves fixture bodies keyed by page position.
+
+    `pages` maps a position value (freehire offset, jobicy cursor) to a JSON
+    body. The first page is served for the initial request (no position).
+    """
+    requests: list[httpx.Request] = request_log if request_log is not None else []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if scripted:
+            return scripted[min(len(requests) - 1, len(scripted) - 1)](request, len(requests))
+        position = request.url.params.get("offset") or request.url.params.get("cursor") or first_key
+        body = pages.get(position)
+        if body is None:
+            return httpx.Response(404, json={"error": "unknown page"})
+        return httpx.Response(200, text=body)
+
+    return httpx.MockTransport(handler)
+
+
+def json_response(
+    body: str, status: int = 200, headers: dict[str, str] | None = None
+) -> httpx.Response:
+    return httpx.Response(status, text=body, headers=headers or {})
+
+
+def load_json(*parts: str) -> object:
+    return json.loads(load_fixture(*parts))

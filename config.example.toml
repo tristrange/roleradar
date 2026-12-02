@@ -1,0 +1,49 @@
+# RoleRadar example configuration. Copy to `config.toml` (git-ignored) and adjust.
+# The database URL can also be supplied with the ROLERADAR_DATABASE_URL environment
+# variable, which overrides [database] url below.
+
+[database]
+# Loopback-only local PostgreSQL (see compose.yaml).
+url = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar"
+
+[api]
+host = "127.0.0.1"
+port = 8000
+
+[http]
+# Finite budgets for one ingestion run.
+connect_timeout_seconds = 5.0
+read_timeout_seconds = 15.0
+attempts_per_page = 3
+run_budget_seconds = 90
+
+# Freehire: keyless public search API. Offset paging (`page` is ignored upstream;
+# RoleRadar always uses `offset`). Guest limits are far above this sample.
+[sources.freehire]
+enabled = true
+base_url = "https://freehire.me/api/v1/jobs/search"
+page_size = 5
+display_name = "Freehire"
+site_url = "https://freehire.me"
+# Discovery scope for the bounded sample. These are run data, not identity.
+[sources.freehire.scope]
+cities = "Copenhagen"
+q = "software"
+work_mode = "onsite,hybrid"
+source_type = "ats,company"
+sort = "posted_at"
+order = "desc"
+
+# Jobicy: keyless public feed API. Cursor paging with `nextCursor`. Jobicy asks
+# for at most one automated pass per hour and honors Retry-After; RoleRadar
+# additionally keeps a one-second minimum between requests within a pass.
+[sources.jobicy]
+enabled = true
+base_url = "https://jobicy.com/api/jobs"
+page_size = 5
+min_request_interval_seconds = 1.0
+display_name = "Jobicy"
+site_url = "https://jobicy.com"
+[sources.jobicy.scope]
+geo = "denmark"
+industry = "engineering"

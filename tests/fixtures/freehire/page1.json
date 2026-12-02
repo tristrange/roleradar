@@ -1,0 +1,37 @@
+{
+  "data": [
+    {
+      "public_slug": "synthetic-data-engineer-example-aps-004",
+      "source": "comeet",
+      "external_id": "exampleaps/004",
+      "url": "https://ats.example.com/jobs/004",
+      "apply_url": "https://freehire.me/api/v1/go/synthetic-data-engineer-example-aps-004?src=web",
+      "title": "Data Engineer",
+      "company": "Example ApS",
+      "location": "Copenhagen",
+      "countries": ["dk"],
+      "work_mode": "hybrid",
+      "engagement": ["Full-time"],
+      "remote": false,
+      "posted_at": "2026-11-28T12:00:00Z",
+      "closed_at": null
+    },
+    {
+      "public_slug": "synthetic-devops-engineer-dataworks-005",
+      "source": "ashby",
+      "external_id": "dataworks:def-456",
+      "url": "",
+      "apply_url": "https://freehire.me/api/v1/go/synthetic-devops-engineer-dataworks-005?src=web",
+      "title": "DevOps Engineer",
+      "company": "DataWorks",
+      "location": "Aarhus",
+      "countries": ["dk"],
+      "work_mode": "onsite",
+      "engagement": [],
+      "remote": false,
+      "posted_at": "2026-11-27T09:00:00Z",
+      "closed_at": null
+    }
+  ],
+  "meta": {"total": 5, "limit": 3, "offset": 3}
+}
