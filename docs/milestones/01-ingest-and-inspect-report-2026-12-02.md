@@ -129,6 +129,36 @@ and mocked; the only live results are the four bounded runs in section 2.
   `.pth` `UF_HIDDEN` and CPython 3.13.15 skips hidden `.pth` files; workaround
   documented in DEVELOPMENT.md. Linux CI is unaffected.
 - Open question for review: none blocking. Possible follow-ups: whether
-  `listing_url` should be populated for Freehire when `url` is empty (currently
+  `listing_url` should be populated for Freehare when `url` is empty (currently
   null and only the provider redirect `apply_url` is kept, per the register),
   and whether to persist provider `closed_at` as a claim for M03.
+
+## Addendum — PR #2 review fixes (2026-12-02, after Codex review of `51573dd`)
+
+All five P2 findings were fixed; the suite grew from 46 to 56 tests
+(`56 passed`; ruff format/check and mypy strict still clean):
+
+1. **Mixed pages are partial.** A run with `rows_rejected > 0` now finalizes as
+   `partial` (failure summary `rows_rejected:<n>`, counts only) and the CLI
+   exits nonzero, while valid observations stay committed.
+   `test_mixed_page_persists_valid_rows_and_marks_partial` updated accordingly.
+2. **Page-write failures finalize the run.** A database error during a page
+   commit rolls back that page, and the run is still finalized (`partial` if
+   earlier pages committed, else `failed`) with the sanitized summary
+   `page_write_failed` instead of being left `running`.
+   New `test_page_write_failure_finalizes_run_as_partial`.
+3. **Freehire ignored scope parameters fail the page.** If
+   `meta.ignored_params` contains any configured scope parameter (e.g.
+   `source_type`), the page raises `InvalidResponseError` instead of being
+   persisted as an observation of the requested scope. New fixture
+   `ignored_scope_param.json` plus tests for the ignored and tolerated cases.
+4. **Date-only parser is total.** Invalid calendar dates (e.g. `2026-02-30`)
+   return `None` like other unparseable values instead of raising.
+   New `tests/test_parsing.py`.
+5. **Each request is bounded by the remaining run budget.** Before every
+   attempt the runner checks the deadline and sets the client timeout to
+   `min(read_timeout, remaining)`, so a late transient failure cannot start a
+   full-timeout request past the budget. New
+   `test_each_request_is_bounded_by_remaining_run_budget` asserts the observed
+   per-request timeouts (15s then 10s against a 20s budget) and that no third
+   request is made.

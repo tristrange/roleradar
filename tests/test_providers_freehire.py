@@ -86,6 +86,27 @@ def test_invalid_envelope_fails_page() -> None:
         make_provider().fetch_page(make_client(transport), scope(), None, 3)
 
 
+def test_ignored_configured_scope_param_fails_page() -> None:
+    # The fixture's meta.ignored_params includes source_type, which the test
+    # scope configures: the page must not be persisted as an observation of
+    # the requested scope.
+    transport = paged_transport({"0": load_fixture("freehire", "ignored_scope_param.json")})
+    with pytest.raises(InvalidResponseError) as exc_info:
+        make_provider().fetch_page(make_client(transport), scope(), None, 3)
+    assert "source_type" in str(exc_info.value)
+
+
+def test_ignored_unconfigured_param_is_tolerated() -> None:
+    # `page` is ignored by the provider but not part of RoleRadar's scope, so
+    # the page remains valid (offset paging is what RoleRadar uses).
+    body = load_fixture("freehire", "ignored_scope_param.json").replace(
+        '"ignored_params": ["source_type", "page"]', '"ignored_params": ["page"]'
+    )
+    transport = paged_transport({"0": body})
+    page = make_provider().fetch_page(make_client(transport), scope(), None, 3)
+    assert len(page.observations) == 1
+
+
 def test_throttling_maps_retry_after() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "7"})

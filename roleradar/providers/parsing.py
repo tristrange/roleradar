@@ -19,7 +19,10 @@ def parse_instant(value: object) -> tuple[datetime, TimestampPrecision] | None:
     if not isinstance(value, str) or not value:
         return None
     if _DATE_ONLY.match(value):
-        parsed = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError:
+            return None
         return parsed, PRECISION_DAY
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))

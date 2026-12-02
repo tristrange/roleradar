@@ -58,9 +58,13 @@ class FreehireProvider:
             from roleradar.domain import InvalidResponseError
 
             raise InvalidResponseError("response is not valid JSON") from exc
-        return self._parse_page(payload, offset=offset, page_size=page_size)
+        return self._parse_page(
+            payload, scope_params=scope.params, offset=offset, page_size=page_size
+        )
 
-    def _parse_page(self, payload: Any, *, offset: int, page_size: int) -> ObservationPage:
+    def _parse_page(
+        self, payload: Any, *, scope_params: dict[str, str], offset: int, page_size: int
+    ) -> ObservationPage:
         from roleradar.domain import InvalidResponseError
 
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
@@ -70,6 +74,7 @@ class FreehireProvider:
         total: int | None = None
         if isinstance(meta, dict) and isinstance(meta.get("total"), int):
             total = meta["total"]
+        self._reject_ignored_scope_params(meta, scope_params)
 
         observations: list[SourceObservation] = []
         rejected: list[RejectedRow] = []
@@ -86,6 +91,29 @@ class FreehireProvider:
         return ObservationPage(
             observations=observations, rejected=rejected, next_position=next_position
         )
+
+    def _reject_ignored_scope_params(self, meta: Any, scope_params: dict[str, str]) -> None:
+        """Fail the page when the provider dropped a configured scope parameter.
+
+        The register notes that Freehire ignores some parameters (e.g. `page`);
+        if a parameter RoleRadar configured was ignored, the response is not an
+        observation of the requested scope and must not be persisted as one.
+        """
+        from roleradar.domain import InvalidResponseError
+
+        if not isinstance(meta, dict):
+            return
+        ignored = meta.get("ignored_params")
+        names: set[str] = set()
+        if isinstance(ignored, list):
+            names = {str(item) for item in ignored}
+        elif isinstance(ignored, dict):
+            names = {str(key) for key in ignored}
+        dropped = sorted(names & set(scope_params))
+        if dropped:
+            raise InvalidResponseError(
+                f"provider ignored configured scope parameters: {', '.join(dropped)}"
+            )
 
     def _map_row(self, row: Any, index: int) -> SourceObservation | str:
         if not isinstance(row, dict):

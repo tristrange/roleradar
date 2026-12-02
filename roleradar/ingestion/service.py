@@ -179,7 +179,14 @@ class IngestionService:
                     break
                 assert page is not None
 
-                counters = self._commit_page(source_config.source_key, run_id, page)
+                try:
+                    counters = self._commit_page(source_config.source_key, run_id, page)
+                except Exception:
+                    # The page rolled back; earlier committed pages stay usable.
+                    # Finalize the run below with the counters already committed.
+                    stop_reason = "page_write_failed"
+                    failure = "page_write_failed"
+                    break
                 pages_committed += 1
                 rows_seen += counters.rows_seen
                 rows_rejected += counters.rows_rejected
@@ -197,11 +204,15 @@ class IngestionService:
                     break
 
         elapsed_ms = int((self._monotonic() - start) * 1000)
-        outcome = (
-            RunOutcome.COMPLETED
-            if failure is None
-            else (RunOutcome.PARTIAL if pages_committed > 0 else RunOutcome.FAILED)
-        )
+        if failure is not None:
+            outcome = RunOutcome.PARTIAL if pages_committed > 0 else RunOutcome.FAILED
+        elif rows_rejected > 0:
+            # A mixed valid/rejected page persists the valid observations but
+            # makes the run partial: records were dropped.
+            outcome = RunOutcome.PARTIAL
+            failure = f"rows_rejected:{rows_rejected}"
+        else:
+            outcome = RunOutcome.COMPLETED
         self._finalize_run(
             run_id,
             outcome,
@@ -248,6 +259,14 @@ class IngestionService:
         retries = 0
         attempts = self._http.attempts_per_page
         for attempt in range(1, attempts + 1):
+            remaining = budget - (self._monotonic() - start)
+            if remaining <= 0:
+                return None, "run_budget_exceeded", retries
+            # Bound this request by what is left of the run budget.
+            client.timeout = httpx.Timeout(
+                min(self._http.read_timeout_seconds, remaining),
+                connect=min(self._http.connect_timeout_seconds, remaining),
+            )
             try:
                 page = provider.fetch_page(client, scope, position, page_size)
                 return page, None, retries

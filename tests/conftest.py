@@ -74,7 +74,14 @@ def make_source_config(
     source_key: str, *, enabled: bool = True, page_size: int = 3
 ) -> SourceConfig:
     if source_key == "freehire":
-        scope = {"cities": "Copenhagen", "q": "software", "sort": "posted_at", "order": "desc"}
+        scope = {
+            "cities": "Copenhagen",
+            "q": "software",
+            "work_mode": "onsite,hybrid",
+            "source_type": "ats,company",
+            "sort": "posted_at",
+            "order": "desc",
+        }
         base_url = "https://freehire.test/api/v1/jobs/search"
     else:
         scope = {"geo": "denmark", "industry": "engineering"}

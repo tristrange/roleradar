@@ -267,11 +267,21 @@ def test_mixed_page_persists_valid_rows_and_marks_partial(
         "3": load_fixture("freehire", "page1.json"),
     }
     result = run_freehire(engine, http_budgets, paged_transport(pages))
-    assert result.outcome is RunOutcome.COMPLETED
+    # A mixed valid/rejected page persists the valid rows but makes the run
+    # partial: records were dropped, so the CLI exits nonzero.
+    assert result.outcome is RunOutcome.PARTIAL
+    assert result.stop_reason == "exhausted"
+    assert result.failure_summary is not None and "rows_rejected:2" in result.failure_summary
     assert result.rows_seen == 5  # 3 + 2
     assert result.rows_rejected == 2
     assert result.rows_inserted == 3  # 1 valid + 2 from page 1
     assert counts(session_factory) == (3, 3)
+    with session_factory() as session:
+        run = session.execute(
+            select(IngestionRun).where(IngestionRun.id == result.run_id)
+        ).scalar_one()
+        assert run.status is RunStatus.FINISHED
+        assert run.outcome.value == "partial"
 
 
 def test_invalid_envelope_fails_run_before_any_commit(
@@ -406,6 +416,74 @@ def test_max_pages_bound_is_reported(engine, http_budgets, session_factory) -> N
     assert result.outcome is RunOutcome.COMPLETED
     assert result.stop_reason == "max_pages"
     assert result.pages_committed == 2
+
+
+def test_page_write_failure_finalizes_run_as_partial(
+    engine, http_budgets, session_factory, monkeypatch
+) -> None:
+    # A database error while committing page two must not leave the run
+    # 'running': the run is finalized as partial with page one preserved.
+    import roleradar.ingestion.service as service_module
+
+    pages = freehire_pages()
+    calls = {"n": 0}
+    real_apply_page = service_module.apply_page
+
+    def flaky_apply_page(session, source_key, page, observed_at):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("simulated database failure")
+        return real_apply_page(session, source_key, page, observed_at)
+
+    monkeypatch.setattr(service_module, "apply_page", flaky_apply_page)
+    result = run_freehire(engine, http_budgets, paged_transport(pages), max_pages=2)
+    assert result.outcome is RunOutcome.PARTIAL
+    assert result.stop_reason == "page_write_failed"
+    assert result.failure_summary == "page_write_failed"
+    assert result.pages_committed == 1
+    assert result.rows_inserted == 3
+    assert counts(session_factory) == (3, 3)  # first page preserved
+    with session_factory() as session:
+        run = session.execute(
+            select(IngestionRun).where(IngestionRun.id == result.run_id)
+        ).scalar_one()
+        assert run.status is RunStatus.FINISHED  # not left 'running'
+        assert run.outcome.value == "partial"
+        assert run.failure_summary == "page_write_failed"
+
+
+def test_each_request_is_bounded_by_remaining_run_budget(engine, session_factory) -> None:
+    from roleradar.config import HttpBudgets
+
+    budgets = HttpBudgets(
+        connect_timeout_seconds=5.0,
+        read_timeout_seconds=15.0,
+        attempts_per_page=3,
+        run_budget_seconds=20.0,
+    )
+    # Every response "takes" 10s of the fake clock; with a 20s budget the run
+    # may start a second request (10s remaining) but never a third.
+    big = load_fixture("freehire", "page0.json").replace('"total": 5', '"total": 500')
+    pages = {"0": big, "3": big.replace('"offset": 0', '"offset": 3')}
+    seen_timeouts: list[float] = []
+    clock = FakeClock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeout = request.extensions.get("timeout", {})
+        seen_timeouts.append(float(timeout.get("read", -1)))
+        clock.advance(10.0)  # simulate a slow response
+        position = request.url.params.get("offset", "0")
+        return httpx.Response(200, text=pages[position])
+
+    service = make_service(engine, budgets, httpx.MockTransport(handler), clock=clock)
+    result = service.run(freehire_provider(), make_source_config("freehire"), 5, 3)
+    assert result.stop_reason == "run_budget_exceeded"
+    assert result.outcome is RunOutcome.PARTIAL
+    assert result.pages_committed == 2
+    assert len(seen_timeouts) == 2  # no third request past the budget
+    # The second request was bounded by the remaining 10s, not the full 15s.
+    assert seen_timeouts[0] == 15.0
+    assert seen_timeouts[1] == 10.0
 
 
 # ---------------------------------------------------------------- isolation, lock, config
