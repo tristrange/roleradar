@@ -1,0 +1,133 @@
+# Milestone 01 completion report — 2026-12-02
+
+Implementer: Mistral (implementation owner per AGENTS.md). Reviewer: Codex.
+
+## 1. Branch, head, setup and verification commands, exact results
+
+- Branch: `feat/m01-ingest-and-inspect` (from `main` @ `429ecb8`).
+- Implementation commit: `42dc91e8b4ae859404706536300b89c8dc51a0c0`; this report
+  is committed on top of it, so the branch head at handoff is the report commit.
+- Not merged into `main`.
+
+Setup (all run from the repository root on the development Mac):
+
+```sh
+uv sync --locked                       # CPython 3.13.15, 44 locked packages
+docker compose up -d db                # postgres:17, bound to 127.0.0.1:5432
+uv run alembic upgrade head            # applies 0001_initial
+uv run alembic upgrade head            # no-op at head (idempotent)
+```
+
+Verification (exact results, 2026-12-02 UTC):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `uv run ruff format --check` | 36 files already formatted |
+| Lint | `uv run ruff check` | All checks passed |
+| Types | `uv run mypy` | Success: no issues found in 19 source files (strict) |
+| Tests | `uv run pytest` | 46 passed in ~0.6s (mocked providers, disposable PostgreSQL `roleradar_test`, no external calls) |
+| Clean DB | drop/create `roleradar_clean`, `alembic upgrade head` twice, `alembic current` | `0001_initial (head)`; second upgrade a no-op |
+| CI config | `.github/workflows/ci.yml` | Same Python 3.13 + PostgreSQL 17 service; runs format/lint/mypy, creates `roleradar_test`, upgrades twice, runs pytest. Not yet executed on GitHub (branch not pushed). |
+
+Test database setup used for the suite:
+
+```sh
+docker compose exec db psql -U roleradar -d postgres -c "CREATE DATABASE roleradar_test"
+ROLERADAR_TEST_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test uv run alembic upgrade head
+uv run pytest
+```
+
+## 2. Bounded live runs (real providers, local database only)
+
+Terms/access rechecked first on 2026-12-02 UTC: `https://freehire.me/terms` 200,
+`https://freehire.me/docs/api` 200, `https://jobicy.com/jobs-rss-feed` 200.
+Commands exactly as in the brief:
+
+```sh
+uv run roleradar ingest --source freehire --max-pages 2 --page-size 5
+uv run roleradar ingest --source jobicy --max-pages 2 --page-size 5
+uv run roleradar serve   # then the curl checks below
+```
+
+| Run | Source | Scope | Pages committed | Requests | Rows seen | Rejected | Inserted | Updated | Retries | Outcome / stop | Elapsed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | freehire | `cities=Copenhagen&q=software&work_mode=onsite,hybrid&source_type=ats,company&sort=posted_at&order=desc`, offsets 0,5, limit 5 | 2 | 2 | 10 | 0 | 10 | 0 | 0 | completed / max_pages | 452 ms |
+| 2 | jobicy | `geo=denmark&industry=engineering`, count 5, one `nextCursor` follow | 2 | 2 | 10 | 0 | 10 | 0 | 0 | completed / max_pages | 1161 ms (includes the enforced 1 s gap) |
+| 3 | freehire replay of run 1 | same | 2 | 2 | 10 | 0 | 0 | 10 | 0 | completed / max_pages | 324 ms |
+| 4 | jobicy replay of run 2 | same | 2 | 2 | 10 | 0 | 0 | 10 | 0 | completed / max_pages | 1131 ms |
+
+All pages HTTP 200; no 429, no `Retry-After`, no provider limit encountered
+(Freehire guest limit 300 req/min/IP and Jobicy 30 req/s + one pass/hour were
+not approached; 4 requests per provider in total, retries counted as requests).
+
+Aggregate location observations (from the local database, counts only):
+
+- freehire (10 occurrences): work mode 9 onsite / 1 hybrid / 0 remote; 8 of 10
+  displayed locations contain "Copenhagen" (the rest are out-of-area rows, as
+  the register already noted for city filters); 4 distinct geography-evidence
+  strings; 10 with `posted_at`, 0 with expiry; 0 verified.
+- jobicy (10 occurrences): work mode 10 remote (feed-level claim of the
+  remote-jobs endpoint); raw `jobGeo` category strings preserved per row (4
+  distinct values, e.g. Europe/EMEA/Anywhere-class labels); 10 with `pubDate`,
+  10 with `expiryDate`; 0 verified; `denmark_eligibility=unknown` on all rows
+  (the `geo=denmark` filter is a discovery signal only).
+
+API inspection over the live sample (`uv run roleradar serve`, loopback):
+
+```sh
+curl -fsS 'http://127.0.0.1:8000/jobs?source=freehire&limit=5'   # total 10, attribution + links per occurrence
+curl -fsS 'http://127.0.0.1:8000/jobs?source=jobicy&limit=5'     # total 10
+curl -fsS 'http://127.0.0.1:8000/ingestion-runs?limit=5'         # runs 1-4 as above
+curl 'http://127.0.0.1:8000/jobs/9999'                           # 404
+curl 'http://127.0.0.1:8000/jobs?limit=500'                      # 422
+```
+
+Each job response carries provider credit (`Freehire`/`https://freehire.me`,
+`Jobicy`/`https://jobicy.com`) as data, the original listing/apply links,
+`last_verified_at=null`, `denmark_eligibility=unknown` separate from
+`work_mode`, raw `geography_text`, and `provider_expiry_elapsed` distinct from
+observation times.
+
+## 3. Acceptance criteria
+
+| Criterion | Status | Evidence |
+| --- | --- | --- |
+| Fresh install | Met | `uv sync --locked` + `docker compose up -d db` + `alembic upgrade head` on a clean database; second upgrade no-op; `0001_initial (head)`. |
+| Live data | Met | Runs 1-2 persisted 10 uniquely identified real vacancies per source (see table); location evidence aggregated above; both providers reachable after recheck. |
+| Replay | Met | Deterministic: `test_replay_*` run each two-page synthetic source twice — second run inserts 0, stable IDs and first observations, changed title/links update only the expected occurrence. Live: runs 3-4 inserted 0 / updated 10. |
+| Identity | Met | `test_same_external_id_across_two_sources_is_two_occurrences`, `test_same_id_across_two_scopes_on_one_source_is_one_occurrence`, `test_same_title_distinct_ids_are_separate_vacancies`. |
+| Failure and concurrency | Met | Tests: 429+`Retry-After` retried, timeout retry exhaustion, malformed rows (partial), invalid envelope (failed), repeated cursor, second invocation under the lock (`LockBusyError`), stale `running` run reconciled to `failed/interrupted`, page-one success + page-two failure = partial with page one preserved and no closure asserted, run budget stops retries, page rollback via transaction per page. |
+| Inspection | Met | `tests/test_api.py`: three routes, stable `id desc` ordering, source filter, `limit` 1..100 / `offset` >= 0 (422 outside), 404 unknown id, attribution and source-specific links, nullable timestamps, work mode vs eligibility, `provider_expiry_elapsed`. |
+| Offline checks | Met locally | ruff format/check, mypy strict, 46 pytest, all against PostgreSQL 17; CI workflow mirrors this (execution on GitHub pending push). |
+| Safe changes | Met | `git diff` contains no live provider payloads (fixtures are synthetic, marked `synthetic-*`), no secrets, no local DB files; `config.toml`/`.env` git-ignored; disabled source makes zero requests (tested); server startup makes no network calls. |
+
+Mocked vs live: everything under `uv run pytest` and the fixtures is synthetic
+and mocked; the only live results are the four bounded runs in section 2.
+
+## 4. Owned decisions, deviations, and questions for review
+
+- Package layout is flat (`roleradar/`, not `src/roleradar/`) so `uv run`,
+  Alembic (`prepend_sys_path`), and pytest resolve the package without relying
+  on the editable-install `.pth` (see the macOS note in DEVELOPMENT.md).
+- Enums are stored as lowercase-value VARCHARs (`native_enum=False`,
+  `create_constraint=False`) rather than PostgreSQL enum types, keeping the
+  schema portable across database majors.
+- Jobicy work mode is recorded as `remote` from the feed's nature (the endpoint
+  is Jobicy's remote-jobs API); per-listing work mode is not stated by the
+  provider, and `geo=denmark` is not treated as eligibility. Flag if you want
+  it `unknown` instead.
+- Freehire `engagement[0]` is mapped to `employment_type` when present; the
+  live sample had empty `engagement`, so `employment_type` was null there.
+- Freehire `closed_at` is not processed in M01 (no closure signals are acted
+  on); provider `created_at`/`last_seen_at` are intentionally not persisted.
+- `provider_expiry_elapsed` is a computed response field (elapsed provider
+  expiry), kept separate from observation times; no closure is inferred.
+- Run records store scope as JSONB (search params + page bounds), per the
+  brief's "filters and pagination are run data".
+- One environment note (not a code issue): on this Mac, uv marks its editable
+  `.pth` `UF_HIDDEN` and CPython 3.13.15 skips hidden `.pth` files; workaround
+  documented in DEVELOPMENT.md. Linux CI is unaffected.
+- Open question for review: none blocking. Possible follow-ups: whether
+  `listing_url` should be populated for Freehire when `url` is empty (currently
+  null and only the provider redirect `apply_url` is kept, per the register),
+  and whether to persist provider `closed_at` as a claim for M03.
