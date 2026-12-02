@@ -22,8 +22,9 @@ run_budget_seconds = 90
 # RoleRadar always uses `offset`). Guest limits: 300 req/60 s per IP, plus an
 # nginx limit of 2 req/s per IP on requests carrying `offset` (hence the 0.5 s
 # request interval). `meta.ignored_params` must stay empty for configured params.
-# Named scopes live under [sources.freehire.scopes.<name>]; the legacy
-# [sources.freehire.scope] table below is the `default` scope.
+# Named scopes live under [sources.freehire.scopes.<name>]; `default` is used
+# when --scope is omitted. (A legacy [sources.freehire.scope] table would be
+# treated as the `default` scope.)
 # ---------------------------------------------------------------------------
 [sources.freehire]
 kind = "freehire"
@@ -35,7 +36,7 @@ display_name = "Freehire"
 site_url = "https://freehire.me"
 
 # Default scope: Copenhagen onsite/hybrid software roles (M01 smoke scope).
-[sources.freehire.scope]
+[sources.freehire.scopes.default]
 cities = "Copenhagen"
 q = "software"
 work_mode = "onsite,hybrid"
@@ -78,7 +79,7 @@ display_name = "Jobicy"
 site_url = "https://jobicy.com"
 
 # Default scope: remote roles eligible in Denmark, engineering (M01 smoke scope).
-[sources.jobicy.scope]
+[sources.jobicy.scopes.default]
 geo = "denmark"
 industry = "engineering"
 

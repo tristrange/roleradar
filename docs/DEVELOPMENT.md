@@ -23,9 +23,19 @@ same Python 3.13 and PostgreSQL 17 as local.
    uv run roleradar ingest --source jobicy --max-pages 2 --page-size 5
    ```
 
+   M02A adds named search scopes (`--scope NAME`, default `default`; scopes are
+   `[sources.<key>.scopes.<name>]` tables in the config) and board sources:
+
+   ```sh
+   uv run roleradar ingest --source freehire --scope remote-dk --max-pages 2 --page-size 10
+   uv run roleradar ingest --source ashby-teton --max-pages 2
+   ```
+
    Ingest exit codes: `0` completed, `1` partial or failed (earlier committed
-   pages are preserved), `2` disabled or unknown source (zero requests), `3`
-   another ingestion run holds the database lock.
+   pages are preserved), `2` disabled or unknown source/scope or usage error
+   (zero requests), `3` another ingestion run holds the database lock, `4` the
+   source's `min_run_interval_seconds` cadence has not elapsed (zero requests;
+   enforced per source across ALL scopes, e.g. Jobicy's one pass per hour).
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
