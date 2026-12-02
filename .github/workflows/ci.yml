@@ -1,0 +1,72 @@
+# CI for RoleRadar. Runs the offline checks only: formatter, lint, type check,
+# migrations on a clean PostgreSQL 17 (same major as local Compose), and the
+# complete pytest suite against a disposable database. No external provider
+# calls are made; tests use synthetic fixtures and mocked transports.
+name: ci
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: roleradar
+          POSTGRES_PASSWORD: roleradar
+          POSTGRES_DB: roleradar
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U roleradar -d roleradar"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=15
+    env:
+      ROLERADAR_TEST_DATABASE_URL: postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13 and the locked environment
+        run: uv sync --locked
+
+      - name: Format check
+        run: uv run ruff format --check
+
+      - name: Lint
+        run: uv run ruff check
+
+      - name: Type check
+        run: uv run mypy
+
+      - name: Create the disposable test database
+        run: |
+          uv run python - <<'PY'
+          import psycopg
+          with psycopg.connect(
+              "postgresql://roleradar:roleradar@127.0.0.1:5432/postgres", autocommit=True
+          ) as conn:
+              exists = conn.execute(
+                  "SELECT 1 FROM pg_database WHERE datname = 'roleradar_test'"
+              ).fetchone()
+              if not exists:
+                  conn.execute("CREATE DATABASE roleradar_test")
+          PY
+
+      - name: Apply migrations to a clean database (twice, idempotent at head)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic upgrade head
+          uv run alembic current
+
+      - name: Run the test suite
+        run: uv run pytest

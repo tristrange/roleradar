@@ -1,26 +1,91 @@
 # Development
 
-The initial checkout has documentation only. Milestone 01 adds the commands below and updates this guide with the actual setup and output. The architecture pass found uv and a working Docker Compose engine on the development Mac. The system Python is independent of the project's pinned runtime.
+Milestone 01 is implemented: one Python package (`roleradar/`) run by uv, a
+loopback-only PostgreSQL 17 via Docker Compose, an ingestion CLI, and a
+read-only FastAPI inspection API. CI (`.github/workflows/ci.yml`) runs the
+same Python 3.13 and PostgreSQL 17 as local.
 
-## Run locally after milestone 01
+## Run locally
 
 1. Install uv and a Docker engine with Compose.
-2. Run `uv sync --locked` from the repository root.
-3. Create and start the local PostgreSQL service using `docker compose up -d db`. Configure the local database URL from the committed example configuration.
-4. Run `uv run alembic upgrade head`.
-5. Run the two bounded live commands in [the milestone](milestones/01-ingest-and-inspect.md#implementation-sequence).
-6. Run `uv run roleradar serve`. Query the loopback API at `http://127.0.0.1:8000/jobs` or open its local OpenAPI documentation.
+2. Run `uv sync --locked` from the repository root. This pins Python 3.13
+   (`.python-version`) and creates `.venv/` with the locked dependencies.
+3. Run `docker compose up -d db`. The database binds to `127.0.0.1:5432` only.
+4. Configuration comes from `config.toml` (git-ignored; copy
+   `config.example.toml`) or `ROLERADAR_CONFIG`; the database URL can be
+   overridden with `ROLERADAR_DATABASE_URL`.
+5. Run `uv run alembic upgrade head`. Running it again at head is a no-op.
+6. Run the two bounded live commands from
+   [the milestone](milestones/01-ingest-and-inspect.md#implementation-sequence):
 
-Keep account credentials and local settings out of version control. Bind the database and API to loopback. Keep live sample data in the local database. Use the documented disposable setup to remove sample data when finished.
+   ```sh
+   uv run roleradar ingest --source freehire --max-pages 2 --page-size 5
+   uv run roleradar ingest --source jobicy --max-pages 2 --page-size 5
+   ```
+
+   Ingest exit codes: `0` completed, `1` partial or failed (earlier committed
+   pages are preserved), `2` disabled or unknown source (zero requests), `3`
+   another ingestion run holds the database lock.
+7. Run `uv run roleradar serve`. Query the loopback API at
+   `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
+   OpenAPI UI. The API makes no network calls on startup and never ingests.
+
+Keep account credentials and local settings out of version control. Bind the
+database and API to loopback. Keep live sample data in the local database. To
+remove sample data, drop and recreate the database
+(`docker compose exec db psql -U roleradar -d postgres -c "DROP DATABASE roleradar" -c "CREATE DATABASE roleradar"`)
+and re-run `uv run alembic upgrade head`.
 
 ## Verify a change
 
-Run the formatter check, lint, type check, and pytest using the locked project environment. Use a disposable PostgreSQL database for migration and persistence tests. Configure tests with a separate URL from the development database. Document a repeatable command to create this database and run the complete suite.
+```sh
+uv run ruff format --check
+uv run ruff check
+uv run mypy
+uv run pytest
+```
 
-Ordinary tests and CI use synthetic provider responses and make no external provider calls. Run the live probe explicitly when verifying provider availability, schema, filters, authentication, rate behavior, or costs. Record request shape, scope, outcome, and safe counts in the source register. Respect the provider's request and retention rules.
+Tests run against a disposable PostgreSQL database configured with
+`ROLERADAR_TEST_DATABASE_URL` (default
+`postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test`).
+Create it once and apply migrations before the suite:
 
-Review public PR text, screenshots, and CI logs and artifacts for live provider content, secrets, and personal data. Use synthetic records in examples and screenshots. Report live checks with request shapes, aggregate counts, and sanitized failures. [GitHub repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+```sh
+docker compose exec db psql -U roleradar -d postgres -c "CREATE DATABASE roleradar_test"
+ROLERADAR_TEST_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test \
+  uv run alembic upgrade head
+uv run pytest
+```
+
+The suite uses synthetic fixtures and mocked HTTP; it makes no external
+provider calls. CI repeats all of the above on PostgreSQL 17, including
+applying the migration twice on a clean database.
+
+Run the live probe explicitly when verifying provider availability, schema,
+filters, authentication, rate behavior, or costs. Record request shape, scope,
+outcome, and safe counts in the source register. Respect the provider's
+request and retention rules.
+
+Review public PR text, screenshots, and CI logs and artifacts for live
+provider content, secrets, and personal data. Use synthetic records in
+examples and screenshots. Report live checks with request shapes, aggregate
+counts, and sanitized failures. [GitHub repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings/managing-repository-settings/visibility).
+
+## macOS note: uv editable installs and CPython 3.13.15+
+
+On this Mac, uv marks its editable-install `.pth` file with the macOS
+`UF_HIDDEN` flag, and recent CPython 3.13 point releases skip hidden `.pth`
+files in `site.py`. The symptom is `ModuleNotFoundError: No module named
+'roleradar'` from `uv run roleradar ...` after uv reinstalls the project.
+Workarounds: `chflags nohidden .venv/lib/python3.13/site-packages/_editable_impl_roleradar.pth`
+after `uv sync`, or prefix commands with `PYTHONPATH=$PWD`. Linux CI is
+unaffected.
 
 ## Hand a milestone back
 
-Branch from the reviewed base and keep changes scoped to the milestone. Run the brief's acceptance checks and add a dated completion report next to the brief. Include exact commands, test results, safe live counts, and outstanding dependencies. Preserve local databases and existing workspace changes. Use the [agent instructions](../AGENTS.md) to route architecture and scope decisions.
+Branch from the reviewed base and keep changes scoped to the milestone. Run
+the brief's acceptance checks and add a dated completion report next to the
+brief. Include exact commands, test results, safe live counts, and outstanding
+dependencies. Preserve local databases and existing workspace changes. Use
+the [agent instructions](../AGENTS.md) to route architecture and scope
+decisions.

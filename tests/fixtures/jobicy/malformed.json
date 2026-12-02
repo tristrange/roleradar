@@ -1,0 +1,21 @@
+{
+  "apiVersion": "2.4.1",
+  "jobCount": 3,
+  "hasMore": false,
+  "statusCode": 200,
+  "success": true,
+  "jobs": [
+    {"url": "https://jobicy.example.com/jobs/missing-id", "jobTitle": "No Id Row"},
+    {
+      "id": 9010,
+      "url": "https://jobicy.example.com/jobs/9010-valid",
+      "jobTitle": "Valid Row In Mixed Page",
+      "companyName": "Example ApS",
+      "jobType": ["Full-Time"],
+      "jobGeo": "Denmark",
+      "pubDate": "2026-12-01T00:00:00+00:00",
+      "expiryDate": null
+    },
+    {"id": 9011, "url": "javascript:alert(1)", "jobTitle": "Bad Link Row"}
+  ]
+}

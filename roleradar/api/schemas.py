@@ -1,0 +1,100 @@
+"""Pydantic response models for the read API. Operator-facing strings and URIs
+are data here, not code."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from roleradar.domain import DenmarkEligibility, WorkMode
+
+
+class ProviderCredit(BaseModel):
+    """Source attribution shown with every job: name and site link."""
+
+    key: str
+    name: str
+    url: str
+
+
+class OccurrenceOut(BaseModel):
+    source: ProviderCredit
+    external_id: str
+    title: str
+    employer_label: str | None
+    location_text: str | None
+    work_mode: WorkMode
+    employment_type: str | None
+    geography_text: str | None
+    upstream_source: str | None
+    upstream_external_id: str | None
+    listing_url: str | None
+    apply_url: str | None
+    published_at: datetime | None
+    published_at_precision: Literal["second", "day"] | None
+    expires_at: datetime | None
+    first_observed_at: datetime
+    last_observed_at: datetime
+    # M01 performs no explicit per-listing verification: always null.
+    last_verified_at: datetime | None
+
+
+class Job(BaseModel):
+    id: int
+    title: str
+    employer_label: str | None
+    location_text: str | None
+    work_mode: WorkMode
+    employment_type: str | None
+    # Separate fact from work mode; unknown in M01.
+    denmark_eligibility: DenmarkEligibility
+    # Raw geographic evidence from the source, uninterpreted.
+    geography_text: str | None
+    published_at: datetime | None
+    expires_at: datetime | None
+    # True when the provider expiry has elapsed. This says nothing about current
+    # availability: an observed row has no implied current availability.
+    provider_expiry_elapsed: bool | None
+    created_at: datetime
+    occurrences: list[OccurrenceOut]
+
+
+class JobList(BaseModel):
+    items: list[Job]
+    limit: int
+    offset: int
+    total: int
+
+
+class IngestionRunOut(BaseModel):
+    id: int
+    source_key: str
+    scope: dict[str, object]
+    status: str
+    outcome: str | None
+    stop_reason: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    elapsed_ms: int | None
+    max_pages: int
+    page_size: int
+    pages_committed: int
+    rows_seen: int
+    rows_rejected: int
+    rows_inserted: int
+    rows_updated: int
+    retry_count: int
+    failure_summary: str | None
+
+
+class IngestionRunList(BaseModel):
+    items: list[IngestionRunOut]
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    total: int
+
+
+class Health(BaseModel):
+    status: str

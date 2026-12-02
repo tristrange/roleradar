@@ -1,0 +1,120 @@
+"""Transport-neutral domain types shared by providers, ingestion, catalog, and API.
+
+These types are the provider contract from the architecture: adapters map
+provider payloads into observations; persistence and HTTP layers stay on their
+own side of this boundary.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal
+
+
+class WorkMode(enum.StrEnum):
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+    ONSITE = "onsite"
+    UNKNOWN = "unknown"
+
+
+class DenmarkEligibility(enum.StrEnum):
+    ELIGIBLE = "eligible"
+    INELIGIBLE = "ineligible"
+    UNKNOWN = "unknown"
+
+
+TimestampPrecision = Literal["second", "day"]
+
+PRECISION_SECOND: TimestampPrecision = "second"
+PRECISION_DAY: TimestampPrecision = "day"
+
+
+@dataclass(frozen=True)
+class SourceObservation:
+    """One provider listing observation, normalized but still provider-claimed."""
+
+    external_id: str
+    title: str
+    employer_label: str | None = None
+    location_text: str | None = None
+    work_mode: WorkMode = WorkMode.UNKNOWN
+    employment_type: str | None = None
+    # Raw source geography evidence, kept separate from work mode and any
+    # eligibility decision.
+    geography_text: str | None = None
+    upstream_source: str | None = None
+    upstream_external_id: str | None = None
+    listing_url: str | None = None
+    apply_url: str | None = None
+    published_at: datetime | None = None
+    published_at_precision: TimestampPrecision | None = None
+    expires_at: datetime | None = None
+    expires_at_precision: TimestampPrecision | None = None
+
+
+@dataclass(frozen=True)
+class RejectedRow:
+    """A row rejected during parsing, with a safe reason (never row content)."""
+
+    index: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class ObservationPage:
+    """One validated page: accepted observations, rejected-row counts, continuation."""
+
+    observations: list[SourceObservation] = field(default_factory=list)
+    rejected: list[RejectedRow] = field(default_factory=list)
+    # Opaque continuation position as supplied by the adapter; None = exhausted.
+    next_position: str | None = None
+
+
+@dataclass(frozen=True)
+class SearchScope:
+    """Query filters for one run. Run data only; never part of identity."""
+
+    source_key: str
+    params: dict[str, str] = field(default_factory=dict)
+
+
+class FetchError(Exception):
+    """A failed page fetch. `kind` is safe to log; messages never carry payloads."""
+
+    kind: str = "fetch_error"
+
+    def __init__(self, message: str, *, kind: str | None = None) -> None:
+        super().__init__(message)
+        if kind is not None:
+            self.kind = kind
+
+
+class TransportError(FetchError):
+    """Transient network failure (timeout, connect error, 5xx). Retryable."""
+
+    kind = "transport"
+
+
+class ThrottledError(TransportError):
+    """HTTP 429. Retryable; `retry_after` comes from the Retry-After header."""
+
+    kind = "throttled"
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message, kind="throttled")
+        self.retry_after = retry_after
+
+
+class PermanentRequestError(FetchError):
+    """Non-retryable request failure (4xx other than 429). Fails the page."""
+
+    kind = "permanent_request"
+
+
+class InvalidResponseError(FetchError):
+    """The response envelope is invalid. Fails the page; not retried."""
+
+    kind = "invalid_response"

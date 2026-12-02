@@ -4,7 +4,7 @@ RoleRadar is a personal job intelligence platform for finding software, AI, mach
 
 The code is public. The job-search instance and its live data are private. The planned portfolio demo uses synthetic data. [Product and data boundaries](docs/PRODUCT.md#public-code-and-private-data).
 
-The repository is at the architecture stage. The first implementation milestone will ingest and inspect real vacancies with a local database, CLI, and read-only API.
+The first implementation milestone (ingest and inspect) is implemented: a local PostgreSQL database, an ingestion CLI, and a read-only inspection API. See [development](docs/DEVELOPMENT.md) to run it.
 
 | Start here | Use it to |
 | --- | --- |

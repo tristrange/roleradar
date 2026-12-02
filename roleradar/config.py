@@ -1,0 +1,171 @@
+"""Configuration loading.
+
+Settings come from a TOML file (`config.toml`, git-ignored, copied from
+`config.example.toml`) plus environment overrides. Source scope parameters and
+rate policy are data: they define a run, never an occurrence's identity.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pydantic import BaseModel
+
+DEFAULT_CONFIG_NAME = "config.toml"
+EXAMPLE_CONFIG_NAME = "config.example.toml"
+ENV_CONFIG = "ROLERADAR_CONFIG"
+ENV_DATABASE_URL = "ROLERADAR_DATABASE_URL"
+
+
+class HttpBudgets(BaseModel):
+    connect_timeout_seconds: float = 5.0
+    read_timeout_seconds: float = 15.0
+    attempts_per_page: int = 3
+    run_budget_seconds: float = 90.0
+
+
+class ApiSettings(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+
+class DatabaseSettings(BaseModel):
+    url: str = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar"
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    """One provider source: access, policy, and the discovery scope for a run."""
+
+    source_key: str
+    enabled: bool
+    base_url: str
+    page_size: int
+    display_name: str
+    site_url: str
+    scope: dict[str, str] = field(default_factory=dict)
+    # RoleRadar's own minimum delay between requests within one pass. Providers
+    # may be stricter; the stricter value wins.
+    min_request_interval_seconds: float = 0.0
+
+
+@dataclass(frozen=True)
+class Config:
+    database: DatabaseSettings
+    api: ApiSettings
+    http: HttpBudgets
+    sources: dict[str, SourceConfig]
+
+    def source(self, source_key: str) -> SourceConfig:
+        try:
+            return self.sources[source_key]
+        except KeyError:
+            raise KeyError(f"unknown source: {source_key!r}") from None
+
+
+def _get_str(table: dict[str, object], key: str, default: str) -> str:
+    value = table.get(key, default)
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value
+
+
+def _get_int(table: dict[str, object], key: str, default: int) -> int:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{key} must be an integer")
+    return value
+
+
+def _get_float(table: dict[str, object], key: str, default: float) -> float:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+    return float(value)
+
+
+def _get_bool(table: dict[str, object], key: str, default: bool) -> bool:
+    value = table.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"[sources.{source_key}] must be a table")
+    scope_raw = raw.get("scope", {})
+    if not isinstance(scope_raw, dict):
+        raise ValueError(f"sources.{source_key}.scope must be a table")
+    scope = {str(k): str(v) for k, v in scope_raw.items()}
+    page_size = _get_int(raw, "page_size", 5)
+    if not 1 <= page_size <= 100:
+        raise ValueError(f"sources.{source_key}.page_size must be between 1 and 100")
+    if "base_url" not in raw:
+        raise ValueError(f"sources.{source_key}.base_url is required")
+    return SourceConfig(
+        source_key=source_key,
+        enabled=_get_bool(raw, "enabled", True),
+        base_url=_get_str(raw, "base_url", ""),
+        page_size=page_size,
+        display_name=_get_str(raw, "display_name", source_key),
+        site_url=_get_str(raw, "site_url", ""),
+        scope=scope,
+        min_request_interval_seconds=_get_float(raw, "min_request_interval_seconds", 0.0),
+    )
+
+
+def load_config(path: Path | None = None) -> Config:
+    if path is None:
+        env_path = os.environ.get(ENV_CONFIG)
+        if env_path:
+            path = Path(env_path)
+        elif Path(DEFAULT_CONFIG_NAME).exists():
+            path = Path(DEFAULT_CONFIG_NAME)
+        else:
+            path = Path(EXAMPLE_CONFIG_NAME)
+    with path.open("rb") as fh:
+        raw = tomllib.load(fh)
+
+    database_table = _table(raw, "database")
+    env_url = os.environ.get(ENV_DATABASE_URL)
+    database = DatabaseSettings(
+        url=env_url if env_url else _get_str(database_table, "url", DatabaseSettings().url)
+    )
+    api_table = _table(raw, "api")
+    api = ApiSettings(
+        host=_get_str(api_table, "host", ApiSettings().host),
+        port=_get_int(api_table, "port", ApiSettings().port),
+    )
+    http_table = _table(raw, "http")
+    http = HttpBudgets(
+        connect_timeout_seconds=_get_float(
+            http_table, "connect_timeout_seconds", HttpBudgets().connect_timeout_seconds
+        ),
+        read_timeout_seconds=_get_float(
+            http_table, "read_timeout_seconds", HttpBudgets().read_timeout_seconds
+        ),
+        attempts_per_page=_get_int(
+            http_table, "attempts_per_page", HttpBudgets().attempts_per_page
+        ),
+        run_budget_seconds=_get_float(
+            http_table, "run_budget_seconds", HttpBudgets().run_budget_seconds
+        ),
+    )
+    sources_raw = raw.get("sources", {})
+    if not isinstance(sources_raw, dict):
+        raise ValueError("[sources] must be a table")
+    sources = {key: _source_config(key, value) for key, value in sources_raw.items()}
+    if not sources:
+        raise ValueError("config must define at least one source under [sources.*]")
+    return Config(database=database, api=api, http=http, sources=sources)
+
+
+def _table(raw: dict[str, object], key: str) -> dict[str, object]:
+    value = raw.get(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"[{key}] must be a table")
+    return value

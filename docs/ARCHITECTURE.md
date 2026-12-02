@@ -30,6 +30,7 @@ Keep modules in one package. An adapter receives a configured source and fetches
 report = ingest(source_key="freehire", scope=copenhagen_sample, max_pages=2)
 jobs = list_jobs(source_key="freehire", limit=20)
 
+
 class Provider(Protocol):
     def fetch_page(self, scope: SearchScope, position: PagePosition | None) -> ObservationPage: ...
 ```

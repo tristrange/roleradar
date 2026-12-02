@@ -1,0 +1,24 @@
+# Local configuration and environment (never commit real settings or secrets)
+config.toml
+.env
+.env.*
+!.env.example
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+uv.lock.tmp
+
+# Local data: databases, dumps, live payloads, logs
+*.db
+*.sqlite*
+data/
+logs/
+*.log
+
+# Editor / OS
+.DS_Store
