@@ -38,7 +38,13 @@ class DatabaseSettings(BaseModel):
 
 @dataclass(frozen=True)
 class SourceConfig:
-    """One provider source: access, policy, and the discovery scope for a run."""
+    """One provider source: access, policy, and the named discovery scopes.
+
+    `scope` is the legacy default scope; `scopes` holds named scopes. Limits
+    are per source, never per scope: `min_request_interval_seconds` paces
+    requests within a pass and `min_run_interval_seconds` paces whole runs
+    across all scopes (e.g. Jobicy's one automated pass per hour).
+    """
 
     source_key: str
     enabled: bool
@@ -50,6 +56,38 @@ class SourceConfig:
     # RoleRadar's own minimum delay between requests within one pass. Providers
     # may be stricter; the stricter value wins.
     min_request_interval_seconds: float = 0.0
+    # Adapter kind for the provider registry; defaults to the source key.
+    kind: str | None = None
+    # Minimum seconds between two runs of this source across ALL scopes.
+    # 0 disables the guard.
+    min_run_interval_seconds: float = 0.0
+    # Named scopes: [sources.<key>.scopes.<name>] tables.
+    scopes: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Adapter-specific settings: [sources.<key>.adapter] table.
+    adapter: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def provider_kind(self) -> str:
+        return self.kind or self.source_key
+
+    def all_scopes(self) -> dict[str, dict[str, str]]:
+        merged: dict[str, dict[str, str]] = {
+            name: dict(params) for name, params in self.scopes.items()
+        }
+        if self.scope:
+            merged.setdefault("default", dict(self.scope))
+        elif not merged:
+            merged["default"] = {}
+        return merged
+
+    def scope_params(self, name: str = "default") -> dict[str, str]:
+        scopes = self.all_scopes()
+        if name not in scopes:
+            available = ", ".join(sorted(scopes))
+            raise KeyError(
+                f"unknown scope {name!r} for source {self.source_key!r}; available: {available}"
+            )
+        return dict(scopes[name])
 
 
 @dataclass(frozen=True)
@@ -94,13 +132,27 @@ def _get_bool(table: dict[str, object], key: str, default: bool) -> bool:
     return value
 
 
+def _str_table(raw: object, what: str) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{what} must be a table")
+    return {str(k): str(v) for k, v in raw.items()}
+
+
 def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"[sources.{source_key}] must be a table")
-    scope_raw = raw.get("scope", {})
-    if not isinstance(scope_raw, dict):
-        raise ValueError(f"sources.{source_key}.scope must be a table")
-    scope = {str(k): str(v) for k, v in scope_raw.items()}
+    scope = _str_table(raw.get("scope", {}), f"sources.{source_key}.scope")
+    scopes_raw = raw.get("scopes", {})
+    if not isinstance(scopes_raw, dict):
+        raise ValueError(f"sources.{source_key}.scopes must be a table of tables")
+    scopes = {
+        str(name): _str_table(table, f"sources.{source_key}.scopes.{name}")
+        for name, table in scopes_raw.items()
+    }
+    adapter = _str_table(raw.get("adapter", {}), f"sources.{source_key}.adapter")
+    kind_raw = raw.get("kind")
+    if kind_raw is not None and not isinstance(kind_raw, str):
+        raise ValueError(f"sources.{source_key}.kind must be a string")
     page_size = _get_int(raw, "page_size", 5)
     if not 1 <= page_size <= 100:
         raise ValueError(f"sources.{source_key}.page_size must be between 1 and 100")
@@ -115,6 +167,10 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         site_url=_get_str(raw, "site_url", ""),
         scope=scope,
         min_request_interval_seconds=_get_float(raw, "min_request_interval_seconds", 0.0),
+        kind=kind_raw,
+        min_run_interval_seconds=_get_float(raw, "min_run_interval_seconds", 0.0),
+        scopes=scopes,
+        adapter=adapter,
     )
 
 

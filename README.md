@@ -9,6 +9,7 @@ The first implementation milestone (ingest and inspect) is implemented: a local 
 | Start here | Use it to |
 | --- | --- |
 | [First implementation milestone](docs/milestones/01-ingest-and-inspect.md) | Build and verify the first working slice. |
+| [Second implementation milestone](docs/milestones/02-expand-acquisition.md) | Expand sources in batches M02A–M02D, schedule ingestion, and browse the catalog. |
 | [Product](docs/PRODUCT.md) | Understand the job search, feed behavior, and owner decisions. |
 | [Architecture](docs/ARCHITECTURE.md) | See how providers, vacancy identity, storage, and read clients fit together. |
 | [Source register](docs/SOURCES.md) | Check live probe results, provider terms, and the acquisition queue. |

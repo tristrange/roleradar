@@ -1,0 +1,38 @@
+{
+  "jobs": [
+    {
+      "id": "synthetic-uuid-1",
+      "title": "Software Engineer (Backend) - Copenhagen",
+      "location": "Copenhagen",
+      "department": "Engineering",
+      "employmentType": "FullTime",
+      "workplaceType": "OnSite",
+      "isRemote": false,
+      "isListed": true,
+      "publishedAt": "2026-11-26T10:15:30.000+00:00",
+      "address": {
+        "postalAddress": {
+          "addressLocality": "Copenhagen",
+          "addressRegion": "Capital region",
+          "addressCountry": "Denmark",
+          "streetAddress": "Synthetic Street 1"
+        }
+      },
+      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-1",
+      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-1/application"
+    },
+    {
+      "id": "synthetic-uuid-2",
+      "title": "ML Engineer",
+      "location": "Remote",
+      "employmentType": "FullTime",
+      "workplaceType": "Remote",
+      "isRemote": true,
+      "isListed": true,
+      "publishedAt": "2026-11-20T08:00:00+01:00",
+      "address": {"postalAddress": {"addressCountry": "Denmark"}},
+      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-2",
+      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-2/application"
+    }
+  ]
+}

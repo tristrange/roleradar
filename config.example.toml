@@ -17,16 +17,26 @@ read_timeout_seconds = 15.0
 attempts_per_page = 3
 run_budget_seconds = 90
 
+# ---------------------------------------------------------------------------
 # Freehire: keyless public search API. Offset paging (`page` is ignored upstream;
-# RoleRadar always uses `offset`). Guest limits are far above this sample.
+# RoleRadar always uses `offset`). Guest limits: 300 req/60 s per IP, plus an
+# nginx limit of 2 req/s per IP on requests carrying `offset` (hence the 0.5 s
+# request interval). `meta.ignored_params` must stay empty for configured params.
+# Named scopes live under [sources.freehire.scopes.<name>]; `default` is used
+# when --scope is omitted. (A legacy [sources.freehire.scope] table would be
+# treated as the `default` scope.)
+# ---------------------------------------------------------------------------
 [sources.freehire]
+kind = "freehire"
 enabled = true
 base_url = "https://freehire.me/api/v1/jobs/search"
-page_size = 5
+page_size = 10
+min_request_interval_seconds = 0.5
 display_name = "Freehire"
 site_url = "https://freehire.me"
-# Discovery scope for the bounded sample. These are run data, not identity.
-[sources.freehire.scope]
+
+# Default scope: Copenhagen onsite/hybrid software roles (M01 smoke scope).
+[sources.freehire.scopes.default]
 cities = "Copenhagen"
 q = "software"
 work_mode = "onsite,hybrid"
@@ -34,16 +44,89 @@ source_type = "ats,company"
 sort = "posted_at"
 order = "desc"
 
-# Jobicy: keyless public feed API. Cursor paging with `nextCursor`. Jobicy asks
-# for at most one automated pass per hour and honors Retry-After; RoleRadar
-# additionally keeps a one-second minimum between requests within a pass.
+# Denmark-wide scope (all work modes), ATS/company sources.
+[sources.freehire.scopes.denmark]
+countries = "DK"
+q = "software"
+source_type = "ats,company"
+sort = "posted_at"
+order = "desc"
+
+# Remote roles workable from Denmark (work_mode=remote + countries=DK).
+[sources.freehire.scopes.remote-dk]
+work_mode = "remote"
+countries = "DK"
+q = "software"
+sort = "posted_at"
+order = "desc"
+
+# ---------------------------------------------------------------------------
+# Jobicy: keyless public feed API. Cursor paging with `nextCursor`. Jobicy's
+# fair use requires >=1 s between requests and AT MOST ONE automated pass per
+# hour; the run cadence below (3660 s, source level across ALL scopes) enforces
+# that: a second Jobicy run within the hour is refused with exit code 4.
+# `geo` is an eligibility model (discovery signal only, not confirmed
+# Denmark eligibility). Credit Jobicy and keep the listing `url`.
+# ---------------------------------------------------------------------------
 [sources.jobicy]
+kind = "jobicy"
 enabled = true
 base_url = "https://jobicy.com/api/jobs"
-page_size = 5
+page_size = 10
 min_request_interval_seconds = 1.0
+min_run_interval_seconds = 3660
 display_name = "Jobicy"
 site_url = "https://jobicy.com"
-[sources.jobicy.scope]
+
+# Default scope: remote roles eligible in Denmark, engineering (M01 smoke scope).
+[sources.jobicy.scopes.default]
 geo = "denmark"
 industry = "engineering"
+
+# Denmark-eligible remote roles, all industries.
+[sources.jobicy.scopes.denmark-all]
+geo = "denmark"
+
+# Wider remote scope: Europe + worldwide ("anywhere"), engineering.
+[sources.jobicy.scopes.eu-anywhere-engineering]
+geo = "europe,anywhere"
+industry = "engineering"
+
+# ---------------------------------------------------------------------------
+# Ashby public posting API: keyless GET {base_url}/{board} returning the whole
+# board in one response (no pagination, no published rate limit -> self-
+# throttle with the intervals below). One source entry per board; the source
+# key is the occurrence namespace (Ashby IDs are unique only per board).
+# `isListed=false` postings are direct-link-only and are not ingested.
+# A complete board snapshot records snapshot=complete_board; absence from it
+# is NOT closure (lifecycle handling is M03).
+# ---------------------------------------------------------------------------
+[sources.ashby-teton]
+kind = "ashby"
+enabled = true
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
+page_size = 100
+min_request_interval_seconds = 60
+min_run_interval_seconds = 3600
+display_name = "Ashby — Teton AI"
+site_url = "https://jobs.ashbyhq.com/teton"
+[sources.ashby-teton.adapter]
+board = "teton"
+employer_label = "Teton AI"
+[sources.ashby-teton.scopes.default]
+snapshot = "complete_board"
+
+[sources.ashby-pandektes]
+kind = "ashby"
+enabled = true
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
+page_size = 100
+min_request_interval_seconds = 60
+min_run_interval_seconds = 3600
+display_name = "Ashby — Pandektes"
+site_url = "https://jobs.ashbyhq.com/pandektes"
+[sources.ashby-pandektes.adapter]
+board = "pandektes"
+employer_label = "Pandektes"
+[sources.ashby-pandektes.scopes.default]
+snapshot = "complete_board"

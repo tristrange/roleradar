@@ -11,6 +11,7 @@ confirms Denmark eligibility.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -24,6 +25,7 @@ from roleradar.domain import (
     WorkMode,
 )
 from roleradar.providers.base import (
+    MinIntervalGate,
     MonotonicFn,
     SleepFn,
     is_http_url,
@@ -44,10 +46,14 @@ class JobicyProvider:
         monotonic: MonotonicFn,
     ) -> None:
         self._base_url = config.base_url
-        self._min_interval = max(0.0, config.min_request_interval_seconds)
-        self._sleep = sleep
-        self._monotonic = monotonic
-        self._last_request_at: float | None = None
+        # Source-level request pacing; applies across all named scopes.
+        self._gate = MinIntervalGate(
+            config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
+        )
+
+    def set_remaining_budget(self, remaining: Callable[[], float]) -> None:
+        """Runner hook: seconds left in the run budget; pacing stays within it."""
+        self._gate.set_remaining_budget(remaining)
 
     def fetch_page(
         self,
@@ -56,7 +62,7 @@ class JobicyProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
-        self._respect_min_interval()
+        self._gate.respect()
         params: dict[str, str] = dict(scope.params)
         params["count"] = str(page_size)
         if position:
@@ -73,15 +79,6 @@ class JobicyProvider:
 
             raise InvalidResponseError("response is not valid JSON") from exc
         return self._parse_page(payload)
-
-    def _respect_min_interval(self) -> None:
-        now = self._monotonic()
-        if self._last_request_at is not None and self._min_interval > 0:
-            wait = self._min_interval - (now - self._last_request_at)
-            if wait > 0:
-                self._sleep(wait)
-                now = self._monotonic()
-        self._last_request_at = now
 
     def _parse_page(self, payload: Any) -> ObservationPage:
         from roleradar.domain import InvalidResponseError

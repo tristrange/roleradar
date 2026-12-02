@@ -8,6 +8,8 @@ it drops parameters; RoleRadar does not rely on ignored parameters.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -20,7 +22,14 @@ from roleradar.domain import (
     SourceObservation,
     WorkMode,
 )
-from roleradar.providers.base import is_http_url, raise_for_status_safely, transport_error
+from roleradar.providers.base import (
+    MinIntervalGate,
+    MonotonicFn,
+    SleepFn,
+    is_http_url,
+    raise_for_status_safely,
+    transport_error,
+)
 from roleradar.providers.parsing import parse_instant, require_str
 
 _WORK_MODES = {
@@ -33,8 +42,23 @@ _WORK_MODES = {
 class FreehireProvider:
     source_key = "freehire"
 
-    def __init__(self, config: SourceConfig) -> None:
+    def __init__(
+        self,
+        config: SourceConfig,
+        *,
+        sleep: SleepFn = time.sleep,
+        monotonic: MonotonicFn = time.monotonic,
+    ) -> None:
         self._base_url = config.base_url
+        # Source-level request pacing (e.g. nginx 2 req/s on offset requests);
+        # applies across all named scopes of this source.
+        self._gate = MinIntervalGate(
+            config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
+        )
+
+    def set_remaining_budget(self, remaining: Callable[[], float]) -> None:
+        """Runner hook: seconds left in the run budget; pacing stays within it."""
+        self._gate.set_remaining_budget(remaining)
 
     def fetch_page(
         self,
@@ -43,6 +67,7 @@ class FreehireProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
+        self._gate.respect()
         offset = int(position) if position else 0
         params: dict[str, str] = dict(scope.params)
         params["limit"] = str(page_size)

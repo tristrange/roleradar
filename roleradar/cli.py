@@ -1,11 +1,13 @@
 """RoleRadar CLI entry point.
 
 Commands:
-  roleradar ingest --source KEY [--max-pages N] [--page-size M]
+  roleradar ingest --source KEY [--scope NAME] [--max-pages N] [--page-size M]
   roleradar serve [--host H] [--port P]
 
-Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled or unknown
-source / usage error, 3 another ingestion run holds the lock.
+Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
+source/scope, unregistered provider kind, or other usage/config error, 3
+another ingestion run holds the lock, 4 the source's run cadence has not
+elapsed yet (no requests were made).
 """
 
 from __future__ import annotations
@@ -16,7 +18,12 @@ from pathlib import Path
 
 from roleradar.config import Config, load_config
 from roleradar.db import make_engine
-from roleradar.ingestion.service import IngestionService, LockBusyError, SourceDisabledError
+from roleradar.ingestion.service import (
+    IngestionService,
+    LockBusyError,
+    SourceCadenceError,
+    SourceDisabledError,
+)
 from roleradar.models import RunOutcome
 from roleradar.providers.base import build_provider
 
@@ -33,6 +40,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ingest = sub.add_parser("ingest", help="Run one bounded ingestion pass for a source")
     ingest.add_argument("--source", required=True, help="Source key, e.g. freehire or jobicy")
+    ingest.add_argument(
+        "--scope",
+        default="default",
+        help="Named search scope from [sources.<key>.scopes.<name>] (default: default)",
+    )
     ingest.add_argument(
         "--max-pages", type=int, default=2, help="Page cap for this run (default 2)"
     )
@@ -60,18 +72,35 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    try:
+        source_config.scope_params(args.scope)
+    except KeyError as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
 
     engine = make_engine(config.database.url)
     try:
-        provider = build_provider(source_config)
+        try:
+            provider = build_provider(source_config)
+        except ValueError as exc:
+            # Unregistered provider kind: a configuration error, not a crash.
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         service = IngestionService(engine, config.http)
         try:
             result = service.run(
-                provider, source_config, max_pages=args.max_pages, page_size=args.page_size
+                provider,
+                source_config,
+                max_pages=args.max_pages,
+                page_size=args.page_size,
+                scope_name=args.scope,
             )
         except SourceDisabledError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        except SourceCadenceError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 4
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
@@ -79,7 +108,8 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
         engine.dispose()
 
     print(
-        f"run {result.run_id} source={result.source_key} outcome={result.outcome.value} "
+        f"run {result.run_id} source={result.source_key} scope={args.scope} "
+        f"outcome={result.outcome.value} "
         f"stop_reason={result.stop_reason} pages_committed={result.pages_committed} "
         f"rows_seen={result.rows_seen} rows_rejected={result.rows_rejected} "
         f"rows_inserted={result.rows_inserted} rows_updated={result.rows_updated} "
