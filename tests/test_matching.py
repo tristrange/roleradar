@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from roleradar.api.app import create_app
 from roleradar.catalog.matching import reconcile_matches, reverse_match
-from roleradar.catalog.service import apply_page
+from roleradar.catalog.service import apply_page, refresh_vacancy
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.models import SourceOccurrence, Vacancy, VacancyMatch
 from tests.conftest import make_source_config
@@ -281,19 +281,24 @@ def test_reconcile_matches_existing_catalog_and_is_idempotent(session_factory) -
         session.commit()
     assert counts(session_factory) == (2, 2, 0)
     with session_factory() as session:
-        applied = reconcile_matches(session, provider_hosts=HOSTS, now=LATER)
+        applied = reconcile_matches(
+            session, provider_hosts=HOSTS, now=LATER, refresh=refresh_vacancy
+        )
         session.commit()
     assert len(applied) == 1
     assert counts(session_factory) == (1, 2, 1)
     # Second pass: nothing new (idempotent).
     with session_factory() as session:
-        again = reconcile_matches(session, provider_hosts=HOSTS, now=LATER)
+        again = reconcile_matches(session, provider_hosts=HOSTS, now=LATER, refresh=refresh_vacancy)
         session.commit()
     assert again == []
     assert counts(session_factory) == (1, 2, 1)
     with session_factory() as session:
         vacancy = session.execute(select(Vacancy)).scalar_one()
         assert vacancy.title == "Backend Engineer"  # tier-0 board wins
+        # Reconcile also re-resolves eligibility evidence on the merged vacancy.
+        assert vacancy.eligibility_evidence is not None
+        assert vacancy.eligibility_evidence["basis"] == "none"
 
 
 def test_expiry_of_one_occurrence_is_not_canonical_closure(session_factory) -> None:

@@ -194,6 +194,7 @@ def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
     from roleradar.catalog.matching import reconcile_matches
+    from roleradar.catalog.service import refresh_vacancy
     from roleradar.db import make_session_factory
 
     engine = make_engine(config.database.url)
@@ -201,7 +202,10 @@ def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
         factory = make_session_factory(engine)
         with factory() as session:
             matches = reconcile_matches(
-                session, provider_hosts=provider_hosts(config), now=datetime.now(UTC)
+                session,
+                provider_hosts=provider_hosts(config),
+                now=datetime.now(UTC),
+                refresh=refresh_vacancy,
             )
             if args.dry_run:
                 session.rollback()

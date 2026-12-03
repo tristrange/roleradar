@@ -19,6 +19,7 @@ requisitions (different IDs/URLs) are never merged.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -266,14 +267,22 @@ def reverse_match(session: Session, match: VacancyMatch, now: datetime) -> None:
 
 
 def reconcile_matches(
-    session: Session, provider_hosts: frozenset[str], now: datetime
+    session: Session,
+    provider_hosts: frozenset[str],
+    now: datetime,
+    *,
+    refresh: Callable[[Vacancy], None] | None = None,
 ) -> list[VacancyMatch]:
     """Full-catalog deterministic pass: match every occurrence against the rest.
 
     Used to reconcile existing catalog entries after the matcher lands, and
     safe to re-run (idempotent: already-matched occurrences are skipped).
+    When `refresh` is given (roleradar.catalog.service.refresh_vacancy), every
+    affected canonical vacancy is re-resolved (fields + eligibility) so the
+    merge is reflected immediately.
     """
     applied: list[VacancyMatch] = []
+    affected: set[int] = set()
     occurrences = (
         session.execute(select(SourceOccurrence).order_by(SourceOccurrence.id)).scalars().all()
     )
@@ -284,4 +293,24 @@ def reconcile_matches(
         match = apply_match(session, occurrence, candidate, now)
         if match is not None:
             applied.append(match)
+            affected.add(match.target_vacancy_id)
+            affected.add(match.source_vacancy_id)
+    if refresh is not None:
+        # Also re-resolve vacancies that already carry an active match, so a
+        # reconcile pass repairs any stale canonical fields even when it adds
+        # no new matches.
+        already = (
+            session.execute(
+                select(VacancyMatch.target_vacancy_id).where(VacancyMatch.reversed_at.is_(None))
+            )
+            .scalars()
+            .all()
+        )
+        affected.update(already)
+        for vacancy_id in affected:
+            vacancy = session.get(Vacancy, vacancy_id)
+            if vacancy is not None:
+                session.refresh(vacancy, attribute_names=["occurrences"])
+                refresh(vacancy)
+        session.flush()
     return applied
