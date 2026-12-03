@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.roleradar.scheduler</string>
+
+    <!-- The existing local scheduler loop, launched detached from any shell or
+         agent session so it survives coding-session restarts. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__UV_BIN__</string>
+        <string>run</string>
+        <string>roleradar</string>
+        <string>schedule</string>
+        <string>--tick-seconds</string>
+        <string>__TICK_SECONDS__</string>
+        <string>--max-pages</string>
+        <string>__MAX_PAGES__</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO_DIR__</string>
+
+    <!-- Unbuffered output (PYTHONUNBUFFERED) plus the macOS editable-install
+         PYTHONPATH workaround, so the persistent log below fills immediately. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+        <key>PYTHONPATH</key>
+        <string>__REPO_DIR__</string>
+    </dict>
+
+    <!-- Persistent logs. -->
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/scheduler.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/scheduler.log</string>
+
+    <!-- Explicit start only: RunAtLoad=false means installation registers the
+         job but never starts it automatically. No automatically starting
+         service is installed without owner approval; start it deliberately
+         with `ops/scheduler.sh start` (launchctl start). -->
+    <key>RunAtLoad</key>
+    <false/>
+
+    <!-- If the process exits unexpectedly, launchd restarts it. `stop` sends
+         SIGTERM, which the scheduler handles with a clean shutdown after the
+         current source. -->
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+
+    <!-- Privacy boundary unchanged: the scheduler runs only the local CLI,
+         which talks to PostgreSQL on 127.0.0.1:5432 and to the configured
+         provider APIs; the read API stays loopback-only. launchd adds no
+         network surface. -->
+</dict>
+</plist>

@@ -199,36 +199,59 @@ next eligible run time, sanitized failure summaries, and retention state.
 Job responses carry `published_at_precision` so date-only source publication
 is never displayed as a precise midnight UTC instant.
 
-## Seven-day operational evaluation (M02D, non-blocking)
+## Seven-day operational evaluation (M02D, non-blocking; scheduler via launchd in M03C)
 
 After the batch checks pass, start the schedule on the dev Mac and let it run
-for seven days alongside later milestones — it never gates M03 or other work:
+alongside later milestones — it never gates M03 or other work. M03C provides a
+minimal macOS-native launchd wrapper (`ops/scheduler.sh` + rendered
+`ops/com.roleradar.scheduler.plist`) because a shell `nohup … &` scheduler did
+not survive coding-session restarts; launchd keeps exactly one detached
+`roleradar schedule` process alive (KeepAlive), with persistent unbuffered
+logs in `~/Library/Logs/roleradar/scheduler.log`. The privacy boundary is
+unchanged: the scheduler runs only the local CLI (PostgreSQL on 127.0.0.1,
+configured provider APIs); the read API stays loopback-only.
 
 ```sh
-# start (logs to a file; SIGINT/SIGTERM stops cleanly after the current source)
-nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 \
-  > /tmp/roleradar-schedule.log 2>&1 &
+# install registers the job but does NOT start it (RunAtLoad=false) — no
+# automatically starting service without owner approval:
+ops/scheduler.sh install        # renders ~/Library/LaunchAgents/com.roleradar.scheduler.plist
+ops/scheduler.sh start          # explicit start; refuses a duplicate instance
+ops/scheduler.sh status         # launchd state, pid, duplicate check, log tail
+ops/scheduler.sh logs [N]       # persistent log tail
+ops/scheduler.sh stop           # SIGTERM → clean shutdown after the current source
+ops/scheduler.sh remove         # unregister + delete the rendered plist (logs kept)
 
-# alternative: OS-level schedule invoking the bounded CLI hourly
-#   launchd/cron:  7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2
+# BEFORE migrations or live catalog writes, verify the scheduler is stopped
+# (the DB advisory lock also rejects duplicate writers, but migrations do not
+# take it):
+ops/scheduler.sh ensure-stopped   # exit 1 if any scheduler process is running
+# equivalent manual check: pgrep -f "roleradar schedule"
 
 # metrics at any time (no network; reads the local database)
 uv run roleradar eval-report --days 7
-# per-source: runs attempted, completed/partial/failed, completion rate,
-# retries, freshness (newest observation age), scope coverage,
-# ledger request volume and retention removals.
+# per-source: runs actually attempted, completed/partial/failed, unfinished/
+# interrupted runs, completion rate WITH denominator, retries, freshness
+# (newest observation age), longest observed run gap (no cause attributed),
+# scope coverage, ledger request volume, separate listing-verification
+# counters (status_batches/status_ids/status_failures), retention removals and
+# the current source configuration; plus per-request-group request counts.
+# Expected/missed-run estimates are omitted (M03C): historical enablement,
+# cadence and scheduler coverage are not recorded, so they are not measurable.
+# Disabled and newly configured sources report n/a, not a penalizing 0%.
 # The same data is queryable via GET /ingestion-runs and GET /sources.
-
-# stop
-kill -TERM <pid>   # or: pkill -TERM -f "roleradar schedule"
 ```
 
-Report the seven-day results when the observation window completes. In M02D,
-`exp` and `miss` are estimates based on today's cadence across the whole
-window. They do not measure scheduling gaps or attribute them to Mac sleep.
-The [M03 brief](milestones/03-identity-and-lifecycle.md#operations) specifies the
-report correction. Source cadence permits one eligible run on wake and does
-not accumulate a catch-up backlog.
+A plain in-process loop also remains supported for ad-hoc runs:
+`uv run roleradar schedule --tick-seconds 300 --max-pages 2 --max-ticks N`
+(SIGINT/SIGTERM stops cleanly after the current source), or an OS-level
+schedule invoking the bounded CLI hourly
+(`7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2`).
+
+Report the evaluation results when the ACTUAL observation window completes —
+state the real window and any documented interruptions; do not imply seven
+uninterrupted days. A reported gap has no attributed cause without independent
+evidence (never label it Mac sleep without corroboration). Source cadence
+permits one eligible run on wake and does not accumulate a catch-up backlog.
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To
