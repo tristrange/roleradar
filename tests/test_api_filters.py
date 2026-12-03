@@ -56,6 +56,8 @@ def seeded(session_factory: sessionmaker) -> None:
             location_text="Berlin, Germany",
             work_mode=WorkMode.ONSITE,
             geography_text="Berlin, de",
+            listing_url="https://ats.example.com/jobs/002",
+            apply_url="https://freehire.test/go/fh-2",
         ),
         obs(
             "fh-3",
@@ -63,12 +65,16 @@ def seeded(session_factory: sessionmaker) -> None:
             employer_label="Wildcard ApS",
             location_text="København",
             work_mode=WorkMode.ONSITE,
+            listing_url="https://ats.example.com/jobs/003",
+            apply_url="https://freehire.test/go/fh-3",
         ),
         obs(
             "fh-4",
             "Mystery Role",
             location_text=None,
             work_mode=WorkMode.UNKNOWN,
+            listing_url="https://ats.example.com/jobs/004",
+            apply_url="https://freehire.test/go/fh-4",
         ),
     ]
     jobicy_rows = [
@@ -89,6 +95,8 @@ def seeded(session_factory: sessionmaker) -> None:
             location_text="Remote, UK only",
             work_mode=WorkMode.REMOTE,
             geography_text="United Kingdom",
+            listing_url="https://jobicy.test/jobs/9002",
+            apply_url="https://jobicy.test/jobs/9002",
         ),
     ]
     with session_factory() as session:

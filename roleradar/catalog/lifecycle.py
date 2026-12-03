@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from roleradar.config import AvailabilitySettings
 from roleradar.domain import BoardSnapshot, StatusBatch, StatusResult
@@ -291,6 +292,70 @@ def record_status_attempt_failure(
     session.flush()
 
 
+def recheck_due_conditions(
+    source_key: str, now: datetime, settings: AvailabilitySettings
+) -> tuple[ColumnElement[bool], ...]:
+    """Shared predicate: which of a source's stored occurrences are due for a
+    direct status recheck (M03C-corrected policy).
+
+    Only known positive numeric IDs of the source's own namespace qualify, and
+    the recheck always stays inside the source's own eligible pass with the
+    same bounded batch shape (≤100 IDs per request, batch budget per run) —
+    provider-compliant for Jobicy's documented batch status route.
+
+    - No usable status result yet (never attempted, or the attempt failed):
+      due — oldest attempt first so failing batches and capped budgets cannot
+      starve the same IDs.
+    - Explicit unknown / equally-current conflict: due (recheck).
+    - Aged ACTIVE verification: due UNLESS an ordinary sighting at least as
+      new as the verification evidence (evidence ordering) remains fresh
+      within the observation age limit — that is the only case where the
+      projection falls back to observed.
+    - Reopening candidate (M03C): a CLOSED listing whose discovery sighting is
+      NEWER than its closure evidence, i.e. a previously closed listing that
+      reappeared in discovery. The feed sighting alone never reopens it; the
+      explicit status check decides (a fresh explicit active result reopens).
+    """
+    verification_cutoff = now - timedelta(seconds=settings.verification_max_age_seconds)
+    observation_cutoff = now - timedelta(seconds=settings.observation_max_age_seconds)
+    evidence = func.coalesce(SourceOccurrence.status_evidence_at, SourceOccurrence.last_status_at)
+    return (
+        SourceOccurrence.source_key == source_key,
+        SourceOccurrence.external_id.op("~")(r"^[0-9]+$"),
+        or_(
+            # No usable status result yet (never attempted, or the attempt
+            # failed): due, oldest attempt first so failing batches and
+            # capped budgets cannot starve the same IDs.
+            SourceOccurrence.last_status.is_(None),
+            # Explicit unknown / equally-current conflict means recheck.
+            SourceOccurrence.last_status == ListingStatus.UNKNOWN,
+            # Aged active verification: due unless a sighting at least as new
+            # as the verification evidence remains fresh (the only supported
+            # fallback to observed).
+            and_(
+                SourceOccurrence.last_status == ListingStatus.ACTIVE,
+                or_(
+                    evidence.is_(None),
+                    and_(
+                        evidence < verification_cutoff,
+                        or_(
+                            SourceOccurrence.last_observed_at < observation_cutoff,
+                            SourceOccurrence.last_observed_at < evidence,
+                        ),
+                    ),
+                ),
+            ),
+            # Reopening candidate: previously closed listing that reappeared
+            # in discovery (sighting newer than the closure evidence).
+            and_(
+                SourceOccurrence.last_status == ListingStatus.CLOSED,
+                evidence.is_not(None),
+                SourceOccurrence.last_observed_at > evidence,
+            ),
+        ),
+    )
+
+
 def select_recheck_due_ids(
     session: Session,
     source_key: str,
@@ -305,29 +370,9 @@ def select_recheck_due_ids(
     means failing batches, capped budgets and rotating discovery scopes cannot
     starve the same IDs.
     """
-    verification_cutoff = now - timedelta(seconds=settings.verification_max_age_seconds)
-    observation_cutoff = now - timedelta(seconds=settings.observation_max_age_seconds)
     stmt = (
         select(SourceOccurrence.external_id)
-        .where(
-            SourceOccurrence.source_key == source_key,
-            SourceOccurrence.external_id.op("~")(r"^[0-9]+$"),
-            or_(
-                # No usable status result yet (never attempted, or the attempt
-                # failed): due, oldest attempt first so failing batches and
-                # capped budgets cannot starve the same IDs.
-                SourceOccurrence.last_status.is_(None),
-                # Explicit unknown / equally-current conflict means recheck.
-                SourceOccurrence.last_status == ListingStatus.UNKNOWN,
-                # Active fact older than the verification age limit with no
-                # newer fresh ordinary sighting: stale, due for recheck.
-                and_(
-                    SourceOccurrence.last_status == ListingStatus.ACTIVE,
-                    SourceOccurrence.status_evidence_at < verification_cutoff,
-                    SourceOccurrence.last_observed_at < observation_cutoff,
-                ),
-            ),
-        )
+        .where(*recheck_due_conditions(source_key, now, settings))
         .order_by(
             SourceOccurrence.last_status_attempt_at.asc().nulls_first(),
             SourceOccurrence.external_id.asc(),
@@ -344,20 +389,8 @@ def count_recheck_due(
     settings: AvailabilitySettings,
 ) -> int:
     """How many of the source's stored occurrences are due for a status recheck."""
-    verification_cutoff = now - timedelta(seconds=settings.verification_max_age_seconds)
-    observation_cutoff = now - timedelta(seconds=settings.observation_max_age_seconds)
     stmt = select(func.count(SourceOccurrence.id)).where(
-        SourceOccurrence.source_key == source_key,
-        SourceOccurrence.external_id.op("~")(r"^[0-9]+$"),
-        or_(
-            SourceOccurrence.last_status.is_(None),
-            SourceOccurrence.last_status == ListingStatus.UNKNOWN,
-            and_(
-                SourceOccurrence.last_status == ListingStatus.ACTIVE,
-                SourceOccurrence.status_evidence_at < verification_cutoff,
-                SourceOccurrence.last_observed_at < observation_cutoff,
-            ),
-        ),
+        *recheck_due_conditions(source_key, now, settings)
     )
     return int(session.execute(stmt).scalar_one())
 

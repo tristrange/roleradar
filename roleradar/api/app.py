@@ -294,7 +294,6 @@ def create_app(
                 pairs,
                 now=current,
                 closure_facts=closure_by_vacancy.get(vacancy.id, []),
-                closure_max_age_seconds=defaults.closure_max_age_seconds,
             )
             result.append((vacancy, pairs, vac_avail))
         return result
@@ -564,7 +563,6 @@ def create_app(
                 pairs,
                 now=current,
                 closure_facts=list(closure_rows),
-                closure_max_age_seconds=defaults.closure_max_age_seconds,
             )
             return to_job(vacancy, pairs, vac_avail, current=current, resolved_from=resolved_from)
 

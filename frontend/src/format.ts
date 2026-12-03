@@ -96,8 +96,10 @@ export function safeUrl(url: string | null): string | null {
 /**
  * Availability state label (ADR 0005): "active" is the normal discovery state;
  * listing-level states (provider_closed, provider_expired, missing, unlisted,
- * recheck, stale) and canonical_closed are shown in inspection mode with their
- * reason. Listing-level closure is never presented as confirmed vacancy closure.
+ * recheck, stale), canonical_closed and no_link (fresh but linkless — M03C:
+ * inspect-only, never in the normal discovery feed) are shown in inspection
+ * mode with their reason. Listing-level closure is never presented as
+ * confirmed vacancy closure.
  */
 export function availabilityLabel(av: Availability | null): string {
   if (!av) return "unknown";
@@ -121,6 +123,8 @@ export function availabilityLabel(av: Availability | null): string {
       return "stale";
     case "canonical_closed":
       return "confirmed closed";
+    case "no_link":
+      return "no link recorded (inspect only)";
     default:
       return av.state;
   }

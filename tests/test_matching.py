@@ -47,6 +47,11 @@ MC = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)
 
 
 def obs(external_id: str, title: str, **kwargs) -> SourceObservation:
+    # Default eligible link per occurrence (M03C: linkless vacancies leave the
+    # normal discovery feed); unique per external_id so no accidental matches.
+    link = f"https://ats.example.com/jobs/{external_id}"
+    kwargs.setdefault("listing_url", link)
+    kwargs.setdefault("apply_url", link)
     return SourceObservation(external_id=external_id, title=title, **kwargs)
 
 
