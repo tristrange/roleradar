@@ -1,6 +1,6 @@
 # M03. Vacancy identity and lifecycle
 
-**Status** Ready for implementation review. M02 is merged through `b70488d`. Codex owns design and review. Mistral owns implementation, tests, and implementation documentation.
+**Status** M03A merged through `1ddb418`. M03B (availability and discovery) implemented on `feat/m03b-availability-and-discovery`, awaiting Codex review. M03C not started. Codex owns design and review. Mistral owns implementation, tests, and implementation documentation.
 
 Make the daily feed trustworthy as more Copenhagen employer boards come online. Reuse the local Python application, PostgreSQL, CLI, FastAPI reader, and scheduler. Start with the [merged baseline review](03-baseline-review-2026-12-03.md), [identity decision](../decisions/0004-reconcilable-identity-and-removal.md), [availability decision](../decisions/0005-availability-evidence.md), and [source evidence](../SOURCES.md#m03-lifecycle-and-retention-evidence).
 

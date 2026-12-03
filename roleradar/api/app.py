@@ -626,7 +626,12 @@ def create_app(
         if last_run is not None and isinstance(last_run.scope, dict):
             scope_value = last_run.scope.get("scope", "default")
             last_scope = str(scope_value)
-        recheck_due = count_recheck_due(session, key, current, settings_for(key))
+        # Recheck-due only means something when the source has a status route.
+        recheck_due = (
+            count_recheck_due(session, key, current, settings_for(key))
+            if settings_for(key).has_status_route
+            else 0
+        )
         return SourceHealth(
             key=key,
             kind=cfg.provider_kind,

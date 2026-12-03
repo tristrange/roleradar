@@ -44,6 +44,38 @@ same Python 3.13 and PostgreSQL 17 as local.
                                                      # (lookup-only; persists nothing)
    ```
 
+   M03B (availability and discovery, ADR 0005) adds typed availability
+   evidence and lifecycle handling; migration `0005_availability_ledger`
+   adds the occurrence status/omission columns, `board_coverage`,
+   `vacancy_closure_facts`, `provider_requests.group_key` (pre-upgrade rows
+   backfilled by host), the per-run status counters and `source_policies`.
+   Run upgrades with the scheduler stopped. Availability-aware reads:
+
+   ```sh
+   curl 'http://127.0.0.1:8000/jobs?availability=inspect'   # all retained
+                 # entries labelled with state/reason/evidence time; the
+                 # default (availability=discoverable) is the normal discovery
+                 # feed. Independent of view=local/remote/all.
+   curl http://127.0.0.1:8000/catalog/summary   # now includes
+                 # by_availability / discoverable_vacancies / availability_now
+   curl http://127.0.0.1:8000/sources/jobicy    # includes recheck_due
+   ```
+
+   Jobicy batch status verification runs INSIDE the source's own eligible
+   pass (same lock, cadence, request groups and pacing — never a separate
+   poller): `uv run roleradar ingest --source jobicy` (or `--all` / `schedule`)
+   commits feed pages first, then bounded status batches (oldest attempt
+   first), reported via the run's `status_batches` / `status_ids_checked` /
+   `status_failures` counters, kept separate from discovery-run denominators.
+   Sources with `avoid_minute` set (Jobicy: 0) are skipped with zero requests
+   when a run starts in that wall-clock minute. Shared provider/host request
+   groups (`[[request_groups]]`, e.g. `jobicy` for jobicy.com and
+   `ashby-posting-api` for api.ashbyhq.com) enforce their rolling window and
+   minimum interval across all member sources and endpoints, on top of
+   per-source limits; every outgoing attempt (retries included) is recorded
+   under the group key. `eval-report` additionally prints per-source status
+   counters, longest observed run gap, and per-group request counts.
+
    M03A adds the local identity-correction surface (all under the same writer
    lock, all with `--dry-run` previews; HTTP stays read-only):
 
@@ -147,7 +179,8 @@ uv run roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
                           # served alone (--static-dir DIR to override)
 ```
 
-`GET /jobs` accepts bounded filters used by the dashboard: `q` (1-100 chars,
+`GET /jobs` accepts bounded filters used by the dashboard: `availability`
+(`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and
 geography), `work_mode` (enum), `eligibility` (`eligible`/`ineligible`/
 `unknown`, M02C), `view` (`local` = onsite/hybrid with location evidence in
