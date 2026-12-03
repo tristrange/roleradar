@@ -31,13 +31,6 @@ same Python 3.13 and PostgreSQL 17 as local.
    uv run roleradar ingest --source ashby-teton --max-pages 2
    ```
 
-   Ingest exit codes: `0` completed, `1` partial or failed (earlier committed
-   pages are preserved), `2` disabled, unknown source/scope, unregistered
-   provider `kind`, or other usage/config error (zero requests), `3` another
-   ingestion run holds the database lock, `4` the source's
-   `min_run_interval_seconds` cadence has not elapsed (zero requests;
-   enforced per source across ALL scopes, e.g. Jobicy's one pass per hour).
-
    M02C adds broad sources and catalog maintenance commands:
 
    ```sh
@@ -51,16 +44,53 @@ same Python 3.13 and PostgreSQL 17 as local.
                                                      # (lookup-only; persists nothing)
    ```
 
+   M02D adds operational ingestion (WS-7):
+
+   ```sh
+   uv run roleradar ingest --all [--max-pages 2] [--scope next]
+                 # every ENABLED source once, one lock, one run record per source;
+                 # --scope next (default for --all) rotates each source's named
+                 # scopes deterministically; disabled/lookup-only sources are
+                 # skipped with zero requests; a source whose cadence has not
+                 # elapsed is skipped with zero requests (normal, not an error)
+   uv run roleradar ingest --source freehire --scope next   # rotation for one source
+   uv run roleradar schedule [--tick-seconds 300] [--max-pages 2] [--max-ticks N]
+                 # in-process loop, one pass per tick, clean SIGINT/SIGTERM
+                 # shutdown; eligibility derives from the latest run's start
+                 # only, so sleep/downtime never creates a catch-up backlog
+   uv run roleradar retention --all [--dry-run]   # enforce per-source retention
+                 # (Himalayas: remove expired stored occurrences; provider-content
+                 # removal, never canonical closure)
+   uv run roleradar eval-report [--days 7]        # operational evaluation metrics
+   ```
+
+   Source-level request limits are enforced across separate invocations via the
+   persistent request ledger (`provider_requests`): `min_request_interval_seconds`
+   paces from the last recorded request of the source, and
+   `max_requests_in_window` / `request_window_seconds` cap requests in a rolling
+   window (e.g. freehire 280/60 s, remotive 4/86400 s, jobicy 25/60 s plus its
+   one-pass-per-hour run cadence). `ingest --all` exit codes: `0` all attempted
+   runs completed, `1` any partial/failed, `2` usage/config error, `3` lock busy.
+   Single-source ingest exit codes: `0` completed, `1` partial/failed, `2`
+   disabled, unknown source/scope, unregistered kind, `3` lock busy, `4` cadence
+   not elapsed (zero requests).
+
    Enabled sources in `config.example.toml`: freehire, jobicy, ashby-teton,
    ashby-pandektes (M02A) plus himalayas, arbeitnow, remotive, remoteok,
-   weworkremotely (M02C, all keyless, source-level cadence in config).
+   weworkremotely (M02C, all keyless, source-level cadence + request-window
+   caps in config, enforced across invocations by the request ledger).
    jobdanmark, jobbank and careersdenmark ship `enabled = false`
    (disabled-pending-approval / lookup-only per
-   [SOURCES.md](SOURCES.md)): a disabled source makes zero requests (exit 2).
+   [SOURCES.md](SOURCES.md)): a disabled source makes zero requests in
+   `ingest --source` (exit 2) and is skipped with zero requests by
+   `ingest --all` / `schedule`.
    Migration `0002_identity_and_geo` adds the `vacancy_matches` table,
    structured geography-evidence columns and the per-source `authority_tier`
-   column; apply it to an existing catalog with `uv run alembic upgrade head`
-   (verified on the M02A catalog and on a clean database, run twice).
+   column; migration `0003_operational_state` (M02D) adds the
+   `provider_requests` ledger, the `occurrence_removals` audit log and the
+   per-run `retention_removed` counter. Apply both to an existing catalog with
+   `uv run alembic upgrade head` (verified on the M02C catalog and on a clean
+   database, run twice).
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
@@ -103,7 +133,42 @@ classified ineligible by explicit source restrictions, `all`), plus
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
 `GET /catalog/summary` returns catalog and per-source counts, eligibility
 counts, the configured area list, and the outside-area vs unresolved split
-(`local_outside_area` / `local_unresolved_area`).
+(`local_outside_area` / `local_unresolved_area`). `GET /sources` and
+`GET /sources/{key}` (M02D) return the per-source health projection shown in
+the dashboard's Source health panel: enabled state, scopes, cadence and
+request-window caps, last attempted run vs last success, run totals, last
+serviced scope, occurrence/vacancy counts, newest observation + freshness,
+next eligible run time, sanitized failure summaries, and retention state.
+Job responses carry `published_at_precision` so date-only source publication
+is never displayed as a precise midnight UTC instant.
+
+## Seven-day operational evaluation (M02D, non-blocking)
+
+After the batch checks pass, start the schedule on the dev Mac and let it run
+for seven days alongside later milestones — it never gates M03 or other work:
+
+```sh
+# start (logs to a file; SIGINT/SIGTERM stops cleanly after the current source)
+nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 \
+  > /tmp/roleradar-schedule.log 2>&1 &
+
+# alternative: OS-level schedule invoking the bounded CLI hourly
+#   launchd/cron:  7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2
+
+# metrics at any time (no network; reads the local database)
+uv run roleradar eval-report --days 7
+# per-source: runs attempted, completed/partial/failed, completion rate,
+# retries, freshness (newest observation age), cadence-expected vs missed runs
+# (sleep/downtime), scope coverage, ledger request volume, retention removals.
+# The same data is queryable via GET /ingestion-runs and GET /sources.
+
+# stop
+kill -TERM <pid>   # or: pkill -TERM -f "roleradar schedule"
+```
+
+The report is delivered with the M03 review. Missed runs while the Mac sleeps
+appear as `miss` in the report; eligibility never accumulates a catch-up
+backlog (each source runs at most once per elapsed cadence window).
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To
