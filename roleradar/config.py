@@ -368,7 +368,11 @@ def _str_table(raw: object, what: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items()}
 
 
-def _availability_settings(table: dict[str, object], what: str) -> AvailabilitySettings:
+def _availability_settings(
+    table: dict[str, object], what: str, defaults: AvailabilityDefaults | None = None
+) -> AvailabilitySettings:
+    base = defaults or AvailabilityDefaults()
+
     def _num(key: str, default: float) -> float:
         value = table.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -391,13 +395,13 @@ def _availability_settings(table: dict[str, object], what: str) -> AvailabilityS
         raise ValueError(f"{what}.status_batch_size must be <= 100")
     return AvailabilitySettings(
         observation_max_age_seconds=_num(
-            "observation_max_age_seconds", DEFAULT_OBSERVATION_MAX_AGE_SECONDS
+            "observation_max_age_seconds", base.observation_max_age_seconds
         ),
         verification_max_age_seconds=_num(
-            "verification_max_age_seconds", DEFAULT_VERIFICATION_MAX_AGE_SECONDS
+            "verification_max_age_seconds", base.verification_max_age_seconds
         ),
         status_freshness_budget_seconds=_num(
-            "status_freshness_budget_seconds", DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS
+            "status_freshness_budget_seconds", base.status_freshness_budget_seconds
         ),
         has_status_route=_get_bool(table, "has_status_route", False),
         status_batch_size=batch_size,
@@ -405,7 +409,11 @@ def _availability_settings(table: dict[str, object], what: str) -> AvailabilityS
     )
 
 
-def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
+def _source_config(
+    source_key: str,
+    raw: dict[str, object],
+    availability_defaults: AvailabilityDefaults | None = None,
+) -> SourceConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"[sources.{source_key}] must be a table")
     scope = _str_table(raw.get("scope", {}), f"sources.{source_key}.scope")
@@ -424,7 +432,9 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     availability_raw = raw.get("availability", {})
     if not isinstance(availability_raw, dict):
         raise ValueError(f"sources.{source_key}.availability must be a table")
-    availability = _availability_settings(availability_raw, f"sources.{source_key}.availability")
+    availability = _availability_settings(
+        availability_raw, f"sources.{source_key}.availability", availability_defaults
+    )
     avoid_minute_raw = raw.get("avoid_minute")
     avoid_minute: int | None = None
     if avoid_minute_raw is not None:
@@ -721,7 +731,7 @@ def load_config(path: Path | None = None) -> Config:
     sources_raw = raw.get("sources", {})
     if not isinstance(sources_raw, dict):
         raise ValueError("[sources] must be a table")
-    sources = {key: _source_config(key, value) for key, value in sources_raw.items()}
+    sources = {key: _source_config(key, value, availability) for key, value in sources_raw.items()}
     if not sources:
         raise ValueError("config must define at least one source under [sources.*]")
     _check_pass_limited_kinds(sources)

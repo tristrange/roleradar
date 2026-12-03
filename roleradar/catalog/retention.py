@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 
 from roleradar.catalog.planner import MatchingConfig, reconcile
 from roleradar.catalog.service import refresh_vacancy
-from roleradar.config import SourceConfig
+from roleradar.config import RetentionPolicy, SourceConfig
 from roleradar.models import (
     MatchEdge,
     MatchRejection,
@@ -189,13 +189,31 @@ def enforce_retention(
     Policy stays available for already-stored occurrences even when the source
     is disabled or removed from current config (the caller passes the policy).
     """
-    if not source_config.retention.remove_expired:
+    return enforce_retention_policy(
+        session, source_config.source_key, source_config.retention, now, matching=matching
+    )
+
+
+def enforce_retention_policy(
+    session: Session,
+    source_key: str,
+    policy: RetentionPolicy,
+    now: datetime,
+    *,
+    matching: MatchingConfig | None = None,
+) -> RetentionReport:
+    """Apply one retention policy to one source's stored occurrences.
+
+    Used for sources that survive only in the durable policy store (removed
+    from configuration): the obligation stays enforceable either way.
+    """
+    if not policy.remove_expired:
         return RetentionReport()
     expired = (
         session.execute(
             select(SourceOccurrence.id)
             .where(
-                SourceOccurrence.source_key == source_config.source_key,
+                SourceOccurrence.source_key == source_key,
                 SourceOccurrence.expires_at.is_not(None),
                 SourceOccurrence.expires_at < now,
             )
@@ -208,7 +226,7 @@ def enforce_retention(
         return RetentionReport()
     return purge_occurrences(
         session,
-        source_config.source_key,
+        source_key,
         REASON_PROVIDER_EXPIRED,
         now,
         occurrence_ids=list(expired),
@@ -223,9 +241,18 @@ def enforce_retention_for_all(
     *,
     matching: MatchingConfig | None = None,
 ) -> dict[str, RetentionReport]:
-    """Run retention for every configured source that has a policy."""
+    """Run retention for every source with a policy — configured OR persisted.
+
+    The effective policy set is the union of the current configuration and the
+    durable `source_policies` store, so a source removed from configuration
+    still has its stored occurrences enforced (M03B follow-up). Sources with
+    stored occurrences but no policy anywhere are reported for review by the
+    caller (unknown legacy mapping) and are not touched here.
+    """
+    from roleradar.catalog.policies import effective_policies
+
     reports: dict[str, RetentionReport] = {}
-    for key, source_config in sources.items():
-        reports[key] = enforce_retention(session, source_config, now, matching=matching)
+    for key, policy in effective_policies(session, sources).items():
+        reports[key] = enforce_retention_policy(session, key, policy, now, matching=matching)
     session.flush()
     return reports

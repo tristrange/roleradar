@@ -99,8 +99,12 @@ def test_list_jobs_returns_paged_attributed_results(client: TestClient, seeded) 
     resp = client.get("/jobs", params={"limit": 10, "offset": 0})
     assert resp.status_code == 200
     body = resp.json()
-    assert body["total"] == 2
-    assert len(body["items"]) == 2
+    # M03B: the provider-expired Jobicy row is out of the normal discovery
+    # feed; it stays inspectable with availability=inspect.
+    assert body["total"] == 1
+    assert len(body["items"]) == 1
+    inspect = client.get("/jobs", params={"availability": "inspect"}).json()
+    assert inspect["total"] == 2 and inspect["availability"] == "inspect"
     # Stable ordering: newest id first.
     assert [item["id"] for item in body["items"]] == sorted(
         (i["id"] for i in body["items"]), reverse=True
@@ -118,14 +122,20 @@ def test_list_jobs_returns_paged_attributed_results(client: TestClient, seeded) 
 
 
 def test_provider_expiry_elapsed_is_distinct_from_observation(client: TestClient, seeded) -> None:
-    body = client.get("/jobs").json()
+    # Default feed: the expired row is suppressed (provider-expired is not
+    # discoverable). Inspect mode: both rows, labelled.
+    assert [i["title"] for i in client.get("/jobs").json()["items"]] == ["Backend Engineer"]
+    body = client.get("/jobs", params={"availability": "inspect"}).json()
     by_title = {item["title"]: item for item in body["items"]}
     expired = by_title["Remote Python Developer"]
     fresh = by_title["Backend Engineer"]
     assert expired["provider_expiry_elapsed"] is True
     assert expired["expires_at"] is not None
+    assert expired["availability"]["state"] == "provider_expired"
+    assert expired["availability"]["discoverable"] is False
     assert fresh["provider_expiry_elapsed"] is False  # no expiry observed
     assert fresh["expires_at"] is None
+    assert fresh["availability"]["state"] == "active"
     # An observed row still carries its observation times.
     occ = expired["occurrences"][0]
     assert occ["first_observed_at"] is not None
@@ -134,18 +144,31 @@ def test_provider_expiry_elapsed_is_distinct_from_observation(client: TestClient
 
 def test_source_filter(client: TestClient, seeded) -> None:
     freehire = client.get("/jobs", params={"source": "freehire"}).json()
+    # The expired jobicy occurrence cannot supply a qualifying source filter in
+    # the normal feed; it does in inspection mode.
     jobicy = client.get("/jobs", params={"source": "jobicy"}).json()
+    jobicy_inspect = client.get(
+        "/jobs", params={"source": "jobicy", "availability": "inspect"}
+    ).json()
     assert (
         freehire["total"] == 1
         and freehire["items"][0]["occurrences"][0]["source"]["key"] == "freehire"
     )
+    assert jobicy["total"] == 0
     assert (
-        jobicy["total"] == 1 and jobicy["items"][0]["occurrences"][0]["source"]["key"] == "jobicy"
+        jobicy_inspect["total"] == 1
+        and jobicy_inspect["items"][0]["occurrences"][0]["source"]["key"] == "jobicy"
     )
 
 
 def test_pagination_bounds(client: TestClient, seeded) -> None:
-    assert client.get("/jobs", params={"limit": 1, "offset": 1}).json()["total"] == 2
+    assert client.get("/jobs", params={"limit": 1, "offset": 1}).json()["total"] == 1
+    assert (
+        client.get("/jobs", params={"limit": 1, "offset": 1, "availability": "inspect"}).json()[
+            "total"
+        ]
+        == 2
+    )
     assert client.get("/jobs", params={"limit": 0}).status_code == 422
     assert client.get("/jobs", params={"limit": 101}).status_code == 422
     assert client.get("/jobs", params={"offset": -1}).status_code == 422

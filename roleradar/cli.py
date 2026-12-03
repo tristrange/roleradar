@@ -234,6 +234,7 @@ def _make_service(
         config.http,
         source_tiers=source_tiers(config),
         matching=matching_config(config),
+        request_groups=config.request_groups,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -296,6 +297,8 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
         f"rows_seen={result.rows_seen} rows_rejected={result.rows_rejected} "
         f"rows_inserted={result.rows_inserted} rows_updated={result.rows_updated} "
         f"retries={result.retry_count} retention_removed={result.retention_removed} "
+        f"status_batches={result.status_batches} status_ids_checked={result.status_ids_checked} "
+        f"status_failures={result.status_failures} "
         f"elapsed_ms={result.elapsed_ms}"
     )
     if result.failure_summary:
@@ -392,6 +395,11 @@ def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
             session = factory()
             try:
                 now = datetime.now(UTC)
+                # Persist active policies first so retention stays enforceable
+                # for sources removed from configuration (M03B).
+                from roleradar.catalog.policies import upsert_source_policies
+
+                upsert_source_policies(session, config.sources, now)
                 if args.all:
                     reports = enforce_retention_for_all(session, config.sources, now, matching=mc)
                 else:

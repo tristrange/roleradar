@@ -4,22 +4,40 @@ The app makes no network calls on startup and never triggers ingestion;
 ingestion is an explicit CLI command. When `static_dir` points at a built
 frontend, the SPA is served from the same loopback origin; API routes take
 precedence and the frontend only talks to the JSON API.
+
+M03B (ADR 0005) read path: every list/detail/summary response uses ONE clock
+and ONE coherent database snapshot (REPEATABLE READ) across totals, projected
+rows and detail evidence. Availability is projected per occurrence and per
+vacancy from the typed latest facts, and the VISIBLE projection is applied
+BEFORE filtering, counting, distinct-ID pagination and source filtering, so an
+expired, closed, missing, unlisted or stale occurrence can never supply the
+normal discovery feed's qualifying source, an advertised apply link, or its
+only qualifying search/geographic evidence. Normal discovery
+(`availability=discoverable`, the default) returns only vacancies with a
+fresh observed or verified-active occurrence; `availability=inspect` is an
+explicit inspection mode independent of the geographic `view`, returning all
+retained entries labelled with state, reason and evidence time. Retention
+visibility (approved expiry of restricted sources, read from the durable
+policy store) applies in BOTH modes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from roleradar.api.schemas import (
+    AvailabilityOut,
     CatalogSummary,
     Health,
     IngestionRunList,
@@ -33,7 +51,20 @@ from roleradar.api.schemas import (
     SourceHealthList,
     SourceRetention,
 )
-from roleradar.config import DEFAULT_AREA_MUNICIPALITIES, SourceConfig
+from roleradar.catalog.availability import (
+    OccurrenceAvailability,
+    VacancyAvailability,
+    occurrence_availability,
+    vacancy_availability,
+)
+from roleradar.catalog.lifecycle import count_recheck_due
+from roleradar.catalog.policies import restricted_sources
+from roleradar.config import (
+    DEFAULT_AREA_MUNICIPALITIES,
+    AvailabilityDefaults,
+    AvailabilitySettings,
+    SourceConfig,
+)
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
 from roleradar.models import (
@@ -43,6 +74,7 @@ from roleradar.models import (
     SourceOccurrence,
     Vacancy,
     VacancyAlias,
+    VacancyClosureFact,
     VacancyState,
 )
 
@@ -51,6 +83,7 @@ DEFAULT_LIMIT = 20
 MAX_Q_LENGTH = 100
 
 ViewName = Literal["local", "remote", "all"]
+AvailabilityMode = Literal["discoverable", "inspect"]
 
 
 def escape_like(value: str) -> str:
@@ -58,18 +91,14 @@ def escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def area_match(municipalities: Sequence[str]) -> ColumnElement[bool]:
-    """Case-insensitive substring match of the raw location/geography evidence
-    against any configured area entry. Unresolved locations simply do not
-    match; they stay visible in the all view."""
-    clauses = []
-    for municipality in municipalities:
-        pattern = f"%{escape_like(municipality)}%"
-        clauses.append(func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"))
-        clauses.append(func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"))
-    # sqlalchemy.false() renders the boolean literal `false`; func.false()
-    # would render `false()`, which PostgreSQL rejects.
-    return or_(*clauses) if clauses else false()
+def area_match_py(
+    location_text: str | None, geography_text: str | None, municipalities: Sequence[str]
+) -> bool:
+    """Case-insensitive substring match of raw location/geography evidence
+    against any configured area entry (Python form of the SQL area_match)."""
+    haystacks = [location_text or "", geography_text or ""]
+    lowered = [h.lower() for h in haystacks]
+    return any(m.lower() in h for m in municipalities for h in lowered)
 
 
 def create_app(
@@ -79,6 +108,7 @@ def create_app(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     area_municipalities: Sequence[str] = DEFAULT_AREA_MUNICIPALITIES,
     static_dir: Path | None = None,
+    availability_defaults: AvailabilityDefaults | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
@@ -88,6 +118,7 @@ def create_app(
             "Loopback only. Ingestion runs via the `roleradar ingest` CLI."
         ),
     )
+    defaults = availability_defaults or AvailabilityDefaults()
 
     def credit(source_key: str) -> ProviderCredit:
         cfg = sources.get(source_key)
@@ -97,77 +128,109 @@ def create_app(
             url=cfg.site_url if cfg else "",
         )
 
-    # Sources whose approved expiry is a read-time visibility constraint.
-    restricted_sources = frozenset(
-        key for key, cfg in sources.items() if cfg.retention.remove_expired
-    )
-
-    def visible_occurrence(occ: SourceOccurrence, current: datetime) -> bool:
-        """Read-time visibility constraint (ADR 0004): approved expiry must not
-        show restricted content even when cleanup is delayed — an occurrence of
-        a remove_expired source whose provider expiry has elapsed is hidden."""
-        restricted = occ.source_key in restricted_sources
-        expired = occ.expires_at is not None and occ.expires_at < current
-        return not (restricted and expired)
-
-    def visible_occurrence_sql(current: datetime) -> ColumnElement[bool]:
-        """SQL form of the read-time constraint, used to keep vacancies whose
-        every occurrence is hidden-expired out of the feed entirely."""
-        restricted_expired = (
-            SourceOccurrence.source_key.in_(sorted(restricted_sources))
-            & SourceOccurrence.expires_at.is_not(None)
-            & (SourceOccurrence.expires_at < current)
+    def settings_for(source_key: str) -> AvailabilitySettings:
+        cfg = sources.get(source_key)
+        if cfg is not None:
+            return cfg.availability
+        return AvailabilitySettings(
+            observation_max_age_seconds=defaults.observation_max_age_seconds,
+            verification_max_age_seconds=defaults.verification_max_age_seconds,
+            status_freshness_budget_seconds=defaults.status_freshness_budget_seconds,
         )
-        return ~restricted_expired
 
-    def to_job(vacancy: Vacancy, *, resolved_from: int | None = None) -> Job:
-        """Build the read projection from SURVIVING VISIBLE claims only.
+    @contextmanager
+    def snapshot() -> Iterator[Session]:
+        """One coherent database snapshot (REPEATABLE READ) for a whole request."""
+        bind = session_factory.kw.get("bind")
+        if isinstance(bind, Engine):
+            with bind.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
+                yield Session(bind=conn)
+        else:
+            yield session_factory()
 
-        The read-time visibility constraint (ADR 0004) hides expired
-        remove_expired occurrences; the canonical claims, field provenance and
-        discovery date must then be re-resolved from the visible members, so a
-        delayed cleanup can never disclose expired restricted content (e.g. a
-        Himalayas URL-shaped external ID) through the cached projection. When
-        no visible occurrence remains, the result is an explicit content-free
-        response with no invented title.
+    def visible_occurrence(
+        occ: SourceOccurrence, current: datetime, restricted: frozenset[str]
+    ) -> bool:
+        """Read-time retention visibility constraint (ADR 0004): approved expiry
+        must not show restricted content even when cleanup is delayed — an
+        occurrence of a remove_expired source whose provider expiry has elapsed
+        is hidden in BOTH the discovery feed and inspection mode. The
+        restricted set comes from the durable policy store union the config,
+        so it also holds for sources removed from configuration."""
+        restricted_here = occ.source_key in restricted
+        expired = occ.expires_at is not None and occ.expires_at < current
+        return not (restricted_here and expired)
+
+    def availability_out(avail: OccurrenceAvailability | VacancyAvailability) -> AvailabilityOut:
+        return AvailabilityOut(
+            state=avail.state.value,
+            reason=avail.reason,
+            evidence_at=avail.evidence_at,
+            discoverable=avail.discoverable,
+            recheck_due=getattr(avail, "recheck_due", False),
+        )
+
+    def to_occurrence(occ: SourceOccurrence, avail: OccurrenceAvailability) -> OccurrenceOut:
+        return OccurrenceOut(
+            source=credit(occ.source_key),
+            external_id=occ.external_id,
+            title=occ.title,
+            employer_label=occ.employer_label,
+            location_text=occ.location_text,
+            work_mode=occ.work_mode,
+            employment_type=occ.employment_type,
+            geography_text=occ.geography_text,
+            candidate_locations=occ.candidate_locations,
+            timezone_restrictions=occ.timezone_restrictions,
+            upstream_source=occ.upstream_source,
+            upstream_external_id=occ.upstream_external_id,
+            listing_url=occ.listing_url,
+            apply_url=occ.apply_url,
+            published_at=occ.published_at,
+            published_at_precision=occ.published_at_precision,  # type: ignore[arg-type]
+            expires_at=occ.expires_at,
+            first_observed_at=occ.first_observed_at,
+            last_observed_at=occ.last_observed_at,
+            last_verified_at=occ.last_verified_at,
+            availability=availability_out(avail),
+        )
+
+    def to_job(
+        vacancy: Vacancy,
+        presented: list[tuple[SourceOccurrence, OccurrenceAvailability]],
+        vac_avail: VacancyAvailability,
+        *,
+        current: datetime,
+        resolved_from: int | None = None,
+    ) -> Job:
+        """Build the read projection from the PRESENTED occurrences only.
+
+        In the normal discovery feed the presented set is the qualifying
+        (fresh, non-suppressed) occurrences, so a closed/expired/missing/
+        unlisted occurrence never supplies the advertised apply link, a
+        qualifying source, or the vacancy's only presentation fields. In
+        inspection mode the presented set is every retention-visible
+        occurrence, labelled with its availability. When nothing is visible
+        the result is an explicit content-free response with no invented
+        title.
         """
         from roleradar.catalog.service import resolve_projection
 
-        current = now()
-        visible = sorted(
-            (o for o in vacancy.occurrences if visible_occurrence(o, current)),
-            key=lambda o: o.id,
-        )
-        occurrences: list[OccurrenceOut] = []
-        for occ in visible:
-            occurrences.append(
-                OccurrenceOut(
-                    source=credit(occ.source_key),
-                    external_id=occ.external_id,
-                    title=occ.title,
-                    employer_label=occ.employer_label,
-                    location_text=occ.location_text,
-                    work_mode=occ.work_mode,
-                    employment_type=occ.employment_type,
-                    geography_text=occ.geography_text,
-                    candidate_locations=occ.candidate_locations,
-                    timezone_restrictions=occ.timezone_restrictions,
-                    upstream_source=occ.upstream_source,
-                    upstream_external_id=occ.upstream_external_id,
-                    listing_url=occ.listing_url,
-                    apply_url=occ.apply_url,
-                    published_at=occ.published_at,
-                    published_at_precision=occ.published_at_precision,  # type: ignore[arg-type]
-                    expires_at=occ.expires_at,
-                    first_observed_at=occ.first_observed_at,
-                    last_observed_at=occ.last_observed_at,
-                    last_verified_at=occ.last_verified_at,
-                )
-            )
-        projection = resolve_projection(visible)
-        expires_at = _visible_expiry(visible)
-        published_at, published_precision = _earliest_published(visible)
-        content_free = vacancy.state == VacancyState.CONTENT_FREE or not visible
+        occurrences = [to_occurrence(o, a) for o, a in presented]
+        projection = resolve_projection([o for o, _ in presented])
+        visible_values = [o.expires_at for o, _ in presented if o.expires_at is not None]
+        expires_at = min(visible_values) if visible_values else None
+        stamped = [
+            (o.published_at, o.published_at_precision)
+            for o, _ in presented
+            if o.published_at is not None
+        ]
+        if stamped:
+            earliest = min(stamped, key=lambda pair: pair[0])
+            published_at, published_precision = earliest[0], earliest[1]
+        else:
+            published_at, published_precision = None, None
+        content_free = vacancy.state == VacancyState.CONTENT_FREE or not presented
         return Job(
             id=vacancy.id,
             title=None if content_free else projection.title,
@@ -190,29 +253,68 @@ def create_app(
             resolved_from=resolved_from,
             created_at=vacancy.created_at,
             occurrences=occurrences,
+            availability=availability_out(vac_avail),
         )
 
-    def _visible_expiry(visible: list[SourceOccurrence]) -> datetime | None:
-        values = [o.expires_at for o in visible if o.expires_at is not None]
-        return min(values) if values else None
+    def project_vacancies(
+        session: Session, current: datetime
+    ) -> list[
+        tuple[Vacancy, list[tuple[SourceOccurrence, OccurrenceAvailability]], VacancyAvailability]
+    ]:
+        """Load ACTIVE handles with their visible occurrences and projected availability.
 
-    def _earliest_published(
-        visible: list[SourceOccurrence],
-    ) -> tuple[datetime | None, str | None]:
-        """(earliest published_at, its precision) across visible occurrences.
-
-        The precision travels with the value so a date-only source stamp is
-        never presented as a precise midnight UTC instant.
+        One snapshot, one clock: retention visibility first, then the typed
+        availability projection per occurrence and per vacancy.
         """
-        stamped = [
-            (o.published_at, o.published_at_precision)
-            for o in visible
-            if o.published_at is not None
+        restricted = restricted_sources(session, sources)
+        vacancies = (
+            session.execute(
+                select(Vacancy)
+                .where(Vacancy.state == VacancyState.ACTIVE)
+                .options(selectinload(Vacancy.occurrences))
+            )
+            .scalars()
+            .all()
+        )
+        closure_rows = session.execute(select(VacancyClosureFact)).scalars().all()
+        closure_by_vacancy: dict[int, list[VacancyClosureFact]] = {}
+        for fact in closure_rows:
+            closure_by_vacancy.setdefault(fact.vacancy_id, []).append(fact)
+        result = []
+        for vacancy in vacancies:
+            visible = [o for o in vacancy.occurrences if visible_occurrence(o, current, restricted)]
+            if not visible:
+                # No lawful content survives (retention): stays out of both modes.
+                continue
+            pairs = [
+                (o, occurrence_availability(o, current, settings_for(o.source_key)))
+                for o in visible
+            ]
+            vac_avail = vacancy_availability(
+                pairs,
+                now=current,
+                closure_facts=closure_by_vacancy.get(vacancy.id, []),
+                closure_max_age_seconds=defaults.closure_max_age_seconds,
+            )
+            result.append((vacancy, pairs, vac_avail))
+        return result
+
+    def qualifying_pairs(
+        pairs: list[tuple[SourceOccurrence, OccurrenceAvailability]],
+    ) -> list[tuple[SourceOccurrence, OccurrenceAvailability]]:
+        """Occurrences that may supply the normal discovery feed.
+
+        Board omission/unlisting of an employer-board (tier 0) occurrence
+        suppresses mirror/aggregator-only alternatives for that vacancy.
+        """
+        board_suppressed = any(
+            a.state.value in ("missing", "unlisted") and o.authority_tier == 0 for o, a in pairs
+        )
+        return [
+            (o, a)
+            for o, a in pairs
+            if a.discoverable and (o.authority_tier == 0 or not board_suppressed)
         ]
-        if not stamped:
-            return None, None
-        earliest = min(stamped, key=lambda pair: pair[0])
-        return earliest[0], earliest[1]
 
     @app.get("/health", response_model=Health)
     def health() -> Health:
@@ -227,7 +329,8 @@ def create_app(
             max_length=MAX_Q_LENGTH,
             description=(
                 "Case-insensitive literal substring over title, employer_label, "
-                "location_text and geography_text (LIKE wildcards are escaped)"
+                "location_text and geography_text of the visible projection "
+                "(LIKE wildcards are escaped)"
             ),
         ),
         work_mode: WorkMode | None = Query(
@@ -247,84 +350,87 @@ def create_app(
                 "Combines with work_mode (both must hold)"
             ),
         ),
+        availability: AvailabilityMode = Query(
+            default="discoverable",
+            description=(
+                "Availability mode, independent of the geographic view: "
+                "'discoverable' (default) = normal discovery feed, only vacancies "
+                "with a fresh observed or verified-active occurrence; 'inspect' = "
+                "all retained entries labelled with availability state, reason and "
+                "evidence time"
+            ),
+        ),
         limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(default=0, ge=0),
     ) -> JobList:
-        session = session_factory()
-        try:
-            # Filter to UNIQUE ACTIVE vacancy ids first; only then apply
-            # limit/offset, so a source filter over multi-occurrence vacancies
-            # pages distinct vacancies, never duplicate rows of one vacancy.
-            # Content-free handles carry no lawful content and stay out of the
-            # feed; they resolve explicitly via GET /jobs/{id}. A vacancy whose
-            # every occurrence is hidden by the read-time expiry constraint is
-            # likewise out of the feed (delayed cleanup must not show expired
-            # restricted content).
-            id_stmt = (
-                select(Vacancy.id)
-                .distinct()
-                .where(Vacancy.state == VacancyState.ACTIVE)
-                .where(
-                    Vacancy.id.in_(
-                        select(SourceOccurrence.vacancy_id).where(visible_occurrence_sql(now()))
+        from roleradar.catalog.service import resolve_projection
+
+        # ONE clock and ONE coherent snapshot for totals, projected rows and
+        # filters; visibility is applied before count, pagination and source
+        # filtering.
+        current = now()
+        with snapshot() as session:
+            projected = project_vacancies(session, current)
+            matched: list[
+                tuple[
+                    Vacancy,
+                    list[tuple[SourceOccurrence, OccurrenceAvailability]],
+                    VacancyAvailability,
+                    object,
+                ]
+            ] = []
+            for vacancy, pairs, vac_avail in projected:
+                presented = qualifying_pairs(pairs) if availability == "discoverable" else pairs
+                if availability == "discoverable" and not presented:
+                    # Not discoverable: out of the normal feed entirely.
+                    continue
+                projection = resolve_projection([o for o, _ in presented])
+                if source is not None and not any(o.source_key == source for o, _ in presented):
+                    continue
+                if q is not None:
+                    needle = q.casefold()
+                    fields = (
+                        projection.title or "",
+                        projection.employer_label or "",
+                        projection.location_text or "",
+                        projection.geography_text or "",
                     )
-                )
-            )
-            if source is not None:
-                id_stmt = id_stmt.join(Vacancy.occurrences).where(
-                    SourceOccurrence.source_key == source
-                )
-            if q is not None:
-                pattern = f"%{escape_like(q)}%"
-                text_filter = or_(
-                    Vacancy.title.ilike(pattern, escape="\\"),
-                    func.coalesce(Vacancy.employer_label, "").ilike(pattern, escape="\\"),
-                    func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"),
-                    func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"),
-                )
-                id_stmt = id_stmt.where(text_filter)
-            if work_mode is not None:
-                id_stmt = id_stmt.where(Vacancy.work_mode == work_mode)
-            if eligibility is not None:
-                id_stmt = id_stmt.where(Vacancy.denmark_eligibility == eligibility)
-            if view == "local":
-                # Workplace mode is not geographic eligibility: the local view
-                # additionally requires area-matching location evidence.
-                local_filter = (Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID])) & (
-                    area_match(area_municipalities)
-                )
-                id_stmt = id_stmt.where(local_filter)
-            elif view == "remote":
-                # The normal remote feed excludes roles whose explicit source
-                # restrictions establish they cannot be performed from Denmark;
-                # uncertain ones stay. Excluded/uncertain roles remain in All.
-                id_stmt = id_stmt.where(
-                    (Vacancy.work_mode == WorkMode.REMOTE)
-                    & (Vacancy.denmark_eligibility != DenmarkEligibility.INELIGIBLE)
-                )
-            total = session.execute(
-                select(func.count()).select_from(id_stmt.subquery())
-            ).scalar_one()
-            page_ids = id_stmt.order_by(Vacancy.id.desc()).limit(limit).offset(offset).subquery()
-            stmt = (
-                select(Vacancy)
-                .where(Vacancy.id.in_(select(page_ids.c.id)))
-                .order_by(Vacancy.id.desc())
-                # Eager-load occurrences once per page instead of one lazy
-                # query per row (avoids N+1 occurrence loads).
-                .options(selectinload(Vacancy.occurrences))
-            )
-            vacancies = session.execute(stmt).scalars().all()
+                    if not any(needle in f.casefold() for f in fields):
+                        continue
+                if work_mode is not None and projection.work_mode != work_mode:
+                    continue
+                if eligibility is not None and projection.denmark_eligibility != eligibility:
+                    continue
+                if view == "local":
+                    if projection.work_mode not in (WorkMode.ONSITE, WorkMode.HYBRID):
+                        continue
+                    if not area_match_py(
+                        projection.location_text, projection.geography_text, area_municipalities
+                    ):
+                        continue
+                elif view == "remote":
+                    if projection.work_mode != WorkMode.REMOTE:
+                        continue
+                    if projection.denmark_eligibility == DenmarkEligibility.INELIGIBLE:
+                        continue
+                matched.append((vacancy, presented, vac_avail, projection))
+            # Distinct-ID pagination AFTER all filters: unique vacancy ids,
+            # newest first, then limit/offset.
+            matched.sort(key=lambda item: item[0].id, reverse=True)
+            total = len(matched)
+            page = matched[offset : offset + limit]
+            items = [
+                to_job(vacancy, presented, vac_avail, current=current)
+                for vacancy, presented, vac_avail, _projection in page
+            ]
             return JobList(
-                items=[to_job(v) for v in vacancies], limit=limit, offset=offset, total=total
+                items=items, limit=limit, offset=offset, total=total, availability=availability
             )
-        finally:
-            session.close()
 
     @app.get("/catalog/summary", response_model=CatalogSummary)
     def catalog_summary() -> CatalogSummary:
-        session = session_factory()
-        try:
+        current = now()
+        with snapshot() as session:
             total_vacancies = session.execute(select(func.count(Vacancy.id))).scalar_one()
             total_occurrences = session.execute(
                 select(func.count(SourceOccurrence.id))
@@ -353,10 +459,21 @@ def create_app(
                 )
                 for key, count in source_rows
             ]
+            # Availability-aware counts, clearly labelled and computed with the
+            # same single clock over the same snapshot.
+            projected = project_vacancies(session, current)
+            by_availability: dict[str, int] = {}
+            discoverable = 0
+            for _vacancy, _pairs, vac_avail in projected:
+                by_availability[vac_avail.state.value] = (
+                    by_availability.get(vac_avail.state.value, 0) + 1
+                )
+                if vac_avail.discoverable:
+                    discoverable += 1
             unresolved = session.execute(
                 select(func.count(func.distinct(Vacancy.id))).where(
                     Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
-                    ~area_match(area_municipalities),
+                    ~_area_match_sql(area_municipalities),
                 )
             ).scalar_one()
             # Of the non-area onsite/hybrid rows, those that carry any location
@@ -365,11 +482,8 @@ def create_app(
             outside = session.execute(
                 select(func.count(func.distinct(Vacancy.id))).where(
                     Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
-                    ~area_match(area_municipalities),
-                    or_(
-                        Vacancy.location_text.is_not(None),
-                        Vacancy.geography_text.is_not(None),
-                    ),
+                    ~_area_match_sql(area_municipalities),
+                    _has_location_sql(),
                 )
             ).scalar_one()
             return CatalogSummary(
@@ -381,9 +495,10 @@ def create_app(
                 area_municipalities=list(area_municipalities),
                 local_unresolved_area=unresolved,
                 local_outside_area=outside,
+                by_availability=by_availability,
+                discoverable_vacancies=discoverable,
+                availability_now=current,
             )
-        finally:
-            session.close()
 
     def _resolve_alias(session: Session, alias: VacancyAlias) -> Vacancy | None:
         """Resolve an absorbed handle (ADR 0004): an ambiguous (review-needed)
@@ -408,8 +523,8 @@ def create_app(
 
     @app.get("/jobs/{job_id}", response_model=Job)
     def get_job(job_id: int) -> Job:
-        session = session_factory()
-        try:
+        current = now()
+        with snapshot() as session:
             vacancy = session.get(Vacancy, job_id, options=[selectinload(Vacancy.occurrences)])
             resolved_from: int | None = None
             if vacancy is None:
@@ -427,9 +542,28 @@ def create_app(
                         ),
                     )
                 resolved_from = job_id
-            return to_job(vacancy, resolved_from=resolved_from)
-        finally:
-            session.close()
+            # Detail is the inspection surface: every retention-visible
+            # occurrence is shown, labelled with its availability.
+            restricted = restricted_sources(session, sources)
+            visible = [o for o in vacancy.occurrences if visible_occurrence(o, current, restricted)]
+            pairs = [
+                (o, occurrence_availability(o, current, settings_for(o.source_key)))
+                for o in visible
+            ]
+            closure_rows = (
+                session.execute(
+                    select(VacancyClosureFact).where(VacancyClosureFact.vacancy_id == vacancy.id)
+                )
+                .scalars()
+                .all()
+            )
+            vac_avail = vacancy_availability(
+                pairs,
+                now=current,
+                closure_facts=list(closure_rows),
+                closure_max_age_seconds=defaults.closure_max_age_seconds,
+            )
+            return to_job(vacancy, pairs, vac_avail, current=current, resolved_from=resolved_from)
 
     @app.get("/ingestion-runs", response_model=IngestionRunList)
     def list_runs(
@@ -437,8 +571,7 @@ def create_app(
         limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(default=0, ge=0),
     ) -> IngestionRunList:
-        session = session_factory()
-        try:
+        with snapshot() as session:
             stmt = select(IngestionRun)
             if source is not None:
                 stmt = stmt.where(IngestionRun.source_key == source)
@@ -451,11 +584,10 @@ def create_app(
                 offset=offset,
                 total=total,
             )
-        finally:
-            session.close()
 
-    def _source_health(session: Session, key: str, cfg: SourceConfig) -> SourceHealth:
-        current = now()
+    def _source_health(
+        session: Session, key: str, cfg: SourceConfig, current: datetime
+    ) -> SourceHealth:
         runs = (
             session.execute(
                 select(IngestionRun)
@@ -494,6 +626,7 @@ def create_app(
         if last_run is not None and isinstance(last_run.scope, dict):
             scope_value = last_run.scope.get("scope", "default")
             last_scope = str(scope_value)
+        recheck_due = count_recheck_due(session, key, current, settings_for(key))
         return SourceHealth(
             key=key,
             kind=cfg.provider_kind,
@@ -530,27 +663,26 @@ def create_app(
                 removals=removals[0],
                 last_removal_at=removals[1],
             ),
+            recheck_due=recheck_due,
         )
 
     @app.get("/sources", response_model=SourceHealthList)
     def list_sources() -> SourceHealthList:
-        session = session_factory()
-        try:
-            items = [_source_health(session, key, cfg) for key, cfg in sorted(sources.items())]
-            return SourceHealthList(items=items, now=now())
-        finally:
-            session.close()
+        current = now()
+        with snapshot() as session:
+            items = [
+                _source_health(session, key, cfg, current) for key, cfg in sorted(sources.items())
+            ]
+            return SourceHealthList(items=items, now=current)
 
     @app.get("/sources/{source_key}", response_model=SourceHealth)
     def get_source(source_key: str) -> SourceHealth:
         cfg = sources.get(source_key)
         if cfg is None:
             raise HTTPException(status_code=404, detail=f"unknown source: {source_key}")
-        session = session_factory()
-        try:
-            return _source_health(session, source_key, cfg)
-        finally:
-            session.close()
+        current = now()
+        with snapshot() as session:
+            return _source_health(session, source_key, cfg, current)
 
     # Serve a built frontend SPA from the same loopback origin when present.
     # Mounted last so every API route above keeps precedence.
@@ -558,3 +690,25 @@ def create_app(
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
 
     return app
+
+
+def _area_match_sql(municipalities: Sequence[str]) -> ColumnElement[bool]:
+    """SQL form of the area match (used by the catalog summary stats)."""
+    from sqlalchemy import false, or_
+
+    clauses = []
+    for municipality in municipalities:
+        pattern = f"%{escape_like(municipality)}%"
+        clauses.append(func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"))
+        clauses.append(func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"))
+    result: ColumnElement[bool] = or_(*clauses) if clauses else false()
+    return result
+
+
+def _has_location_sql() -> ColumnElement[bool]:
+    from sqlalchemy import or_
+
+    return or_(
+        Vacancy.location_text.is_not(None),
+        Vacancy.geography_text.is_not(None),
+    )

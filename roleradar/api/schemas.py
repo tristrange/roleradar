@@ -19,6 +19,25 @@ class ProviderCredit(BaseModel):
     url: str
 
 
+class AvailabilityOut(BaseModel):
+    """Availability projection (ADR 0005, M03B).
+
+    `state` distinguishes listing-level facts (provider_closed, provider_expired,
+    missing, unlisted, recheck, stale) from confirmed canonical closure of the
+    underlying vacancy (canonical_closed) and from fresh discovery states
+    (verified_active / observed → vacancy state "active"). `reason` and
+    `evidence_at` explain hidden or uncertain entries where retention permits.
+    """
+
+    state: str
+    reason: str
+    evidence_at: datetime | None
+    # True when this entry qualifies for the normal discovery feed.
+    discoverable: bool = False
+    # Occurrence-level only: a direct status recheck is due.
+    recheck_due: bool = False
+
+
 class OccurrenceOut(BaseModel):
     source: ProviderCredit
     external_id: str
@@ -40,8 +59,10 @@ class OccurrenceOut(BaseModel):
     expires_at: datetime | None
     first_observed_at: datetime
     last_observed_at: datetime
-    # M01 performs no explicit per-listing verification: always null.
+    # Local receipt time of the latest direct status check, when one ran.
     last_verified_at: datetime | None
+    # M03B occurrence-level availability (listing-level status vs discovery).
+    availability: AvailabilityOut | None = None
 
 
 class Job(BaseModel):
@@ -80,6 +101,10 @@ class Job(BaseModel):
     resolved_from: int | None = None
     created_at: datetime
     occurrences: list[OccurrenceOut]
+    # M03B canonical availability projection for this vacancy (one clock per
+    # response). "active" = discoverable; anything else is out of the normal
+    # discovery feed and inspectable with reason + evidence time.
+    availability: AvailabilityOut | None = None
 
 
 class JobList(BaseModel):
@@ -87,6 +112,10 @@ class JobList(BaseModel):
     limit: int
     offset: int
     total: int
+    # The availability mode this list was computed in: "discoverable" (normal
+    # discovery feed) or "inspect" (all retained entries, labelled). Independent
+    # of the geographic view.
+    availability: str = "discoverable"
 
 
 class SourceCount(BaseModel):
@@ -117,6 +146,12 @@ class CatalogSummary(BaseModel):
     area_municipalities: list[str]
     local_unresolved_area: int
     local_outside_area: int
+    # M03B availability-aware counts (one clock at `availability_now`), clearly
+    # labelled: `by_availability` counts ACTIVE handles per projected state and
+    # `discoverable_vacancies` is the size of the normal discovery feed.
+    by_availability: dict[str, int] = {}
+    discoverable_vacancies: int = 0
+    availability_now: datetime | None = None
 
 
 class IngestionRunOut(BaseModel):
@@ -138,6 +173,10 @@ class IngestionRunOut(BaseModel):
     rows_updated: int
     retry_count: int
     failure_summary: str | None
+    # M03B lifecycle counters, separate from discovery-run denominators.
+    status_batches: int = 0
+    status_ids_checked: int = 0
+    status_failures: int = 0
 
 
 class IngestionRunList(BaseModel):
@@ -186,6 +225,8 @@ class SourceHealth(BaseModel):
     next_eligible_at: datetime | None
     eligible_now: bool
     retention: SourceRetention
+    # M03B: occurrences of this source currently due for a direct status recheck.
+    recheck_due: int = 0
 
 
 class SourceHealthList(BaseModel):

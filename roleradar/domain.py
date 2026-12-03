@@ -77,6 +77,56 @@ class ObservationPage:
     rejected: list[RejectedRow] = field(default_factory=list)
     # Opaque continuation position as supplied by the adapter; None = exhausted.
     next_position: str | None = None
+    # M03B: complete-board snapshot declaration. Present only when the adapter
+    # fetched the source's whole unfiltered public posting set and validated
+    # the envelope (unique usable IDs, every row accounted for as listed /
+    # unlisted / rejected). `raw_ids` is the RAW membership including
+    # present-but-unlisted IDs; omission negatives are only accepted against
+    # this validated coverage. A historical scope parameter such as
+    # `snapshot=complete_board` declares intent alone.
+    snapshot: BoardSnapshot | None = None
+
+
+@dataclass(frozen=True)
+class BoardSnapshot:
+    """Validated whole-board membership of one complete-board source."""
+
+    scope: str  # e.g. "complete_board"
+    # All usable row IDs in the raw response (listed + unlisted), sorted.
+    raw_ids: tuple[str, ...]
+    # IDs positively present but unlisted (direct-link-only; never ingested).
+    unlisted_ids: tuple[str, ...]
+    # Schema drift observed while validating: e.g. "duplicate_id",
+    # "wrong_tenant". Non-empty drift quarantines the snapshot downstream.
+    drift: tuple[str, ...] = ()
+
+
+ListingStatusValue = Literal["active", "closed", "unknown"]
+
+
+@dataclass(frozen=True)
+class StatusResult:
+    """One ID's direct listing-status result (listing-level, ADR 0005)."""
+
+    external_id: str
+    status: ListingStatusValue
+    # Provider-stated response time (e.g. Jobicy `checkedAt`), already
+    # validated at the provider boundary.
+    response_at: datetime | None
+    # Reported HTTP cache age in seconds, when the provider supplies it.
+    cache_age_seconds: float | None
+
+
+@dataclass(frozen=True)
+class StatusBatch:
+    """A validated batch of direct listing-status results.
+
+    The provider guarantees the exact requested ID set: no missing, extra or
+    duplicate rows, valid enum values, and a response time inside the
+    configured freshness budget at receipt.
+    """
+
+    results: tuple[StatusResult, ...]
 
 
 @dataclass(frozen=True)

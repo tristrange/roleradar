@@ -7,21 +7,35 @@ interval between requests within a pass (one second by default) and honors
 `Retry-After`. The feed is Jobicy's remote-jobs feed, so work mode is a
 feed-level claim; the `geo` filter is a discovery signal only and never
 confirms Denmark eligibility.
+
+M03B adds the documented batch status route `GET {base_url}/status?ids=...`
+(1-100 known positive numeric IDs, shared quota with the feed, refreshed
+~every 10 min upstream). `fetch_status_batch` validates the envelope, the
+EXACT requested ID set, enum values, duplicates and the response time against
+the configured freshness budget at receipt; an invalid batch raises and is
+never partially applied. `unknown` means recheck. The call goes through the
+same pacing gate (source limits + shared request groups), so status checks
+only ever run inside the source's own eligible pass — never a parallel
+poller — and never follow arbitrary stored links.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 
 from roleradar.config import SourceConfig
 from roleradar.domain import (
+    InvalidResponseError,
     ObservationPage,
     RejectedRow,
     SearchScope,
     SourceObservation,
+    StatusBatch,
+    StatusResult,
     WorkMode,
 )
 from roleradar.providers.base import (
@@ -34,6 +48,25 @@ from roleradar.providers.base import (
 )
 from roleradar.providers.parsing import parse_instant, require_str
 
+_STATUS_VALUES = {"active", "closed", "unknown"}
+# Tolerated clock skew when validating the provider-stated response time.
+_MAX_CLOCK_SKEW_SECONDS = 300.0
+
+
+def _cache_age_seconds(headers: Any) -> float | None:
+    """Reported HTTP cache age (`Age` header) in seconds, when supplied."""
+    try:
+        raw = headers.get("age")
+    except AttributeError:
+        return None
+    if raw is None:
+        return None
+    try:
+        age = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return age if age >= 0 else None
+
 
 class JobicyProvider:
     source_key = "jobicy"
@@ -45,8 +78,11 @@ class JobicyProvider:
         sleep: SleepFn,
         monotonic: MonotonicFn,
     ) -> None:
-        self._base_url = config.base_url
-        # Source-level request pacing; applies across all named scopes.
+        self._base_url = config.base_url.rstrip("/")
+        self._status_path = config.adapter.get("status_path", "/status")
+        self._freshness_budget = config.availability.status_freshness_budget_seconds
+        # Source-level request pacing; applies across all named scopes and
+        # across the feed/status endpoints (shared request group).
         self._gate = MinIntervalGate(
             config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
         )
@@ -75,10 +111,87 @@ class JobicyProvider:
         try:
             payload: Any = response.json()
         except ValueError as exc:
-            from roleradar.domain import InvalidResponseError
-
             raise InvalidResponseError("response is not valid JSON") from exc
         return self._parse_page(payload)
+
+    def fetch_status_batch(
+        self,
+        client: httpx.Client,
+        ids: list[str],
+        *,
+        now: datetime,
+    ) -> StatusBatch:
+        """Fetch and validate one batch of direct listing statuses.
+
+        Only known positive numeric IDs from Jobicy's own namespace, at most
+        100 per request. The response must carry the exact requested ID set
+        with valid enum values, no duplicate/extra rows, and a `checkedAt`
+        inside the freshness budget at receipt (and not implausibly in the
+        future). Any violation fails the whole batch with nothing applied.
+        """
+        if not ids or len(ids) > 100:
+            raise InvalidResponseError("status batch must contain 1-100 IDs")
+        for external_id in ids:
+            if not external_id.isdigit() or external_id == "0":
+                raise InvalidResponseError("status batch IDs must be positive integers")
+        self._gate.respect(client)
+        url = f"{self._base_url}{self._status_path}"
+        try:
+            response = client.get(url, params={"ids": ",".join(ids)})
+        except httpx.HTTPError as exc:
+            raise transport_error(exc) from exc
+        raise_for_status_safely(response)
+        try:
+            payload: Any = response.json()
+        except ValueError as exc:
+            raise InvalidResponseError("status response is not valid JSON") from exc
+        return self._parse_status(payload, ids, receipt_at=now, headers=response.headers)
+
+    def _parse_status(
+        self, payload: Any, requested_ids: list[str], *, receipt_at: datetime, headers: Any
+    ) -> StatusBatch:
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            raise InvalidResponseError("status envelope must be an object with a 'jobs' list")
+        checked = parse_instant(payload.get("checkedAt"))
+        if checked is None or checked[1] != "second":
+            raise InvalidResponseError("status response must carry a valid 'checkedAt' instant")
+        checked_at = checked[0]
+        budget = self._freshness_budget
+        if checked_at < receipt_at - timedelta(seconds=budget):
+            raise InvalidResponseError("status response is outside the freshness budget at receipt")
+        if checked_at > receipt_at + timedelta(seconds=_MAX_CLOCK_SKEW_SECONDS):
+            raise InvalidResponseError("status response 'checkedAt' is implausibly in the future")
+        requested = set(requested_ids)
+        results: list[StatusResult] = []
+        seen: set[str] = set()
+        for row in payload["jobs"]:
+            if not isinstance(row, dict):
+                raise InvalidResponseError("status row is not an object")
+            raw_id = row.get("id")
+            if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+                raise InvalidResponseError("status row has an invalid id")
+            external_id = str(raw_id).strip()
+            if not external_id.isdigit() or external_id == "0":
+                raise InvalidResponseError("status row has a non-positive id")
+            status = row.get("status")
+            if not isinstance(status, str) or status not in _STATUS_VALUES:
+                raise InvalidResponseError("status row has an invalid status enum")
+            if external_id in seen:
+                raise InvalidResponseError("status response has a duplicate row")
+            if external_id not in requested:
+                raise InvalidResponseError("status response has an extra row")
+            seen.add(external_id)
+            results.append(
+                StatusResult(
+                    external_id=external_id,
+                    status=status,  # type: ignore[arg-type]
+                    response_at=checked_at,
+                    cache_age_seconds=_cache_age_seconds(headers),
+                )
+            )
+        if seen != requested:
+            raise InvalidResponseError("status response is missing requested IDs")
+        return StatusBatch(results=tuple(sorted(results, key=lambda r: r.external_id)))
 
     def _parse_page(self, payload: Any) -> ObservationPage:
         from roleradar.domain import InvalidResponseError

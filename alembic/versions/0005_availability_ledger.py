@@ -121,7 +121,8 @@ def upgrade() -> None:
         sa.Column("last_status_attempt_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.add_column(
-        "source_occurrences", sa.Column("last_status_attempt_outcome", sa.String(length=50), nullable=True)
+        "source_occurrences",
+        sa.Column("last_status_attempt_outcome", sa.String(length=50), nullable=True),
     )
     op.add_column(
         "source_occurrences", sa.Column("missing_since", sa.DateTime(timezone=True), nullable=True)

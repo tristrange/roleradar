@@ -6,21 +6,31 @@ The board name comes from `[sources.<key>.adapter] board = "..."`; the config
 key (e.g. `ashby-teton`) is the occurrence namespace because Ashby job IDs are
 unique only per board. `isListed=false` postings are direct-link-only: they are
 excluded from the feed without counting as rejected rows, so a healthy board
-run stays `completed`. A complete successful snapshot records
-`snapshot=complete_board` in the run scope; absence from it is NOT closure —
-missing/recheck and closure transitions are M03 lifecycle work (ADR 0002).
+run stays `completed`, but their IDs stay in the snapshot's raw membership for
+coverage accounting (M03B).
+
+When the run scope declares `snapshot=complete_board`, the parsed page carries
+a `BoardSnapshot` with the RAW membership (listed + unlisted IDs), duplicate-
+ID drift and wrong-tenant/foreign-host evidence. The scope parameter declares
+intent alone: completeness requires the validated envelope AND a committed
+page, so absence from a snapshot only becomes a missing/recheck fact after the
+lifecycle writer validates coverage against the trusted baseline (ADR 0005).
+Absence is never closure.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from roleradar.config import SourceConfig
 from roleradar.domain import (
+    BoardSnapshot,
     InvalidResponseError,
     ObservationPage,
     PermanentRequestError,
@@ -39,11 +49,29 @@ from roleradar.providers.base import (
 )
 from roleradar.providers.parsing import parse_instant, require_str
 
+if TYPE_CHECKING:
+    from roleradar.catalog.planner import MatchingConfig
+
 _WORKPLACE_TYPES = {
     "onsite": WorkMode.ONSITE,
     "hybrid": WorkMode.HYBRID,
     "remote": WorkMode.REMOTE,
 }
+
+# Fallback when the runner has not installed a MatchingConfig: the built-in
+# typed Ashby posting rule (same as DEFAULT_ATS_POSTING_RULES).
+_DEFAULT_ASHBY_RULE = (
+    "jobs.ashbyhq.com",
+    re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
+)
+
+
+def _host_of(url: str) -> str | None:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return host.lower() if host else None
 
 
 class AshbyProvider:
@@ -63,14 +91,45 @@ class AshbyProvider:
             )
         self._board = board
         self._employer_label = config.adapter.get("employer_label") or None
+        # Typed ATS posting rules (set by the runner via set_matching) used for
+        # wrong-tenant evidence on jobUrl.
+        self._mc: MatchingConfig | None = None
         # No published rate limit for the posting API; self-throttle per board.
         self._gate = MinIntervalGate(
             config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
         )
 
+    def set_matching(self, matching: MatchingConfig | None) -> None:
+        """Runner hook: typed ATS rules for snapshot tenant validation."""
+        self._mc = matching
+
     def set_remaining_budget(self, remaining: Callable[[], float]) -> None:
         """Runner hook: seconds left in the run budget; pacing stays within it."""
         self._gate.set_remaining_budget(remaining)
+
+    def _ashby_rule(self) -> tuple[str, re.Pattern[str]]:
+        rules = self._mc.ats_rules if self._mc is not None else ()
+        for vendor, host, pattern in rules:
+            if vendor == "ashby":
+                return host, pattern
+        return _DEFAULT_ASHBY_RULE
+
+    def _url_drift(self, job: dict[str, Any]) -> str | None:
+        """Wrong-tenant / foreign-host evidence on one row's posting URL."""
+        url = require_str(job.get("jobUrl"))
+        if url is None or not is_http_url(url):
+            return None  # row-level validation handles malformed URLs
+        rule_host, rule_pattern = self._ashby_rule()
+        host = _host_of(url)
+        if host == rule_host:
+            matched = rule_pattern.match(url)
+            # Only POSITIVE evidence counts: a URL that parses as a posting of
+            # a different tenant is wrong-tenant evidence; a non-posting path
+            # on the vendor host is not.
+            if matched is not None and matched.group("tenant") != self._board:
+                return "wrong_tenant"
+            return None
+        return "foreign_listing_host"
 
     def fetch_page(
         self,
@@ -93,26 +152,63 @@ class AshbyProvider:
             payload: Any = response.json()
         except ValueError as exc:
             raise InvalidResponseError("response is not valid JSON") from exc
-        return self._parse_page(payload)
+        return self._parse_page(payload, scope)
 
-    def _parse_page(self, payload: Any) -> ObservationPage:
+    def _parse_page(self, payload: Any, scope: SearchScope) -> ObservationPage:
         if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
             raise InvalidResponseError("envelope must be an object with a 'jobs' list")
         observations: list[SourceObservation] = []
         rejected: list[RejectedRow] = []
+        raw_ids: list[str] = []
+        unlisted_ids: list[str] = []
+        drift: set[str] = set()
+        seen: set[str] = set()
         for index, job in enumerate(payload["jobs"]):
             # Direct-link-only postings are not part of the public feed. They
             # are excluded without a rejection count so a healthy board run
-            # is not marked partial.
+            # is not marked partial, but their IDs stay in the raw membership.
             if isinstance(job, dict) and job.get("isListed") is False:
+                external_id = require_str(job.get("id"))
+                if external_id is None:
+                    rejected.append(RejectedRow(index=index, reason="missing id"))
+                    continue
+                if external_id in seen:
+                    drift.add("duplicate_id")
+                seen.add(external_id)
+                raw_ids.append(external_id)
+                unlisted_ids.append(external_id)
+                url_drift = self._url_drift(job)
+                if url_drift:
+                    drift.add(url_drift)
                 continue
             observation = self._map_job(job, index)
             if isinstance(observation, SourceObservation):
+                if observation.external_id in seen:
+                    drift.add("duplicate_id")
+                seen.add(observation.external_id)
+                raw_ids.append(observation.external_id)
                 observations.append(observation)
+                if isinstance(job, dict):
+                    url_drift = self._url_drift(job)
+                    if url_drift:
+                        drift.add(url_drift)
             else:
                 rejected.append(RejectedRow(index=index, reason=observation))
         # Whole board in one page: no continuation.
-        return ObservationPage(observations=observations, rejected=rejected, next_position=None)
+        page = ObservationPage(observations=observations, rejected=rejected, next_position=None)
+        if scope.params.get("snapshot") == "complete_board":
+            page = ObservationPage(
+                observations=observations,
+                rejected=rejected,
+                next_position=None,
+                snapshot=BoardSnapshot(
+                    scope="complete_board",
+                    raw_ids=tuple(sorted(raw_ids)),
+                    unlisted_ids=tuple(sorted(unlisted_ids)),
+                    drift=tuple(sorted(drift)),
+                ),
+            )
+        return page
 
     def _map_job(self, job: Any, index: int) -> SourceObservation | str:
         if not isinstance(job, dict):
