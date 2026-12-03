@@ -1,31 +1,33 @@
-"""Retention enforcement: provider-content removal per source policy (M02D).
+"""Retention enforcement and source erasure (M03A, ADR 0004).
 
 Retention rules come from the source register (docs/SOURCES.md) and are encoded
 per source in configuration (`[sources.<key>.retention] remove_expired = true`).
-The only removal rule that can be satisfied today is Himalayas', whose terms
-require expired listings to be REMOVED — so already-stored occurrences are
-deleted once their provider-stated `expires_at` has elapsed, not only rejected
-when first fetched.
+Himalayas' terms require REMOVING expired jobs, so stored occurrences are
+deleted once their provider-stated `expires_at` has elapsed — at the end of
+every run, on schedule passes, and via the CLI. The same erasure applies when a
+legitimate provider closure signal is received (e.g. a documented 410 on the
+single-posting check; kept as a policy path, no unattended per-listing calls).
 
-Removal semantics (distinct from canonical closure, which is M03):
+Removal semantics (distinct from canonical closure, which is M03B):
 
-- Removing an occurrence deletes that source's stored row. It is
-  provider-content removal, never a canonical vacancy closure signal.
-- When the occurrence's vacancy still has other permitted source occurrences,
-  the vacancy is PRESERVED and its canonical fields and eligibility are
-  recomputed from the remaining occurrences. The vacancy is deleted only when
-  no occurrence remains.
-- Match records that would be cascade-deleted with the occurrence (or with a
-  deleted vacancy) are snapshotted into the `occurrence_removals` audit row's
-  `detail`, so the reversible match evidence stays auditable.
-- Derived fields (canonical claims, eligibility evidence) are recomputed via
-  `refresh_vacancy`; no description bodies are ever stored, so nothing else
-  needs scrubbing.
-
-Sources whose retention requirement is removal only on confirmed closure
-(e.g. Jobicy's status endpoint, M03) keep their rows; they ship no
-`remove_expired` rule. Unattended acquisition stays enabled only for sources
-whose retention requirements are satisfied here.
+- Removing an occurrence deletes that source's stored row together with its
+  identity evidence, under the writer lock and in ONE transaction: match edges
+  referencing the removed endpoint (on either side) are deleted, durable
+  rejections carrying URL-shaped restricted endpoints are scrubbed, remaining
+  groups are rebuilt by the shared partition planner, and canonical fields,
+  field provenance, eligibility and first discovery are recomputed from the
+  surviving independently sourced claims. No claim is copied to keep a vacant
+  projection alive.
+- A vacancy whose last occurrence is removed is NOT deleted: it remains as a
+  content-free handle (state content_free, no content fields) so old detail
+  IDs resolve to an explicit unavailable result instead of an invented title.
+  Removal alone carries no information about vacancy closure.
+- The audit row is allowlisted operational metadata only: source namespace,
+  operation time, reason code and counts. Never identifiers, links, provider
+  timestamps, evidence JSON or snapshots — including URL-shaped external IDs
+  from required-erasure sources. No hash of restricted data is kept either.
+- Approved expiry is also a READ-TIME visibility constraint (see the API): a
+  delayed cleanup must never show expired restricted content.
 """
 
 from __future__ import annotations
@@ -33,37 +35,165 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from roleradar.catalog.planner import MatchingConfig, reconcile
 from roleradar.catalog.service import refresh_vacancy
 from roleradar.config import SourceConfig
-from roleradar.models import OccurrenceRemoval, SourceOccurrence, Vacancy, VacancyMatch
+from roleradar.models import (
+    MatchEdge,
+    MatchRejection,
+    OccurrenceRemoval,
+    SourceOccurrence,
+    Vacancy,
+    VacancyState,
+)
 
 REASON_PROVIDER_EXPIRED = "provider_expired"
+REASON_PROVIDER_CLOSED = "provider_closed"
 
 
 @dataclass(frozen=True)
 class RetentionReport:
+    """Counts only — the audit allowlist never carries identifiers."""
+
     removed: int = 0
-    vacancies_deleted: int = 0
+    vacancies_emptied: int = 0
+    edges_removed: int = 0
+    rejections_scrubbed: int = 0
     removals: list[dict[str, object]] = field(default_factory=list)
 
 
+def _is_url_shaped(external_id: str) -> bool:
+    return external_id.startswith("http://") or external_id.startswith("https://")
+
+
+def purge_occurrences(
+    session: Session,
+    source_key: str,
+    reason: str,
+    now: datetime,
+    *,
+    occurrence_ids: list[int] | None = None,
+    matching: MatchingConfig | None = None,
+) -> RetentionReport:
+    """Erase stored occurrences of one source and rebuild everything derived.
+
+    Deletes source-required content and identity evidence together, rebuilds
+    remaining groups / canonical fields / provenance / eligibility / first
+    discovery in the SAME transaction, and writes one allowlisted audit row.
+    The caller owns the transaction and must hold the writer lock. Idempotent:
+    already-removed occurrences are gone, so re-running removes nothing.
+    """
+    stmt = select(SourceOccurrence).where(SourceOccurrence.source_key == source_key)
+    if occurrence_ids is not None:
+        stmt = stmt.where(SourceOccurrence.id.in_(occurrence_ids))
+    occurrences = session.execute(stmt.order_by(SourceOccurrence.id)).scalars().all()
+    if not occurrences:
+        return RetentionReport()
+
+    external_ids = [o.external_id for o in occurrences]
+    affected_vacancy_ids = {o.vacancy_id for o in occurrences}
+
+    # Identity evidence referencing a removed endpoint on EITHER side
+    # (including rows where the removed occurrence was only the foreign endpoint).
+    edges = (
+        session.execute(
+            select(MatchEdge).where(
+                ((MatchEdge.a_source == source_key) & MatchEdge.a_external_id.in_(external_ids))
+                | ((MatchEdge.b_source == source_key) & MatchEdge.b_external_id.in_(external_ids))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    edges_removed = len(edges)
+    for edge in edges:
+        session.delete(edge)
+
+    # Durable rejections: permitted opaque endpoints may persist, but a
+    # required-erasure source has no permitted durable key, so URL-shaped
+    # endpoints (e.g. Himalayas job URLs) are scrubbed, never hashed.
+    rejections_scrubbed = 0
+    for rejection in session.execute(select(MatchRejection)).scalars().all():
+        endpoints = [
+            (rejection.a_source, rejection.a_external_id),
+            (rejection.b_source, rejection.b_external_id),
+        ]
+        if any(src == source_key and _is_url_shaped(ext) for src, ext in endpoints):
+            session.delete(rejection)
+            rejections_scrubbed += 1
+
+    for occurrence in occurrences:
+        session.delete(occurrence)
+    session.flush()
+
+    # Rebuild remaining groups and projections from lawful surviving evidence.
+    mc = matching or MatchingConfig()
+    reconcile(session, mc, now)
+
+    vacancies_emptied = 0
+    for vacancy_id in sorted(affected_vacancy_ids):
+        vacancy = session.get(Vacancy, vacancy_id)
+        if vacancy is None:
+            continue
+        session.refresh(vacancy, attribute_names=["occurrences"])
+        if not vacancy.occurrences:
+            # Empty group: leave only a permitted content-free handle.
+            vacancy.state = VacancyState.CONTENT_FREE
+            vacancies_emptied += 1
+        refresh_vacancy(vacancy)
+    session.flush()
+
+    session.add(
+        OccurrenceRemoval(
+            source_key=source_key,
+            reason=reason,
+            occurrences_removed=len(occurrences),
+            vacancies_emptied=vacancies_emptied,
+            match_edges_removed=edges_removed,
+            rejections_scrubbed=rejections_scrubbed,
+            removed_at=now,
+        )
+    )
+    session.flush()
+    return RetentionReport(
+        removed=len(occurrences),
+        vacancies_emptied=vacancies_emptied,
+        edges_removed=edges_removed,
+        rejections_scrubbed=rejections_scrubbed,
+        removals=[
+            {
+                "source_key": source_key,
+                "reason": reason,
+                "occurrences_removed": len(occurrences),
+                "vacancies_emptied": vacancies_emptied,
+                "match_edges_removed": edges_removed,
+                "rejections_scrubbed": rejections_scrubbed,
+            }
+        ],
+    )
+
+
 def enforce_retention(
-    session: Session, source_config: SourceConfig, now: datetime
+    session: Session,
+    source_config: SourceConfig,
+    now: datetime,
+    *,
+    matching: MatchingConfig | None = None,
 ) -> RetentionReport:
     """Apply the source's retention policy to its stored occurrences.
 
-    Commits nothing by itself; the caller owns the transaction. Idempotent:
-    already-removed occurrences are gone, so re-running removes nothing.
+    Commits nothing by itself; the caller owns the transaction. Idempotent.
+    Policy stays available for already-stored occurrences even when the source
+    is disabled or removed from current config (the caller passes the policy).
     """
-    report = RetentionReport()
     if not source_config.retention.remove_expired:
-        return report
+        return RetentionReport()
     expired = (
         session.execute(
-            select(SourceOccurrence)
+            select(SourceOccurrence.id)
             .where(
                 SourceOccurrence.source_key == source_config.source_key,
                 SourceOccurrence.expires_at.is_not(None),
@@ -74,111 +204,28 @@ def enforce_retention(
         .scalars()
         .all()
     )
-    removals: list[dict[str, object]] = []
-    for occurrence in expired:
-        removals.append(_remove_occurrence(session, occurrence, REASON_PROVIDER_EXPIRED, now))
-    if removals:
-        session.flush()
-        return RetentionReport(
-            removed=len(removals),
-            vacancies_deleted=sum(1 for r in removals if r.get("vacancy_deleted")),
-            removals=removals,
-        )
-    return report
+    if not expired:
+        return RetentionReport()
+    return purge_occurrences(
+        session,
+        source_config.source_key,
+        REASON_PROVIDER_EXPIRED,
+        now,
+        occurrence_ids=list(expired),
+        matching=matching,
+    )
 
 
 def enforce_retention_for_all(
-    session: Session, sources: dict[str, SourceConfig], now: datetime
+    session: Session,
+    sources: dict[str, SourceConfig],
+    now: datetime,
+    *,
+    matching: MatchingConfig | None = None,
 ) -> dict[str, RetentionReport]:
     """Run retention for every configured source that has a policy."""
     reports: dict[str, RetentionReport] = {}
     for key, source_config in sources.items():
-        reports[key] = enforce_retention(session, source_config, now)
+        reports[key] = enforce_retention(session, source_config, now, matching=matching)
     session.flush()
     return reports
-
-
-def _match_snapshot(match: VacancyMatch) -> dict[str, object]:
-    return {
-        "id": match.id,
-        "occurrence_id": match.occurrence_id,
-        "source_vacancy_id": match.source_vacancy_id,
-        "target_vacancy_id": match.target_vacancy_id,
-        "evidence_kind": match.evidence_kind,
-        "evidence": match.evidence,
-        "created_at": match.created_at.isoformat(),
-        "reversed_at": match.reversed_at.isoformat() if match.reversed_at else None,
-    }
-
-
-def _remove_occurrence(
-    session: Session, occurrence: SourceOccurrence, reason: str, now: datetime
-) -> dict[str, object]:
-    """Remove one occurrence with full evidence preservation. Returns the audit detail."""
-    vacancy_id = occurrence.vacancy_id
-    # Snapshot every match record that references this occurrence or its
-    # vacancy: deleting the occurrence cascades its own match rows, and
-    # deleting an emptied vacancy cascades the matches targeting it.
-    own_matches = (
-        session.execute(
-            select(VacancyMatch)
-            .where(VacancyMatch.occurrence_id == occurrence.id)
-            .order_by(VacancyMatch.id)
-        )
-        .scalars()
-        .all()
-    )
-    target_matches = (
-        session.execute(
-            select(VacancyMatch)
-            .where(VacancyMatch.target_vacancy_id == vacancy_id)
-            .order_by(VacancyMatch.id)
-        )
-        .scalars()
-        .all()
-    )
-    detail: dict[str, object] = {
-        "source_key": occurrence.source_key,
-        "external_id": occurrence.external_id,
-        "vacancy_id": vacancy_id,
-        "reason": reason,
-        "expires_at": occurrence.expires_at.isoformat() if occurrence.expires_at else None,
-        "listing_url": occurrence.listing_url,
-        "matches": [_match_snapshot(m) for m in own_matches]
-        + [_match_snapshot(m) for m in target_matches],
-    }
-    session.delete(occurrence)
-    session.flush()
-    remaining = session.execute(
-        select(func.count(SourceOccurrence.id)).where(SourceOccurrence.vacancy_id == vacancy_id)
-    ).scalar_one()
-    vacancy_deleted = False
-    if remaining == 0:
-        # No permitted occurrence remains: the canonical vacancy goes too.
-        # This is row cleanup, not a closure signal — no closure state exists.
-        vacancy = session.get(Vacancy, vacancy_id)
-        if vacancy is not None:
-            session.delete(vacancy)
-            session.flush()
-            vacancy_deleted = True
-    else:
-        # Other source occurrences remain: preserve the vacancy and recompute
-        # canonical fields + eligibility from what is left.
-        vacancy = session.get(Vacancy, vacancy_id)
-        if vacancy is not None:
-            session.refresh(vacancy, attribute_names=["occurrences"])
-            refresh_vacancy(vacancy)
-    detail["vacancy_deleted"] = vacancy_deleted
-    detail["remaining_occurrences"] = remaining
-    session.add(
-        OccurrenceRemoval(
-            source_key=occurrence.source_key,
-            external_id=occurrence.external_id,
-            vacancy_id=vacancy_id,
-            reason=reason,
-            detail=detail,
-            removed_at=now,
-        )
-    )
-    session.flush()
-    return detail

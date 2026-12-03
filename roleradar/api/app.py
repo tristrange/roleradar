@@ -36,7 +36,15 @@ from roleradar.api.schemas import (
 from roleradar.config import DEFAULT_AREA_MUNICIPALITIES, SourceConfig
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
-from roleradar.models import IngestionRun, OccurrenceRemoval, RunOutcome, SourceOccurrence, Vacancy
+from roleradar.models import (
+    IngestionRun,
+    OccurrenceRemoval,
+    RunOutcome,
+    SourceOccurrence,
+    Vacancy,
+    VacancyAlias,
+    VacancyState,
+)
 
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
@@ -89,10 +97,21 @@ def create_app(
             url=cfg.site_url if cfg else "",
         )
 
-    def to_job(vacancy: Vacancy) -> Job:
+    def visible_occurrence(occ: SourceOccurrence, current: datetime) -> bool:
+        """Read-time visibility constraint (ADR 0004): approved expiry must not
+        show restricted content even when cleanup is delayed — an occurrence of
+        a remove_expired source whose provider expiry has elapsed is hidden."""
+        cfg = sources.get(occ.source_key)
+        restricted = cfg is not None and cfg.retention.remove_expired
+        expired = occ.expires_at is not None and occ.expires_at < current
+        return not (restricted and expired)
+
+    def to_job(vacancy: Vacancy, *, resolved_from: int | None = None) -> Job:
         current = now()
         occurrences: list[OccurrenceOut] = []
         for occ in sorted(vacancy.occurrences, key=lambda o: o.id):
+            if not visible_occurrence(occ, current):
+                continue
             occurrences.append(
                 OccurrenceOut(
                     source=credit(occ.source_key),
@@ -128,17 +147,25 @@ def create_app(
             employment_type=vacancy.employment_type,
             denmark_eligibility=vacancy.denmark_eligibility,
             eligibility_evidence=vacancy.eligibility_evidence,
+            field_provenance=vacancy.field_provenance,
             geography_text=vacancy.geography_text,
             published_at=published_at,
             published_at_precision=published_precision,  # type: ignore[arg-type]
             expires_at=expires_at,
             provider_expiry_elapsed=(expires_at is not None and expires_at < current),
+            state=vacancy.state.value,
+            first_discovered_at=vacancy.first_discovered_at,
+            resolved_from=resolved_from,
             created_at=vacancy.created_at,
             occurrences=occurrences,
         )
 
     def vacancy_expiry(vacancy: Vacancy) -> datetime | None:
-        values = [o.expires_at for o in vacancy.occurrences if o.expires_at is not None]
+        values = [
+            o.expires_at
+            for o in vacancy.occurrences
+            if o.expires_at is not None and visible_occurrence(o, now())
+        ]
         return min(values) if values else None
 
     def _earliest_published(vacancy: Vacancy) -> tuple[datetime | None, str | None]:
@@ -195,10 +222,12 @@ def create_app(
     ) -> JobList:
         session = session_factory()
         try:
-            # Filter to UNIQUE vacancy ids first; only then apply limit/offset,
-            # so a source filter over multi-occurrence vacancies pages distinct
-            # vacancies, never duplicate rows of one vacancy.
-            id_stmt = select(Vacancy.id).distinct()
+            # Filter to UNIQUE ACTIVE vacancy ids first; only then apply
+            # limit/offset, so a source filter over multi-occurrence vacancies
+            # pages distinct vacancies, never duplicate rows of one vacancy.
+            # Content-free handles carry no lawful content and stay out of the
+            # feed; they resolve explicitly via GET /jobs/{id}.
+            id_stmt = select(Vacancy.id).distinct().where(Vacancy.state == VacancyState.ACTIVE)
             if source is not None:
                 id_stmt = id_stmt.join(Vacancy.occurrences).where(
                     SourceOccurrence.source_key == source
@@ -314,14 +343,47 @@ def create_app(
         finally:
             session.close()
 
+    def _resolve_alias(session: Session, alias: VacancyAlias) -> Vacancy | None:
+        """Resolve an absorbed handle (ADR 0004): follow the anchor occurrence
+        when it survives; otherwise the recorded current handle when it is still
+        unambiguous; a content-free result stays explicit; ambiguous handles are
+        review-needed and resolve to None."""
+        if alias.anchor_occurrence_id is not None:
+            anchor = session.get(SourceOccurrence, alias.anchor_occurrence_id)
+            if anchor is not None:
+                return session.get(
+                    Vacancy, anchor.vacancy_id, options=[selectinload(Vacancy.occurrences)]
+                )
+        if alias.state == "review_needed":
+            return None
+        if alias.current_vacancy_id is not None:
+            return session.get(
+                Vacancy, alias.current_vacancy_id, options=[selectinload(Vacancy.occurrences)]
+            )
+        return None
+
     @app.get("/jobs/{job_id}", response_model=Job)
     def get_job(job_id: int) -> Job:
         session = session_factory()
         try:
             vacancy = session.get(Vacancy, job_id, options=[selectinload(Vacancy.occurrences)])
+            resolved_from: int | None = None
             if vacancy is None:
-                raise HTTPException(status_code=404, detail=f"unknown job id: {job_id}")
-            return to_job(vacancy)
+                # Old detail IDs stay resolvable as aliases where unambiguous.
+                alias = session.get(VacancyAlias, job_id)
+                if alias is None:
+                    raise HTTPException(status_code=404, detail=f"unknown job id: {job_id}")
+                vacancy = _resolve_alias(session, alias)
+                if vacancy is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=(
+                            f"job id {job_id} is an absorbed handle that is ambiguous or "
+                            "content-free and cannot be resolved without review"
+                        ),
+                    )
+                resolved_from = job_id
+            return to_job(vacancy, resolved_from=resolved_from)
         finally:
             session.close()
 

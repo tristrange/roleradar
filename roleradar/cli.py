@@ -20,9 +20,16 @@ evaluation metrics (seven-day evaluation recipe in docs/DEVELOPMENT.md).
 
 `serve` also serves the built inspection dashboard at / when --static-dir
 (default frontend/dist) exists; the JSON API routes always take precedence.
-`reconcile-matches` runs one deterministic, reversible cross-source matching
-pass over the whole catalog (no network). `probe-mcp` performs a scripted
-no-LLM MCP lookup (initialize/tools/list/search_jobs) and persists nothing.
+`reconcile-matches` runs one deterministic partition-planner pass over the whole
+catalog under the writer lock (no network; --dry-run previews group and ID
+changes consistently). The `matches` commands are the local operator correction
+surface, all under the same lock: `matches inspect --vacancy ID`,
+`matches reject OCCURRENCE_A OCCURRENCE_B [--dry-run]` (persistent pair
+rejection), `matches reverse MATCH_ID` (records the durable rejection and
+replans), and `matches split --vacancy ID SIDE_A SIDE_B [--dry-run]` (reviewed
+two-way partition, SIDE_* = comma-separated `source:external_id` lists).
+`probe-mcp` performs a scripted no-LLM MCP lookup (initialize/tools/list/
+search_jobs) and persists nothing. HTTP remains read-only.
 
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
@@ -44,11 +51,11 @@ from types import FrameType
 import httpx
 from sqlalchemy.engine import Engine
 
+from roleradar.catalog.planner import PlanStats
 from roleradar.config import (
     Config,
-    canonical_url_patterns,
     load_config,
-    provider_hosts,
+    matching_config,
     source_tiers,
 )
 from roleradar.db import make_engine
@@ -149,13 +156,53 @@ def _build_parser() -> argparse.ArgumentParser:
 
     reconcile = sub.add_parser(
         "reconcile-matches",
-        help="One deterministic, reversible cross-source matching pass over the "
-        "whole catalog (no network requests)",
+        help="One deterministic partition-planner pass over the whole catalog under "
+        "the writer lock (no network requests); previews group and ID changes",
     )
     reconcile.add_argument(
         "--dry-run",
         action="store_true",
-        help="Report the matches that would be applied without writing",
+        help="Preview group/ID changes, conflicts and unsupported legacy membership "
+        "without writing (consistent dry-run under the lock)",
+    )
+
+    matches = sub.add_parser(
+        "matches",
+        help="Local operator correction surface for vacancy identity (ADR 0004); "
+        "every command runs under the writer lock; HTTP stays read-only",
+    )
+    matches_sub = matches.add_subparsers(dest="matches_command", required=True)
+    inspect = matches_sub.add_parser(
+        "inspect",
+        help="Show members, accepted edges, blocked edges and alias/split "
+        "outcomes for one vacancy handle",
+    )
+    inspect.add_argument("--vacancy", type=int, required=True, help="Vacancy handle ID")
+    reject = matches_sub.add_parser(
+        "reject", help="Persist a durable rejection of one occurrence pair and replan"
+    )
+    reject.add_argument("occurrence_a", help="OCCURRENCE_A as source:external_id")
+    reject.add_argument("occurrence_b", help="OCCURRENCE_B as source:external_id")
+    reject.add_argument("--dry-run", action="store_true", help="Preview the effect without writing")
+    reverse = matches_sub.add_parser(
+        "reverse",
+        help="Reverse a current match decision: record the corresponding durable "
+        "rejection and replan",
+    )
+    reverse.add_argument("match_id", type=int, help="match_edges ID to reverse")
+    reverse.add_argument(
+        "--dry-run", action="store_true", help="Preview the effect without writing"
+    )
+    split = matches_sub.add_parser(
+        "split",
+        help="Reviewed two-way partition correction of one group; records every "
+        "cross-pair as a durable rejection",
+    )
+    split.add_argument("--vacancy", type=int, required=True, help="Vacancy handle ID to split")
+    split.add_argument("side_a", help="Comma-separated source:external_id list for side A")
+    split.add_argument("side_b", help="Comma-separated source:external_id list for side B")
+    split.add_argument(
+        "--dry-run", action="store_true", help="Preview the partition without writing"
     )
 
     probe = sub.add_parser(
@@ -185,9 +232,8 @@ def _make_service(
     return IngestionService(
         engine,
         config.http,
-        provider_hosts=provider_hosts(config),
         source_tiers=source_tiers(config),
-        canonical_url_patterns=canonical_url_patterns(config),
+        matching=matching_config(config),
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -273,9 +319,8 @@ def _cmd_ingest_all(config: Config, args: argparse.Namespace) -> int:
                 max_pages=args.max_pages,
                 page_size=args.page_size,
                 scope_name=scope_name,
-                provider_hosts=provider_hosts(config),
                 source_tiers=source_tiers(config),
-                canonical_url_patterns=canonical_url_patterns(config),
+                matching=matching_config(config),
             )
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -318,9 +363,8 @@ def _cmd_schedule(config: Config, args: argparse.Namespace) -> int:
             page_size=args.page_size,
             max_ticks=args.max_ticks,
             stop_event=stop,
-            provider_hosts=provider_hosts(config),
             source_tiers=source_tiers(config),
-            canonical_url_patterns=canonical_url_patterns(config),
+            matching=matching_config(config),
             sleep=time.sleep,
         )
     finally:
@@ -343,15 +387,18 @@ def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
     engine = make_engine(config.database.url)
     try:
         factory = make_session_factory(engine)
+        mc = matching_config(config)
         with IngestionLock(engine):
             session = factory()
             try:
                 now = datetime.now(UTC)
                 if args.all:
-                    reports = enforce_retention_for_all(session, config.sources, now)
+                    reports = enforce_retention_for_all(session, config.sources, now, matching=mc)
                 else:
                     reports = {
-                        args.source: enforce_retention(session, config.sources[args.source], now)
+                        args.source: enforce_retention(
+                            session, config.sources[args.source], now, matching=mc
+                        )
                     }
                 if args.dry_run:
                     session.rollback()
@@ -366,10 +413,14 @@ def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
         report = reports[key]
         total += report.removed
         for removal in report.removals:
+            # Allowlisted audit print: source, reason and counts only — never
+            # identifiers, links or provider timestamps.
             print(
-                f"removal {key}:{removal['external_id']} reason={removal['reason']} "
-                f"vacancy_deleted={removal.get('vacancy_deleted')} "
-                f"remaining_occurrences={removal.get('remaining_occurrences')}"
+                f"removal source={key} reason={removal['reason']} "
+                f"occurrences_removed={removal['occurrences_removed']} "
+                f"vacancies_emptied={removal['vacancies_emptied']} "
+                f"match_edges_removed={removal['match_edges_removed']} "
+                f"rejections_scrubbed={removal['rejections_scrubbed']}"
             )
         if not report.removals:
             print(f"retention {key}: nothing to remove")
@@ -420,43 +471,127 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
-    """Deterministic cross-source matching pass over the existing catalog.
+def _print_stats(stats: PlanStats) -> None:
+    print(
+        f"groups={stats.groups_total} unchanged={stats.unchanged} merges={stats.merges} "
+        f"splits={stats.splits} abstains={stats.abstains} aliases_created={stats.aliases_created} "
+        f"handles_restored={stats.handles_restored} content_free={stats.handles_content_free} "
+        f"moved={stats.occurrences_moved} edges_written={stats.edges_written} "
+        f"edges_removed={stats.edges_removed}"
+    )
 
-    No network requests. Matches are recorded with their evidence and stay
-    reversible (see roleradar.catalog.matching.reverse_match).
+
+def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
+    """Deterministic partition-planner pass over the existing catalog.
+
+    No network requests. Runs under the writer lock so the dry-run preview is
+    consistent with the apply path; the same planner serves ingestion.
     """
     from datetime import UTC, datetime
 
-    from roleradar.catalog.matching import reconcile_matches
-    from roleradar.catalog.service import refresh_vacancy
+    from roleradar.catalog.planner import plan_catalog, reconcile
     from roleradar.db import make_session_factory
+    from roleradar.ingestion.lock import IngestionLock
 
     engine = make_engine(config.database.url)
     try:
         factory = make_session_factory(engine)
-        with factory() as session:
-            matches = reconcile_matches(
-                session,
-                provider_hosts=provider_hosts(config),
-                now=datetime.now(UTC),
-                refresh=refresh_vacancy,
-                canonical_url_patterns=canonical_url_patterns(config),
-            )
-            if args.dry_run:
-                session.rollback()
-            else:
-                session.commit()
+        mc = matching_config(config)
+        with IngestionLock(engine):
+            session = factory()
+            try:
+                now = datetime.now(UTC)
+                plan = plan_catalog(session, mc)
+                conflicts = sum(1 for g in plan.groups if g.abstained)
+                unsupported = len(plan.blocked)
+                stats = reconcile(session, mc, now)
+                if args.dry_run:
+                    session.rollback()
+                else:
+                    session.commit()
+            finally:
+                session.close()
     finally:
         engine.dispose()
-    for match in matches:
-        ev = match.evidence
-        print(
-            f"match {match.id}: occurrence {match.occurrence_id} -> vacancy "
-            f"{match.target_vacancy_id} rule={match.evidence_kind} detail={ev.get('rule')}"
-        )
+    print(
+        f"preview: groups={stats.groups_total} conflicts/abstains={conflicts} "
+        f"blocked_edges={unsupported}"
+    )
+    _print_stats(stats)
     status = "(dry-run, not written)" if args.dry_run else "applied"
-    print(f"reconcile-matches: {len(matches)} match(es) {status}")
+    print(f"reconcile-matches: pass {status}")
+    return 0
+
+
+def _cmd_matches(config: Config, args: argparse.Namespace) -> int:
+    """Operator correction surface: inspect / reject / reverse / split.
+
+    Every command runs under the writer lock in one transaction; --dry-run
+    previews the exact effect (same planner) and rolls back.
+    """
+    from datetime import UTC, datetime
+
+    from roleradar.catalog.planner import (
+        inspect_group,
+        parse_occ_ref,
+        reject_pair,
+        reverse_edge,
+        split_group,
+    )
+    from roleradar.db import make_session_factory
+    from roleradar.ingestion.lock import IngestionLock, LockBusyError
+
+    engine = make_engine(config.database.url)
+    try:
+        factory = make_session_factory(engine)
+        mc = matching_config(config)
+        try:
+            with IngestionLock(engine):
+                session = factory()
+                try:
+                    now = datetime.now(UTC)
+                    cmd = args.matches_command
+                    if cmd == "inspect":
+                        report = inspect_group(session, args.vacancy, mc)
+                        session.rollback()
+                        import json
+
+                        print(json.dumps(report, indent=2, default=str))
+                        return 0
+                    if cmd == "reject":
+                        a = parse_occ_ref(args.occurrence_a)
+                        b = parse_occ_ref(args.occurrence_b)
+                        rejection, stats = reject_pair(session, a, b, mc, now)
+                        print(f"rejection {rejection.id}: {a} !~ {b} kind={rejection.kind}")
+                        _print_stats(stats)
+                    elif cmd == "reverse":
+                        rejection, stats = reverse_edge(session, args.match_id, mc, now)
+                        print(f"reversed match {args.match_id} via rejection {rejection.id}")
+                        _print_stats(stats)
+                    elif cmd == "split":
+                        side_a = [parse_occ_ref(r) for r in args.side_a.split(",") if r]
+                        side_b = [parse_occ_ref(r) for r in args.side_b.split(",") if r]
+                        stats = split_group(session, args.vacancy, side_a, side_b, mc, now)
+                        print(
+                            f"split vacancy {args.vacancy}: {len(side_a)} | {len(side_b)} members"
+                        )
+                        _print_stats(stats)
+                    if args.dry_run:
+                        session.rollback()
+                    else:
+                        session.commit()
+                finally:
+                    session.close()
+        except LockBusyError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        engine.dispose()
+    status = "(dry-run, not written)" if getattr(args, "dry_run", False) else "applied"
+    print(f"matches {args.matches_command}: {status}")
     return 0
 
 
@@ -504,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(config, args)
     if args.command == "reconcile-matches":
         return _cmd_reconcile_matches(config, args)
+    if args.command == "matches":
+        return _cmd_matches(config, args)
     if args.command == "probe-mcp":
         return _cmd_probe_mcp(config, args)
     return 2

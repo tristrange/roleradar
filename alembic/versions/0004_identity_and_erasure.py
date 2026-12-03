@@ -1,4 +1,4 @@
-"""identity and erasure: stable handles, planner evidence, durable rejections, scrubbed removal audit
+"""identity and erasure: stable handles, planner evidence, rejections, scrubbed audit
 
 Revision ID: 0004_identity_and_erasure
 Revises: 0003_operational_state
@@ -290,7 +290,12 @@ def upgrade() -> None:
     op.drop_table("vacancy_matches")
 
     # --- occurrence_removals: allowlist rebuild -----------------------------
-    for col in ("occurrences_removed", "vacancies_emptied", "match_edges_removed", "rejections_scrubbed"):
+    for col in (
+        "occurrences_removed",
+        "vacancies_emptied",
+        "match_edges_removed",
+        "rejections_scrubbed",
+    ):
         op.add_column(
             "occurrence_removals",
             sa.Column(col, sa.Integer(), nullable=False, server_default="0"),
@@ -325,7 +330,12 @@ def downgrade() -> None:
         "occurrence_removals",
         sa.Column("detail", sa.dialects.postgresql.JSONB(), nullable=True),
     )
-    for col in ("occurrences_removed", "vacancies_emptied", "match_edges_removed", "rejections_scrubbed"):
+    for col in (
+        "occurrences_removed",
+        "vacancies_emptied",
+        "match_edges_removed",
+        "rejections_scrubbed",
+    ):
         op.drop_column("occurrence_removals", col)
     op.create_table(
         "vacancy_matches",

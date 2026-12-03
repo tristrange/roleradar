@@ -1,17 +1,16 @@
 """Catalog writes. One page commits as a unit inside the caller's transaction.
 
 Identity is (source_key, external_id); each new occurrence starts its own
-canonical vacancy (ADR 0002). After a page is upserted, deterministic
-cross-source matching (roleradar.catalog.matching) may link occurrences on
-strong identity evidence, and every affected canonical vacancy is refreshed:
-canonical fields resolve by field-specific authority tier and recency (never
-last-write-wins), and Denmark eligibility by the deterministic classifier.
+canonical vacancy (ADR 0002). After a page is upserted, the shared partition
+planner (roleradar.catalog.planner, ADR 0004) recomputes grouping from
+supported posting-level evidence plus durable rejections, and every affected
+canonical vacancy is refreshed: canonical fields resolve by field-specific
+authority tier and recency (never last-write-wins) with inspectable per-field
+provenance, and Denmark eligibility by the deterministic classifier.
 """
 
 from __future__ import annotations
 
-import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -19,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from roleradar.catalog.geo import classify_eligibility
-from roleradar.catalog.matching import apply_match, find_match
+from roleradar.catalog.planner import MatchingConfig, apply_plan, plan_catalog
 from roleradar.domain import DenmarkEligibility, ObservationPage, SourceObservation, WorkMode
 from roleradar.models import SourceOccurrence, Vacancy
 
@@ -48,24 +47,22 @@ def apply_page(
     observed_at: datetime,
     *,
     source_tier: int = 1,
-    provider_hosts: frozenset[str] = frozenset(),
-    canonical_url_patterns: Sequence[re.Pattern[str]] | None = None,
+    matching: MatchingConfig | None = None,
 ) -> PageCounters:
-    """Upsert occurrences, run deterministic matching, refresh canonical fields.
+    """Upsert occurrences, replan identity with the shared planner, refresh.
 
     Identity is (source_key, external_id). Replay preserves both IDs and the
     first observation time; mutable source claims (title, links, etc.) update.
     Publication data is filled when evidence arrives and left unknown
     otherwise. Verification is not performed yet, so last_verified_at stays
-    NULL. Matching and canonical field resolution run after the upserts so a
-    replayed page after a merge updates in place without duplicating or
-    un-merging anything. `canonical_url_patterns` are the posting-level URL
-    patterns (ADR 0003) that may drive a canonical-URL merge.
+    NULL. The shared partition planner (ADR 0004) runs after the upserts, so a
+    replayed page after a merge or correction updates in place and produces
+    the same memberships as a full reconcile.
     """
+    mc = matching or MatchingConfig()
     inserted = 0
     updated = 0
-    affected_vacancy_ids: set[int] = set()
-    page_occurrences: list[SourceOccurrence] = []
+    touched_vacancy_ids: set[int] = set()
     for observation in page.observations:
         occurrence = session.execute(
             select(SourceOccurrence).where(
@@ -104,26 +101,20 @@ def apply_page(
             )
             session.add(occurrence)
             session.flush()
+            vacancy.anchor_occurrence_id = occurrence.id
+            vacancy.first_discovered_at = observed_at
             inserted += 1
-            affected_vacancy_ids.add(vacancy.id)
+            touched_vacancy_ids.add(vacancy.id)
         else:
             _update_claims(occurrence, observation, observed_at)
             occurrence.authority_tier = source_tier
             updated += 1
-            affected_vacancy_ids.add(occurrence.vacancy_id)
-        page_occurrences.append(occurrence)
+            touched_vacancy_ids.add(occurrence.vacancy_id)
 
-    # Deterministic cross-source matching on strong identity evidence only.
-    for occurrence in page_occurrences:
-        candidate = find_match(session, occurrence, provider_hosts, canonical_url_patterns)
-        if candidate is None:
-            continue
-        match = apply_match(session, occurrence, candidate, observed_at)
-        if match is not None:
-            affected_vacancy_ids.add(match.target_vacancy_id)
-            affected_vacancy_ids.add(match.source_vacancy_id)
+    # Shared partition planner: same memberships as a full reconcile (ADR 0004).
+    apply_plan(session, plan_catalog(session, mc), mc, observed_at)
 
-    for vacancy_id in affected_vacancy_ids:
+    for vacancy_id in touched_vacancy_ids:
         affected = session.get(Vacancy, vacancy_id)
         if affected is not None:
             # Reload the occurrences collection: rows created or moved above
@@ -139,6 +130,15 @@ def apply_page(
     )
 
 
+def _provenance(occ: SourceOccurrence) -> dict[str, object]:
+    return {
+        "source_key": occ.source_key,
+        "external_id": occ.external_id,
+        "authority_tier": occ.authority_tier,
+        "last_observed_at": occ.last_observed_at.isoformat(),
+    }
+
+
 def refresh_vacancy(vacancy: Vacancy) -> None:
     """Resolve canonical fields from occurrences by authority tier, then recency.
 
@@ -146,13 +146,29 @@ def refresh_vacancy(vacancy: Vacancy) -> None:
     (lowest `authority_tier`) that carries a value for it; ties break to the
     most recently observed occurrence, then lowest occurrence id. This is
     field-specific authority + recency per ADR 0002 — never last-write-wins.
-    Denmark eligibility is recomputed by the deterministic classifier from
-    explicit structured restriction evidence only.
+    The winning permitted occurrence for each resolved field is recorded in
+    `field_provenance` (derived from this shared resolver). Denmark eligibility
+    is recomputed by the deterministic classifier from explicit structured
+    restriction evidence only. `first_discovered_at` is the earliest RoleRadar
+    first observation among members, kept separate from handle creation time.
+    An empty (content-free) handle carries no content fields at all.
     """
     occurrences = sorted(
         vacancy.occurrences,
         key=lambda o: (o.authority_tier, -o.last_observed_at.timestamp(), o.id),
     )
+    if not occurrences:
+        # Content-free handle: no lawful source content survives.
+        vacancy.title = None
+        for field in _RESOLVED_TEXT_FIELDS:
+            setattr(vacancy, field, None)
+        vacancy.work_mode = WorkMode.UNKNOWN
+        vacancy.denmark_eligibility = DenmarkEligibility.UNKNOWN
+        vacancy.eligibility_evidence = None
+        vacancy.field_provenance = None
+        vacancy.first_discovered_at = None
+        return
+    provenance: dict[str, object] = {}
     # Optional fields are cleared first: when no occurrence supplies a value
     # (e.g. a replay withdraws a location), the canonical field must become
     # unknown too instead of keeping a stale value. `title` is NOT NULL on
@@ -165,17 +181,21 @@ def refresh_vacancy(vacancy: Vacancy) -> None:
             value = getattr(occ, field)
             if value is not None:
                 setattr(vacancy, field, value)
+                provenance[field] = _provenance(occ)
                 break
     vacancy.title = occurrences[0].title
+    provenance["title"] = _provenance(occurrences[0])
+    vacancy.work_mode = WorkMode.UNKNOWN
     for occ in occurrences:
         if occ.work_mode is not WorkMode.UNKNOWN:
             vacancy.work_mode = occ.work_mode
+            provenance["work_mode"] = _provenance(occ)
             break
-    else:
-        vacancy.work_mode = WorkMode.UNKNOWN
     eligibility, evidence = classify_eligibility(occurrences)
     vacancy.denmark_eligibility = eligibility
     vacancy.eligibility_evidence = evidence
+    vacancy.field_provenance = provenance
+    vacancy.first_discovered_at = min(o.first_observed_at for o in occurrences)
     latest = max((o.last_observed_at for o in occurrences), default=vacancy.updated_at)
     vacancy.updated_at = max(vacancy.updated_at, latest)
 

@@ -1,8 +1,12 @@
-"""Session-scoped PostgreSQL advisory lock guarding one ingestion invocation.
+"""Session-scoped PostgreSQL advisory lock guarding every catalog writer.
 
-The lock lives on a dedicated connection and is released when that connection
-closes, so a hard interruption cannot leave it held. On the next acquisition,
-stale `running` run records are reconciled to a finished, failed state.
+One lock covers ingest, retention, reconciliation (including consistent
+dry-runs), operator corrections and purge (ADR 0004 / M03 operations). The
+lock lives on a dedicated OWNED connection in AUTOCOMMIT mode: it is never
+returned to the pool while held, a transaction rollback cannot strand it, and
+closing the connection releases it, so a hard interruption cannot leave it
+held. On the next acquisition, stale `running` run records are reconciled to a
+finished, failed state.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ _LOCK_B = "hashtext('ingestion')"
 
 
 class LockBusyError(Exception):
-    """Another ingestion invocation holds the lock."""
+    """Another catalog writer holds the lock."""
 
 
 class IngestionLock:
@@ -36,17 +40,21 @@ class IngestionLock:
         self.release()
 
     def acquire(self) -> None:
-        conn: Connection = self._engine.connect()
+        # AUTOCOMMIT: the lock connection runs no ambient transaction, so a
+        # rollback on a data session can never affect lock ownership, and the
+        # physical connection is only ever closed (never pooled) while the
+        # advisory lock may be held.
+        conn: Connection = self._engine.connect().execution_options(isolation_level="AUTOCOMMIT")
         try:
             row = conn.execute(
                 text(f"SELECT pg_try_advisory_lock({_LOCK_A}, {_LOCK_B})")
             ).scalar_one()
             if row is not True:
-                conn.rollback()
-                raise LockBusyError("another ingestion run holds the database lock")
+                raise LockBusyError("another catalog writer holds the database lock")
             self._reconcile_stale_runs(conn)
-            conn.commit()
         except BaseException:
+            # Closing the session releases any acquired advisory lock; the
+            # connection is closed, never returned to the pool, on failure.
             conn.close()
             raise
         self._conn = conn
@@ -79,6 +87,7 @@ class IngestionLock:
             return
         try:
             conn.execute(text(f"SELECT pg_advisory_unlock({_LOCK_A}, {_LOCK_B})"))
-            conn.commit()
         finally:
+            # Always close: the session-level lock is released on disconnect
+            # even if the explicit unlock fails.
             conn.close()

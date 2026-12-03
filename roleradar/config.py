@@ -12,8 +12,12 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from roleradar.catalog.planner import MatchingConfig
 
 DEFAULT_CONFIG_NAME = "config.toml"
 EXAMPLE_CONFIG_NAME = "config.example.toml"
@@ -368,12 +372,26 @@ def ats_posting_rules(config: Config) -> tuple[tuple[str, str, re.Pattern[str]],
     the typed vendor/tenant/ID parser (ADR 0004). Aggregator and redirect
     hosts are never allowlisted here.
     """
-    return tuple((rule.vendor, rule.host, rule.compile()) for rule in config.matching.ats_posting_rules)
+    return tuple(
+        (rule.vendor, rule.host, rule.compile()) for rule in config.matching.ats_posting_rules
+    )
 
 
 def matchable_sources(config: Config) -> frozenset[str]:
     """Source keys whose occurrences may join automatic cross-source matching."""
     return frozenset(key for key, source in config.sources.items() if source.auto_match)
+
+
+def matching_config(config: Config) -> MatchingConfig:
+    """Assemble the planner's MatchingConfig from the loaded configuration."""
+    from roleradar.catalog.planner import MatchingConfig
+
+    return MatchingConfig(
+        provider_hosts=provider_hosts(config),
+        canonical_url_patterns=canonical_url_patterns(config),
+        ats_rules=ats_posting_rules(config),
+        matchable_sources=matchable_sources(config),
+    )
 
 
 def load_config(path: Path | None = None) -> Config:

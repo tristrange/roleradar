@@ -317,7 +317,9 @@ class VacancyAlias(Base):
     anchor_occurrence_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("source_occurrences.id", ondelete="SET NULL")
     )
-    state: Mapped[str] = mapped_column(String(20), nullable=False, default=AliasState.RESOLVABLE.value)
+    state: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=AliasState.RESOLVABLE.value
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

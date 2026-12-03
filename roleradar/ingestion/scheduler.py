@@ -14,9 +14,8 @@ one run per source on wake, never a backlog of catch-up requests.
 
 from __future__ import annotations
 
-import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Event
@@ -25,6 +24,7 @@ import httpx
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention_for_all
 from roleradar.config import Config, HttpBudgets
 from roleradar.ingestion.lock import IngestionLock, LockBusyError
@@ -63,9 +63,8 @@ def run_all_pass(
     page_size: int | None = None,
     scope_name: str = NEXT_SCOPE,
     stop_event: Event | None = None,
-    provider_hosts: frozenset[str],
     source_tiers: dict[str, int],
-    canonical_url_patterns: Sequence[re.Pattern[str]] | None,
+    matching: MatchingConfig,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -89,9 +88,8 @@ def run_all_pass(
         monotonic=monotonic,
         now=now,
         client_factory=client_factory,
-        provider_hosts=provider_hosts,
         source_tiers=source_tiers,
-        canonical_url_patterns=canonical_url_patterns,
+        matching=matching,
     )
     session_factory: sessionmaker[Session] = service._session_factory
     passes: list[SourcePass] = []
@@ -160,7 +158,7 @@ def run_all_pass(
         # removal must not depend on the source being enabled.
         session = session_factory()
         try:
-            enforce_retention_for_all(session, config.sources, now())
+            enforce_retention_for_all(session, config.sources, now(), matching=matching)
             session.commit()
         finally:
             session.close()
@@ -181,9 +179,8 @@ def run_schedule(
     page_size: int | None = None,
     max_ticks: int = 0,
     stop_event: Event | None = None,
-    provider_hosts: frozenset[str],
     source_tiers: dict[str, int],
-    canonical_url_patterns: Sequence[re.Pattern[str]] | None,
+    matching: MatchingConfig,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -216,9 +213,8 @@ def run_schedule(
                 page_size=page_size,
                 scope_name=NEXT_SCOPE,
                 stop_event=stop,
-                provider_hosts=provider_hosts,
                 source_tiers=source_tiers,
-                canonical_url_patterns=canonical_url_patterns,
+                matching=matching,
                 sleep=sleep,
                 monotonic=monotonic,
                 now=now,
