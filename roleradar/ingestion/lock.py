@@ -7,6 +7,10 @@ returned to the pool while held, a transaction rollback cannot strand it, and
 closing the connection releases it, so a hard interruption cannot leave it
 held. On the next acquisition, stale `running` run records are reconciled to a
 finished, failed state.
+
+M03C: an unreachable or failing database while acquiring the lock raises
+`InfrastructureError` (category "db") — an infrastructure failure surfaced
+distinctly, never misreported as a busy lock or an ordinary run failure.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from roleradar.models import RunOutcome, RunStatus
 
@@ -25,6 +30,21 @@ _LOCK_B = "hashtext('ingestion')"
 
 class LockBusyError(Exception):
     """Another catalog writer holds the lock."""
+
+
+class InfrastructureError(Exception):
+    """Infrastructure failure: database, migration/schema, ledger or catalog invariant.
+
+    Distinct from provider (source-local) failures: the affected write rolls
+    back, the run is finalized with an infrastructure category (never as
+    source success), and the whole pass STOPS instead of continuing blindly.
+    `category` is a short sanitized label ("db", "catalog") safe for logs and
+    run records — never exception messages, SQL or payloads.
+    """
+
+    def __init__(self, category: str, message: str) -> None:
+        super().__init__(message)
+        self.category = category
 
 
 class IngestionLock:
@@ -44,7 +64,16 @@ class IngestionLock:
         # rollback on a data session can never affect lock ownership, and the
         # physical connection is only ever closed (never pooled) while the
         # advisory lock may be held.
-        conn: Connection = self._engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        try:
+            conn: Connection = self._engine.connect().execution_options(
+                isolation_level="AUTOCOMMIT"
+            )
+        except SQLAlchemyError as exc:
+            # The database itself is unreachable: an infrastructure failure,
+            # surfaced distinctly rather than as a busy lock.
+            raise InfrastructureError(
+                "db", f"cannot reach the database for the writer lock: {type(exc).__name__}"
+            ) from exc
         try:
             row = conn.execute(
                 text(f"SELECT pg_try_advisory_lock({_LOCK_A}, {_LOCK_B})")
@@ -52,6 +81,12 @@ class IngestionLock:
             if row is not True:
                 raise LockBusyError("another catalog writer holds the database lock")
             self._reconcile_stale_runs(conn)
+        except SQLAlchemyError as exc:
+            # Close first: closing releases any acquired advisory lock.
+            conn.close()
+            raise InfrastructureError(
+                "db", f"database failure while acquiring the writer lock: {type(exc).__name__}"
+            ) from exc
         except BaseException:
             # Closing the session releases any acquired advisory lock; the
             # connection is closed, never returned to the pool, on failure.

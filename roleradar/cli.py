@@ -34,8 +34,12 @@ search_jobs) and persists nothing. HTTP remains read-only.
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
 another ingestion run holds the lock, 4 the source's run cadence has not
-elapsed yet (no requests were made). For `ingest --all`, per-source cadence
-skips are normal operation and do not affect the exit code.
+elapsed yet (no requests were made), 5 an infrastructure failure (database,
+migration/schema, ledger or catalog invariant) stopped the run — M03C: such
+failures surface distinctly and are never reported as ordinary source
+failures. For `ingest --all`, per-source cadence skips are normal operation
+and do not affect the exit code; an infrastructure failure stops the whole
+pass (exit 5) with the remaining sources not started.
 """
 
 from __future__ import annotations
@@ -61,6 +65,7 @@ from roleradar.config import (
 from roleradar.db import make_engine
 from roleradar.ingestion.service import (
     NEXT_SCOPE,
+    InfrastructureError,
     IngestionService,
     LockBusyError,
     SourceCadenceError,
@@ -287,6 +292,13 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
+        except InfrastructureError as exc:
+            print(
+                f"error: infrastructure failure ({exc.category}); run stopped, "
+                "not reported as a source failure",
+                file=sys.stderr,
+            )
+            return 5
     finally:
         engine.dispose()
 
@@ -328,6 +340,13 @@ def _cmd_ingest_all(config: Config, args: argparse.Namespace) -> int:
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
+        except InfrastructureError as exc:
+            print(
+                f"error: infrastructure failure ({exc.category}); the pass was stopped "
+                "and the remaining sources were not started",
+                file=sys.stderr,
+            )
+            return 5
     finally:
         engine.dispose()
     ran = sum(1 for p in passes if p.status == "ran")

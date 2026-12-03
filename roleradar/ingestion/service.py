@@ -29,6 +29,21 @@ M03B availability/lifecycle additions (ADR 0005):
   discovery-run denominators.
 - A source with `avoid_minute` set is skipped (zero requests) when the run
   starts in that wall-clock minute (Jobicy asks for passes away from minute 00).
+
+M03C failure isolation (M03 brief, operations):
+- Unexpected source-local adapter errors are contained at the provider
+  boundary: the run is finalized with a sanitized category
+  (`adapter_error:<ExceptionType>`, never messages/payloads) and its already
+  committed counters, provider resources are closed (a cleanup failure is
+  recorded sanitized as `cleanup_error:<ExceptionType>`), and the pass
+  CONTINUES with the next enabled source.
+- Database connection, migration/schema, ledger and catalog-invariant
+  failures are infrastructure (`InfrastructureError`): the affected write
+  rolls back, the run is finalized with `infrastructure_error:<category>`
+  (never as source success), and the whole pass STOPS — remaining sources are
+  not started. Process-control exceptions (KeyboardInterrupt/SystemExit) are
+  never caught or reclassified; the writer lock reconciles the interrupted
+  run on its next acquisition.
 """
 
 from __future__ import annotations
@@ -36,12 +51,14 @@ from __future__ import annotations
 import random
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from roleradar.catalog.lifecycle import (
@@ -67,17 +84,33 @@ from roleradar.domain import (
     TransportError,
 )
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
-from roleradar.ingestion.lock import IngestionLock, LockBusyError
+from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.models import IngestionRun, RunOutcome, RunStatus
 from roleradar.providers.base import Provider, install_pacing_hooks
 
 __all__ = [
+    "InfrastructureError",
     "IngestionService",
     "LockBusyError",
     "RunResult",
     "SourceCadenceError",
     "SourceDisabledError",
 ]
+
+
+def _infrastructure(exc: BaseException) -> InfrastructureError:
+    """Classify a non-provider failure as an infrastructure error.
+
+    Database connection, migration/schema, ledger and catalog-invariant
+    failures are infrastructure: they roll back, surface distinctly and stop
+    the pass. The category is a short sanitized label with the exception type
+    name only — never messages, SQL or payloads.
+    """
+    if isinstance(exc, InfrastructureError):
+        return exc
+    if isinstance(exc, SQLAlchemyError):
+        return InfrastructureError("db", f"database failure: {type(exc).__name__}")
+    return InfrastructureError("catalog", f"catalog/ledger failure: {type(exc).__name__}")
 
 
 class SourceDisabledError(Exception):
@@ -253,10 +286,15 @@ class IngestionService:
                 f"{source_config.avoid_minute:02d} is avoided for this source; "
                 f"no requests were made"
             )
-        self._check_cadence(source_config)
-        run_id = self._create_run(
-            source_config.source_key, scope_name, scope, max_pages, page_size, requested_scope
-        )
+        try:
+            self._check_cadence(source_config)
+            run_id = self._create_run(
+                source_config.source_key, scope_name, scope, max_pages, page_size, requested_scope
+            )
+        except SQLAlchemyError as exc:
+            # Run-record/cadence database failure: infrastructure, not a
+            # source failure — stop the pass.
+            raise _infrastructure(exc) from exc
         # Cross-invocation request limits: wire the provider's pacing gate to
         # the persistent ledger for this run, plus any shared provider/host
         # request groups the called host belongs to (zero effect on refused
@@ -277,24 +315,32 @@ class IngestionService:
             set_matching(self._matching)
         result = self._run_locked(provider, source_config, scope, run_id, max_pages, page_size)
         # Retention enforcement for this source's policy, counted on the run.
-        session = self._session_factory()
         try:
-            report = enforce_retention(session, source_config, self._now(), matching=self._matching)
-            session.commit()
-        finally:
-            session.close()
-        if report.removed:
             session = self._session_factory()
             try:
-                session.execute(
-                    text("UPDATE ingestion_runs SET retention_removed = :n WHERE id = :run_id"),
-                    {"n": report.removed, "run_id": run_id},
+                report = enforce_retention(
+                    session, source_config, self._now(), matching=self._matching
                 )
                 session.commit()
             finally:
                 session.close()
-        # Keep the operational ledger bounded.
-        self._ledger.prune()
+            if report.removed:
+                session = self._session_factory()
+                try:
+                    session.execute(
+                        text("UPDATE ingestion_runs SET retention_removed = :n WHERE id = :run_id"),
+                        {"n": report.removed, "run_id": run_id},
+                    )
+                    session.commit()
+                finally:
+                    session.close()
+            # Keep the operational ledger bounded.
+            self._ledger.prune()
+        except Exception as exc:
+            # Retention/ledger failures are catalog-invariant or database
+            # failures: infrastructure — roll back, surface distinctly, stop
+            # the pass instead of claiming source success.
+            raise _infrastructure(exc) from exc
         return replace(result, retention_removed=report.removed, scope_name=scope_name)
 
     def _next_scope_name(self, source_config: SourceConfig) -> str:
@@ -423,6 +469,7 @@ class IngestionService:
         position: str | None = None
         seen_positions: set[str] = set()
         status_batches = status_ids = status_failures = 0
+        infra: InfrastructureError | None = None
 
         try:
             with self._client_factory(timeout=timeout) as client:
@@ -455,12 +502,14 @@ class IngestionService:
                         counters, snapshot_outcome, snapshot_ingested = self._commit_page(
                             source_config.source_key, run_id, page
                         )
-                    except Exception:
-                        # The page rolled back; earlier committed pages stay usable.
-                        # Finalize the run below with the counters already committed.
-                        stop_reason = "page_write_failed"
-                        failure = "page_write_failed"
-                        break
+                    except Exception as exc:
+                        # The page rolled back; earlier committed pages stay
+                        # usable. The write path is catalog + database only
+                        # (no provider code), so ANY failure here is
+                        # infrastructure — connection, migration/schema,
+                        # ledger, invariant — never an ordinary source
+                        # failure: surface it distinctly and stop the pass.
+                        raise _infrastructure(exc) from exc
                     pages_committed += 1
                     rows_seen += counters.rows_seen
                     rows_rejected += counters.rows_rejected
@@ -496,18 +545,61 @@ class IngestionService:
                 # batch budget and the remaining run budget. A status failure
                 # preserves the committed feed pages and reports its own
                 # outcome via the run's lifecycle counters.
-                if failure is None or stop_reason in ("exhausted", "max_pages", "empty_result"):
+                if infra is None and (
+                    failure is None or stop_reason in ("exhausted", "max_pages", "empty_result")
+                ):
                     status_batches, status_ids, status_failures = self._run_status_phase(
                         provider, source_config, client, run_id, start, budget
                     )
+        except InfrastructureError as exc:
+            # Infrastructure failure (database/migration/ledger/catalog
+            # invariant): finalize the run distinctly with the already
+            # committed counters, then re-raise so the pass stops.
+            infra = exc
+            stop_reason = "infrastructure_error"
+            failure = f"infrastructure_error:{exc.category}"
         finally:
             # Provider-owned resources (e.g. a run-scoped MCP client session)
-            # are released when the run ends, even on failure.
+            # are released when the run ends, even on failure. A cleanup
+            # failure is source-local: record it sanitized and continue; a
+            # database failure during cleanup is infrastructure.
             close = getattr(provider, "close", None)
             if callable(close):
-                close()
+                try:
+                    close()
+                except SQLAlchemyError as exc:
+                    if infra is None:
+                        infra = _infrastructure(exc)
+                        stop_reason = "infrastructure_error"
+                        failure = f"infrastructure_error:{infra.category}"
+                except Exception as exc:
+                    cleanup = f"cleanup_error:{type(exc).__name__}"[:50]
+                    failure = f"{failure}+{cleanup}" if failure else cleanup
 
         elapsed_ms = int((self._monotonic() - start) * 1000)
+        if infra is not None:
+            # Finalize distinctly (never as source success), best effort: a
+            # broken database also breaks finalization, and the writer lock's
+            # next acquisition reconciles the stale running run to
+            # failed/interrupted.
+            with suppress(Exception):
+                self._finalize_run(
+                    run_id,
+                    RunOutcome.FAILED,
+                    "infrastructure_error",
+                    pages_committed,
+                    rows_seen,
+                    rows_rejected,
+                    rows_inserted,
+                    rows_updated,
+                    retry_count,
+                    elapsed_ms,
+                    failure,
+                    status_batches,
+                    status_ids,
+                    status_failures,
+                )
+            raise infra
         if failure is not None:
             outcome = RunOutcome.PARTIAL if pages_committed > 0 else RunOutcome.FAILED
         elif rows_rejected > 0:
@@ -517,22 +609,25 @@ class IngestionService:
             failure = f"rows_rejected:{rows_rejected}"
         else:
             outcome = RunOutcome.COMPLETED
-        self._finalize_run(
-            run_id,
-            outcome,
-            stop_reason,
-            pages_committed,
-            rows_seen,
-            rows_rejected,
-            rows_inserted,
-            rows_updated,
-            retry_count,
-            elapsed_ms,
-            failure,
-            status_batches,
-            status_ids,
-            status_failures,
-        )
+        try:
+            self._finalize_run(
+                run_id,
+                outcome,
+                stop_reason,
+                pages_committed,
+                rows_seen,
+                rows_rejected,
+                rows_inserted,
+                rows_updated,
+                retry_count,
+                elapsed_ms,
+                failure,
+                status_batches,
+                status_ids,
+                status_failures,
+            )
+        except Exception as exc:
+            raise _infrastructure(exc) from exc
         return RunResult(
             run_id=run_id,
             source_key=source_config.source_key,
@@ -609,13 +704,14 @@ class IngestionService:
                     {"n": len(batch.results), "run_id": run_id},
                 )
                 session.commit()
-            except BaseException:
-                # Infrastructure/write failure: roll back, surface distinctly,
-                # and stop the status phase (feed pages stay committed).
+            except Exception as exc:
+                # A database/catalog write failure here is infrastructure, not
+                # an ordinary status failure: roll back, surface distinctly and
+                # stop the pass (the committed feed pages stay committed).
+                # Process-control exceptions (KeyboardInterrupt/SystemExit)
+                # are BaseException and are never caught here.
                 session.rollback()
-                failures += 1
-                self._record_status_failure(source_config.source_key, due, "status_write_failed")
-                break
+                raise _infrastructure(exc) from exc
             finally:
                 session.close()
             batches += 1
@@ -632,6 +728,11 @@ class IngestionService:
                     {"n": failures, "run_id": run_id},
                 )
                 session.commit()
+            except SQLAlchemyError as exc:
+                # The counter write itself failed: a database failure must not
+                # be silently swallowed.
+                session.rollback()
+                raise _infrastructure(exc) from exc
             finally:
                 session.close()
         return batches, ids_checked, failures
@@ -644,7 +745,14 @@ class IngestionService:
         try:
             record_status_attempt_failure(session, source_key, external_ids, outcome, self._now())
             session.commit()
-        except BaseException:
+        except SQLAlchemyError as exc:
+            # A failed attempt-health WRITE is a database failure: it must not
+            # be silently treated as an ordinary status failure.
+            session.rollback()
+            raise _infrastructure(exc) from exc
+        except Exception:
+            # Attempt health is best-effort metadata; never mask the original
+            # failure. Process-control exceptions (BaseException) propagate.
             session.rollback()
         finally:
             session.close()
@@ -685,6 +793,15 @@ class IngestionService:
                 return None, f"status_failed:{exc.kind}", retries
             except FetchError as exc:
                 return None, f"status_failed:{exc.kind}", retries
+            except SQLAlchemyError as exc:
+                # A ledger/pacing database failure inside the provider call is
+                # infrastructure, not a provider failure.
+                raise _infrastructure(exc) from exc
+            except Exception as exc:
+                # Unexpected adapter error, contained at the provider boundary:
+                # sanitized category (exception type name only, never the
+                # message or payload).
+                return None, f"adapter_error:{type(exc).__name__}"[:50], retries
         return None, "retry_exhausted", retries
 
     def _fetch_with_retries(
@@ -732,6 +849,15 @@ class IngestionService:
                 return None, f"page_failed:{exc.kind}", retries
             except FetchError as exc:
                 return None, f"page_failed:{exc.kind}", retries
+            except SQLAlchemyError as exc:
+                # A ledger/pacing database failure inside the provider call is
+                # infrastructure, not a provider failure.
+                raise _infrastructure(exc) from exc
+            except Exception as exc:
+                # Unexpected adapter error, contained at the provider boundary:
+                # sanitized category (exception type name only, never the
+                # message or payload).
+                return None, f"adapter_error:{type(exc).__name__}"[:50], retries
         return None, "retry_exhausted", retries
 
     def _commit_page(
