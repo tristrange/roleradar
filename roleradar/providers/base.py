@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Protocol
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
@@ -23,6 +24,9 @@ from roleradar.domain import (
     ThrottledError,
     TransportError,
 )
+
+if TYPE_CHECKING:
+    from roleradar.ingestion.ledger import RequestLedger
 
 
 class Provider(Protocol):
@@ -51,6 +55,13 @@ class MinIntervalGate:
     runner installs a remaining-budget hook (`set_remaining_budget`), and the
     pacing wait is capped by it: pacing never sleeps past the run budget, and
     no request is sent once the budget is exhausted.
+
+    Cross-invocation limits (M02D): the ingestion service additionally installs
+    ledger hooks (`set_pacing_hooks`) backed by the persistent request ledger.
+    The effective wait before each request is the maximum of the in-memory
+    interval, the persisted last-request interval (wall clock, so it holds
+    across separate invocations), and the rolling-window wait; the request is
+    recorded in the ledger only when it is actually sent.
     """
 
     def __init__(
@@ -59,44 +70,75 @@ class MinIntervalGate:
         *,
         sleep: SleepFn,
         monotonic: MonotonicFn,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self._min = max(0.0, min_interval_seconds)
         self._sleep = sleep
         self._monotonic = monotonic
+        self._now: Callable[[], datetime] = now or (lambda: datetime.now(UTC))
         self._last: float | None = None
         self._remaining: Callable[[], float] | None = None
+        self._persisted_last: Callable[[], datetime | None] | None = None
+        self._window_wait: Callable[[], float] | None = None
+        self._record: Callable[[], None] | None = None
 
     def set_remaining_budget(self, remaining: Callable[[], float] | None) -> None:
         """Runner hook: seconds left in the run budget, or None if unknown."""
         self._remaining = remaining
 
+    def set_pacing_hooks(
+        self,
+        *,
+        persisted_last: Callable[[], datetime | None],
+        window_wait: Callable[[], float],
+        record: Callable[[], None],
+        now: Callable[[], datetime],
+    ) -> None:
+        """Install the persistent-ledger hooks (cross-invocation limits)."""
+        self._persisted_last = persisted_last
+        self._window_wait = window_wait
+        self._record = record
+        self._now = now
+
     def respect(self, client: httpx.Client | None = None) -> None:
         now = self._monotonic()
-        if self._last is not None and self._min > 0:
-            wait = self._min - (now - self._last)
-            if self._remaining is not None:
-                wait = min(wait, max(0.0, self._remaining()))
-            if wait > 0:
-                self._sleep(wait)
-                now = self._monotonic()
-            self._last = now
-            if self._remaining is not None and self._remaining() <= 0:
-                # Recheck after the pacing wait: do not send a request once
-                # the run budget is exhausted.
-                raise RunBudgetExceededError("run budget exhausted during request pacing")
-            if client is not None and self._remaining is not None:
-                # The request timeout must account for time already spent in
-                # the pacing wait: shrink it to what is left of the run budget.
-                remaining = max(0.0, self._remaining())
-                current = client.timeout
-                client.timeout = httpx.Timeout(
-                    min(current.read if current.read is not None else remaining, remaining),
-                    connect=min(
-                        current.connect if current.connect is not None else remaining, remaining
-                    ),
-                )
-        else:
-            self._last = now
+        last = self._last
+        first = last is None
+        wait = 0.0
+        if last is not None and self._min > 0:
+            wait = max(wait, self._min - (now - last))
+        if self._persisted_last is not None and self._min > 0:
+            # Cross-invocation spacing: the persisted last request may be from
+            # an earlier ingestion invocation, so pace from the wall clock.
+            last_wall = self._persisted_last()
+            if last_wall is not None:
+                wait = max(wait, self._min - (self._now() - last_wall).total_seconds())
+        if self._window_wait is not None:
+            wait = max(wait, self._window_wait())
+        if self._remaining is not None:
+            wait = min(wait, max(0.0, self._remaining()))
+        if wait > 0:
+            self._sleep(wait)
+            now = self._monotonic()
+        self._last = now
+        if self._remaining is not None and self._remaining() <= 0:
+            # Recheck after the pacing wait: do not send a request once
+            # the run budget is exhausted.
+            raise RunBudgetExceededError("run budget exhausted during request pacing")
+        if self._record is not None:
+            # The request is sent now: record it in the persistent ledger.
+            self._record()
+        if not first and client is not None and self._remaining is not None:
+            # The request timeout must account for time already spent in
+            # the pacing wait: shrink it to what is left of the run budget.
+            remaining = max(0.0, self._remaining())
+            current = client.timeout
+            client.timeout = httpx.Timeout(
+                min(current.read if current.read is not None else remaining, remaining),
+                connect=min(
+                    current.connect if current.connect is not None else remaining, remaining
+                ),
+            )
 
 
 ProviderFactory = Callable[..., Provider]
@@ -228,6 +270,41 @@ def build_provider(
             f"no adapter registered for kind {kind!r} (source {source_config.source_key!r})"
         ) from None
     return factory(source_config, sleep=sleep, monotonic=monotonic)
+
+
+def install_pacing_hooks(
+    provider: Provider,
+    *,
+    ledger: RequestLedger,
+    source_key: str,
+    window_cap: int,
+    window_seconds: float,
+    host: str | None,
+    now: Callable[[], datetime],
+) -> None:
+    """Wire a provider's pacing gate to the persistent request ledger.
+
+    After this, the source's minimum request interval and rolling window cap
+    are enforced across separate ingestion invocations (M02D), and every sent
+    request is recorded. Providers without a MinIntervalGate (e.g. MCP) are
+    left untouched.
+    """
+    gate = getattr(provider, "_gate", None)
+    if not isinstance(gate, MinIntervalGate):
+        return
+
+    def persisted_last() -> datetime | None:
+        return ledger.last_request_at(source_key)
+
+    def window_wait() -> float:
+        return ledger.window_wait(source_key, window_cap, window_seconds)
+
+    def record() -> None:
+        ledger.record(source_key, host)
+
+    gate.set_pacing_hooks(
+        persisted_last=persisted_last, window_wait=window_wait, record=record, now=now
+    )
 
 
 def is_http_url(value: object) -> bool:

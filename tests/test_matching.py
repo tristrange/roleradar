@@ -106,7 +106,7 @@ def test_upstream_board_id_match_merges_and_records_evidence(session_factory) ->
 
 
 def test_canonical_listing_url_match(session_factory) -> None:
-    url = "https://ats.example.com/jobs/42"  # employer host, not a provider host
+    url = "https://boards.greenhouse.io/acme/jobs/42"  # posting-level employer ATS URL
     apply(
         session_factory,
         "jobicy",
@@ -310,7 +310,7 @@ def test_expiry_of_one_occurrence_is_not_canonical_closure(session_factory) -> N
                 "j-1",
                 "ML Engineer",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/9",
+                listing_url="https://boards.greenhouse.io/acme/jobs/9",
             )
         ],
     )
@@ -321,7 +321,7 @@ def test_expiry_of_one_occurrence_is_not_canonical_closure(session_factory) -> N
             obs(
                 "h-1",
                 "ML Engineer",
-                listing_url="https://ats.example.com/j/9",  # canonical URL match
+                listing_url="https://boards.greenhouse.io/acme/jobs/9",  # canonical URL match
                 expires_at=datetime(2026, 11, 1, tzinfo=UTC),  # provider expiry elapsed
                 expires_at_precision="second",
             )
@@ -389,7 +389,7 @@ def test_recency_breaks_ties_within_same_tier(session_factory) -> None:
                 "j-1",
                 "Old Title",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/1",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
             )
         ],
         when=NOW,
@@ -397,7 +397,7 @@ def test_recency_breaks_ties_within_same_tier(session_factory) -> None:
     apply(
         session_factory,
         "himalayas",
-        [obs("h-1", "New Title", listing_url="https://ats.example.com/j/1")],
+        [obs("h-1", "New Title", listing_url="https://boards.greenhouse.io/acme/jobs/1")],
         when=LATER,
     )
     with session_factory() as session:
@@ -420,7 +420,7 @@ def test_source_filtered_pagination_uses_unique_vacancy_ids(
                 "j-1",
                 "Shared Role",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/1",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
             )
         ],
         when=NOW,
@@ -428,7 +428,7 @@ def test_source_filtered_pagination_uses_unique_vacancy_ids(
     apply(
         session_factory,
         "himalayas",
-        [obs("h-1", "Shared Role", listing_url="https://ats.example.com/j/1")],
+        [obs("h-1", "Shared Role", listing_url="https://boards.greenhouse.io/acme/jobs/1")],
         when=NOW,
     )
     apply(
@@ -502,7 +502,7 @@ def test_reverse_board_lookup_matches_when_board_row_arrives_after_aggregator(
 def test_third_occurrence_joins_already_matched_vacancy(session_factory) -> None:
     """Finding (PR #5): an active match on the foreign endpoint must not block
     a NEW occurrence from joining the same vacancy via shared canonical URL."""
-    url = "https://ats.example.com/jobs/77"
+    url = "https://boards.greenhouse.io/acme/jobs/77"
     apply(
         session_factory,
         "jobicy",

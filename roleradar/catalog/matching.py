@@ -1,4 +1,4 @@
-"""Deterministic cross-source identity matching (ADR 0002, M02C).
+"""Deterministic cross-source identity matching (ADR 0002, M02C; ADR 0003, M02D).
 
 Automatic matches happen ONLY on strong identity evidence:
 
@@ -8,8 +8,11 @@ Automatic matches happen ONLY on strong identity evidence:
   uses. Board-based ATS kinds whose upstream IDs embed ``board:id``.
 - ``canonical_listing_url``: two occurrences from different namespaces carry
   the exact same absolute listing URL whose host is NOT one of the configured
-  providers' own hosts — i.e. the employer's canonical posting URL, which
-  uniquely identifies the requisition.
+  providers' own hosts AND whose URL matches one of the configured
+  posting-level patterns (ADR 0003: host-anchored, posting-id-bearing, e.g.
+  ``^https://boards\\.greenhouse\\.io/<tenant>/jobs/<id>``). A generic careers
+  page, a shared application landing page, or any URL that does not carry
+  posting-level identity evidence never drives a merge.
 
 No title-only matching, no fuzzy matching, no embeddings, no LLMs. Every match
 is recorded in ``vacancy_matches`` with its evidence and is reversible. All
@@ -19,7 +22,8 @@ requisitions (different IDs/URLs) are never merged.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -27,10 +31,15 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from roleradar.config import DEFAULT_CANONICAL_URL_PATTERNS
 from roleradar.models import SourceOccurrence, Vacancy, VacancyMatch
 
 # Upstream ATS kinds whose external IDs embed "<board>:<id>" (board-scoped).
 BOARD_ATS_KINDS = frozenset({"ashby", "greenhouse", "lever"})
+
+_DEFAULT_URL_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p) for p in DEFAULT_CANONICAL_URL_PATTERNS
+)
 
 
 def host_of(url: str) -> str | None:
@@ -89,7 +98,10 @@ def _upstream_board_candidate(
 
 
 def _canonical_url_candidate(
-    session: Session, occurrence: SourceOccurrence, provider_hosts: frozenset[str]
+    session: Session,
+    occurrence: SourceOccurrence,
+    provider_hosts: frozenset[str],
+    patterns: Sequence[re.Pattern[str]],
 ) -> MatchCandidate | None:
     url = occurrence.listing_url
     if not url:
@@ -98,6 +110,11 @@ def _canonical_url_candidate(
     if host is None or host in provider_hosts:
         # Provider-owned URLs (aggregator/redirect links) are not canonical
         # employer posting URLs and must not drive a merge.
+        return None
+    if not any(p.match(url) for p in patterns):
+        # ADR 0003: only posting-level identity evidence qualifies. A generic
+        # careers page or shared application landing page does not uniquely
+        # identify one requisition, so it must not merge.
         return None
     foreign = session.execute(
         select(SourceOccurrence)
@@ -114,6 +131,7 @@ def _canonical_url_candidate(
             "rule": "canonical_listing_url",
             "url": url,
             "url_host": host,
+            "pattern": next(p.pattern for p in patterns if p.match(url)),
             "foreign_occurrence": f"{foreign.source_key}:{foreign.external_id}",
         },
     )
@@ -167,13 +185,23 @@ def _reverse_board_candidate(
 
 
 def find_match(
-    session: Session, occurrence: SourceOccurrence, provider_hosts: frozenset[str]
+    session: Session,
+    occurrence: SourceOccurrence,
+    provider_hosts: frozenset[str],
+    canonical_url_patterns: Sequence[re.Pattern[str]] | None = None,
 ) -> MatchCandidate | None:
-    """Find strong identity evidence linking this occurrence to another one."""
+    """Find strong identity evidence linking this occurrence to another one.
+
+    `canonical_url_patterns` defaults to the built-in posting-level patterns
+    (ADR 0003); pass an empty sequence to disable URL-based matching entirely.
+    """
+    patterns = (
+        _DEFAULT_URL_PATTERNS if canonical_url_patterns is None else tuple(canonical_url_patterns)
+    )
     return (
         _upstream_board_candidate(session, occurrence)
         or _reverse_board_candidate(session, occurrence)
-        or _canonical_url_candidate(session, occurrence, provider_hosts)
+        or _canonical_url_candidate(session, occurrence, provider_hosts, patterns)
     )
 
 
@@ -327,6 +355,7 @@ def reconcile_matches(
     now: datetime,
     *,
     refresh: Callable[[Vacancy], None] | None = None,
+    canonical_url_patterns: Sequence[re.Pattern[str]] | None = None,
 ) -> list[VacancyMatch]:
     """Full-catalog deterministic pass: match every occurrence against the rest.
 
@@ -342,7 +371,7 @@ def reconcile_matches(
         session.execute(select(SourceOccurrence).order_by(SourceOccurrence.id)).scalars().all()
     )
     for occurrence in occurrences:
-        candidate = find_match(session, occurrence, provider_hosts)
+        candidate = find_match(session, occurrence, provider_hosts, canonical_url_patterns)
         if candidate is None:
             continue
         match = apply_match(session, occurrence, candidate, now)

@@ -10,6 +10,8 @@ last-write-wins), and Denmark eligibility by the deterministic classifier.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -47,6 +49,7 @@ def apply_page(
     *,
     source_tier: int = 1,
     provider_hosts: frozenset[str] = frozenset(),
+    canonical_url_patterns: Sequence[re.Pattern[str]] | None = None,
 ) -> PageCounters:
     """Upsert occurrences, run deterministic matching, refresh canonical fields.
 
@@ -56,7 +59,8 @@ def apply_page(
     otherwise. Verification is not performed yet, so last_verified_at stays
     NULL. Matching and canonical field resolution run after the upserts so a
     replayed page after a merge updates in place without duplicating or
-    un-merging anything.
+    un-merging anything. `canonical_url_patterns` are the posting-level URL
+    patterns (ADR 0003) that may drive a canonical-URL merge.
     """
     inserted = 0
     updated = 0
@@ -111,7 +115,7 @@ def apply_page(
 
     # Deterministic cross-source matching on strong identity evidence only.
     for occurrence in page_occurrences:
-        candidate = find_match(session, occurrence, provider_hosts)
+        candidate = find_match(session, occurrence, provider_hosts, canonical_url_patterns)
         if candidate is None:
             continue
         match = apply_match(session, occurrence, candidate, observed_at)
