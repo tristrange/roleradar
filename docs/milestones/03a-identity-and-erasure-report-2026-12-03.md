@@ -1,6 +1,6 @@
 # M03A completion report — identity and erasure — 2026-12-03
 
-Implementer: Mistral. Reviewer: Codex (pending). Branch: `feat/m03a-identity-and-erasure` from `docs/m03-architecture` @ `032e503` (the approved planning commit, itself on merged main `b70488d`). Not merged; M03B/M03C not started. Commits: `0b0bc13` schema (migration `0004_identity_and_erasure`) + config, `3c0f09f` planner/corrections/erasure/lock/API, `f2e8dee` tests, `2cc60d8` dashboard, `81d39e6` review fixes (edge repair on unchanged groups, unique legacy alias claims).
+Implementer: Mistral. Reviewer: Codex (pending). Branch: `feat/m03a-identity-and-erasure` from `docs/m03-architecture` @ `032e503` (the approved planning commit, itself on merged main `b70488d`). Not merged; M03B/M03C not started. Commits: `0b0bc13` schema (migration `0004_identity_and_erasure`) + config, `3c0f09f` planner/corrections/erasure/lock/API, `f2e8dee` tests, `2cc60d8` dashboard, `81d39e6` review fixes (edge repair on unchanged groups, unique legacy alias claims), `232b8ee` docs + this report, `0d78b8b` PR #7 review fixes (see addendum).
 
 ## 1. Verification commands and exact results (2026-12-03 UTC, dev Mac)
 
@@ -8,10 +8,10 @@ Setup: `uv sync --locked`; `docker compose up -d db` (postgres:17, 127.0.0.1:543
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Format | `uv run ruff format --check` | 83 files already formatted |
+| Format | `uv run ruff format --check` | 84 files already formatted |
 | Lint | `uv run ruff check` | All checks passed |
 | Types (backend) | `uv run mypy` | Success: no issues in 34 source files (strict) |
-| Tests (backend) | `ROLERADAR_TEST_DATABASE_URL=…roleradar_test uv run pytest` | **271 passed** (242 pre-M03A adapted + 29 new), disposable PostgreSQL 17 |
+| Tests (backend) | `ROLERADAR_TEST_DATABASE_URL=…roleradar_test uv run pytest` | **274 passed** (242 pre-M03A adapted + 32 new), disposable PostgreSQL 17 |
 | Types (frontend) | `cd frontend && npm run typecheck` | clean |
 | Tests (frontend) | `cd frontend && npm test` | **18 passed** |
 | Build (frontend) | `cd frontend && npm run build` | built (dist) |
@@ -39,7 +39,14 @@ New backend tests: `tests/test_m03a_identity.py` (14: determinism across all 24 
 
 ## 5. Operational evaluation status (Sol's finding confirmed and corrected)
 
-Re-checked before any migration/live write: no `roleradar schedule`/`ingest` process, no launchd job, and `/tmp/roleradar-schedule.log` was **empty (0 bytes)** — the seven-day evaluation recorded as started in the M02D report was not actually running; existing run records remain the only evidence of prior activity, and no cause is assigned to the gap. After M03A verification, the evaluation was **restarted with the corrected implementation** on 2026-12-03 16:42 UTC: `nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 > /tmp/roleradar-schedule.log 2>&1 &` (pid 78228; first tick ran all 9 enabled sources, all `completed`, 0 retries; log now populated). Metrics via `roleradar eval-report --days 7`; report due ~2026-12-10. The evaluation remains **non-blocking**.
+Re-checked before any migration/live write: no `roleradar schedule`/`ingest` process, no launchd job, and `/tmp/roleradar-schedule.log` was **empty (0 bytes)** — the seven-day evaluation recorded as started in the M02D report was not actually running; existing run records remain the only evidence of prior activity, and no cause is assigned to the gap.
+
+After M03A verification the evaluation was restarted with the corrected implementation, in two attempts:
+
+1. 2026-12-03 16:42 UTC, `nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 > /tmp/roleradar-schedule.log 2>&1 &` — its first tick **did** run all 9 enabled sources (all `completed`, 0 retries; `ingestion_runs` ids 30–40), but the process did not survive the launching shell: on re-inspection there was no `roleradar schedule` process and the log was again 0 bytes. The run records in `ingestion_runs` persisted; the process did not.
+2. 2026-12-03 17:19 UTC, restarted as a persistent background process (Runtime process manager, survives across sessions): `PYTHONUNBUFFERED=1 PYTHONPATH=$PWD uv run roleradar schedule --tick-seconds 300 --max-pages 2 >> /tmp/roleradar-schedule.log 2>&1`, **pid 88756**, still running at handback. `PYTHONUNBUFFERED=1` was added so the log populates immediately (the earlier empty log was partly Python stdout buffering). Evidence of life: full pass at 17:17:35 UTC (`ingestion_runs` ids 37–40: himalayas, jobicy, remoteok, weworkremotely all `finished/completed`; freehire re-ran to `completed`), then the persistent instance's tick 1 at 17:19:00 UTC finished exit 0 with every source correctly skipped on cadence (min run interval 3600 s per source, 21600 s for remotive; zero requests made — expected, since the 17:17 pass just ran them). `/tmp/roleradar-schedule.log` now records each tick line.
+
+Metrics via `roleradar eval-report --days 7`; report due ~2026-12-10. The evaluation remains **non-blocking**. Operational note: the scheduler must not run during schema migrations (verified stopped before `0003→0004` on live); it is running now that migrations are complete.
 
 ## 6. Acceptance criteria mapping (M03A batch)
 
@@ -69,7 +76,7 @@ Re-checked before any migration/live write: no `roleradar schedule`/`ingest` pro
 
 ## Handoff
 
-Branch `feat/m03a-identity-and-erasure` (5 focused commits on top of `032e503`) pushed; PR opened for Codex review; **not merged**. All checks green locally (§1); live catalog upgraded to `0004` and reconciled with zero false merges; scheduler restarted for the seven-day evaluation. Awaiting Codex review.
+Branch `feat/m03a-identity-and-erasure` (7 focused commits on top of `032e503`) pushed; PR #7 opened for Codex review; **not merged**. All checks green locally (§1: ruff format 84 files, ruff/mypy clean, 274 backend tests, 18 frontend tests + build); live catalog upgraded to `0004` and reconciled with zero false merges; scheduler running persistently (pid 88756) for the seven-day evaluation (§5). Awaiting Codex review.
 
 ## Addendum — PR #7 review fixes (2026-12-03, after Codex review of `232b8ee`)
 
