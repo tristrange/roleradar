@@ -139,3 +139,34 @@ def test_registry_unknown_kind_raises() -> None:
     )
     with pytest.raises(ValueError, match="no adapter registered for kind 'no-such-kind'"):
         build_provider(cfg)
+
+
+def test_area_defaults_to_copenhagen_area(tmp_path: Path) -> None:
+    from roleradar.config import DEFAULT_AREA_MUNICIPALITIES
+
+    config = load_config(write_config(tmp_path))
+    assert config.area.municipalities == list(DEFAULT_AREA_MUNICIPALITIES)
+    assert "Copenhagen" in config.area.municipalities
+    # The local view is the Copenhagen area, not all of Denmark.
+    assert "Denmark" not in config.area.municipalities
+
+
+def test_area_municipalities_override_and_validation(tmp_path: Path) -> None:
+    body = (
+        BASE_TOML
+        + """
+[area]
+municipalities = ["Copenhagen", "Lyngby"]
+"""
+    )
+    config = load_config(write_config(tmp_path, body))
+    assert config.area.municipalities == ["Copenhagen", "Lyngby"]
+    bad = (
+        BASE_TOML
+        + """
+[area]
+municipalities = "Copenhagen"
+"""
+    )
+    with pytest.raises(ValueError, match=r"area\.municipalities"):
+        load_config(write_config(tmp_path, bad))

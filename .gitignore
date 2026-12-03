@@ -22,3 +22,7 @@ logs/
 
 # Editor / OS
 .DS_Store
+
+# Frontend (built artifacts and installed dependencies are not committed)
+frontend/node_modules/
+frontend/dist/

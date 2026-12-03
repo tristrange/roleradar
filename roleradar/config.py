@@ -32,6 +32,44 @@ class ApiSettings(BaseModel):
     port: int = 8000
 
 
+# Initial Copenhagen-area workplace definition for the read-side local feed
+# (PRODUCT.md: editable municipality list, independent of acquisition filters).
+# Matching is a case-insensitive substring over the raw location/geography
+# evidence, so both English and Danish spellings are listed. "Denmark" is
+# deliberately NOT an area entry: the local view is the Copenhagen area, not
+# the whole country.
+DEFAULT_AREA_MUNICIPALITIES: tuple[str, ...] = (
+    "Copenhagen",
+    "København",
+    "Frederiksberg",
+    "Gentofte",
+    "Gladsaxe",
+    "Lyngby-Taarbæk",
+    "Lyngby",
+    "Tårnby",
+    "Dragør",
+    "Hvidovre",
+    "Brøndby",
+    "Vallensbæk",
+    "Ishøj",
+    "Albertslund",
+    "Ballerup",
+    "Herlev",
+    "Rødovre",
+    "Glostrup",
+    "Høje-Taastrup",
+    "Rudersdal",
+    "Furesø",
+    "Egedal",
+)
+
+
+class AreaSettings(BaseModel):
+    """Workplace-area definition used by the local read view only."""
+
+    municipalities: list[str] = list(DEFAULT_AREA_MUNICIPALITIES)
+
+
 class DatabaseSettings(BaseModel):
     url: str = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar"
 
@@ -95,6 +133,7 @@ class Config:
     database: DatabaseSettings
     api: ApiSettings
     http: HttpBudgets
+    area: AreaSettings
     sources: dict[str, SourceConfig]
 
     def source(self, source_key: str) -> SourceConfig:
@@ -211,13 +250,20 @@ def load_config(path: Path | None = None) -> Config:
             http_table, "run_budget_seconds", HttpBudgets().run_budget_seconds
         ),
     )
+    area_table = _table(raw, "area")
+    municipalities_raw = area_table.get("municipalities", list(DEFAULT_AREA_MUNICIPALITIES))
+    if not isinstance(municipalities_raw, list) or not all(
+        isinstance(m, str) for m in municipalities_raw
+    ):
+        raise ValueError("area.municipalities must be a list of strings")
+    area = AreaSettings(municipalities=list(municipalities_raw))
     sources_raw = raw.get("sources", {})
     if not isinstance(sources_raw, dict):
         raise ValueError("[sources] must be a table")
     sources = {key: _source_config(key, value) for key, value in sources_raw.items()}
     if not sources:
         raise ValueError("config must define at least one source under [sources.*]")
-    return Config(database=database, api=api, http=http, sources=sources)
+    return Config(database=database, api=api, http=http, area=area, sources=sources)
 
 
 def _table(raw: dict[str, object], key: str) -> dict[str, object]:

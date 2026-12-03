@@ -1,0 +1,146 @@
+import { useEffect, useMemo, useState } from "react";
+import { fetchJob, fetchJobs, fetchRuns, fetchSummary } from "./api";
+import { FilterBar } from "./components/FilterBar";
+import { JobDetail } from "./components/JobDetail";
+import { JobTable } from "./components/JobTable";
+import { Pagination } from "./components/Pagination";
+import { RunsPanel } from "./components/RunsPanel";
+import { EmptyState, ErrorBox, Loading } from "./components/Status";
+import { SummaryBar } from "./components/SummaryBar";
+import { ViewTabs } from "./components/ViewTabs";
+import { useFetch, useQueryState } from "./hooks";
+import type { View, WorkMode } from "./types";
+
+const PAGE_SIZE = 20;
+
+function parseView(raw: string | null): View {
+  return raw === "local" || raw === "remote" ? raw : "all";
+}
+
+export default function App() {
+  const [params, update, navNonce] = useQueryState();
+  const view = parseView(params.get("view"));
+  const q = params.get("q") ?? "";
+  const source = params.get("source") ?? "";
+  const modeParam = params.get("mode") ?? "";
+  const mode: WorkMode | "" = ["remote", "hybrid", "onsite", "unknown"].includes(modeParam)
+    ? (modeParam as WorkMode)
+    : "";
+  const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
+  const jobParam = params.get("job");
+  const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
+
+  // Local search-box state. The URL `q` is the source of truth: browser
+  // back/forward mirrors it back into the input, and a debounced timer pushes
+  // typing into the URL. The navNonce dep cancels a pending push when history
+  // navigation happens, so the debounce never overrides the back button.
+  const [qInput, setQInput] = useState(q);
+  useEffect(() => {
+    setQInput(q);
+  }, [q]);
+  useEffect(() => {
+    if (qInput.trim() === q) return;
+    const timer = setTimeout(() => update({ q: qInput.trim() || null, page: null }), 300);
+    return () => clearTimeout(timer);
+  }, [qInput, q, update, navNonce]);
+
+  const offset = (page - 1) * PAGE_SIZE;
+  const jobsQuery = useMemo(
+    () => ({
+      view,
+      q,
+      source,
+      workMode: view === "all" ? mode : "",
+      limit: PAGE_SIZE,
+      offset,
+    }),
+    [view, q, source, mode, offset],
+  );
+  const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
+  const summary = useFetch(fetchSummary, []);
+  const runs = useFetch(() => fetchRuns(10), []);
+  const detail = useFetch(
+    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId)),
+    [jobId],
+  );
+
+  const setView = (v: View) => update({ view: v === "all" ? null : v, mode: null, page: null });
+  const setSource = (s: string) => update({ source: s || null, page: null });
+  const setMode = (m: WorkMode | "") => update({ mode: m || null, page: null });
+  const setPage = (p: number) => update({ page: p <= 1 ? null : String(p) });
+
+  const areaNote =
+    view === "local" && summary.data
+      ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
+        `${summary.data.local_unresolved_area} onsite/hybrid roles have unresolved locations — inspect them in the All view.`
+      : null;
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div>
+          <h1>RoleRadar</h1>
+          <p className="tagline">Early inspection dashboard · local loopback only</p>
+        </div>
+        <nav className="header-links">
+          <a href="/docs">API docs</a>
+          <a href="/health">health</a>
+        </nav>
+      </header>
+
+      {summary.data && <SummaryBar summary={summary.data} />}
+      {summary.error && (
+        <ErrorBox message={`catalog summary: ${summary.error}`} onRetry={summary.reload} />
+      )}
+
+      <ViewTabs view={view} onChange={setView} total={jobs.data?.total ?? null} />
+      <FilterBar
+        view={view}
+        qInput={qInput}
+        onQInput={setQInput}
+        source={source}
+        onSource={setSource}
+        mode={mode}
+        onMode={setMode}
+        summary={summary.data}
+      />
+      {areaNote && <p className="area-note">{areaNote}</p>}
+
+      <main className="content">
+        {jobs.loading && <Loading label="Loading vacancies…" />}
+        {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
+        {jobs.data && !jobs.loading && jobs.data.items.length === 0 && (
+          <EmptyState
+            message={
+              !q && !source && !mode && view === "all" && (summary.data?.total_vacancies ?? 0) === 0
+                ? "No vacancies collected yet. Run `roleradar ingest --source <key>` to collect some."
+                : "No vacancies match the current filters."
+            }
+          />
+        )}
+        {jobs.data && jobs.data.items.length > 0 && (
+          <>
+            <JobTable jobs={jobs.data.items} onSelect={(id) => update({ job: String(id) })} />
+            <Pagination
+              total={jobs.data.total}
+              limit={jobs.data.limit}
+              offset={jobs.data.offset}
+              onPage={setPage}
+            />
+          </>
+        )}
+      </main>
+
+      <RunsPanel state={runs} />
+
+      <footer className="footer">
+        RoleRadar reads the local catalog only; no data leaves this machine. Provider links open the
+        source's own listing.
+      </footer>
+
+      {jobId !== null && (
+        <JobDetail jobId={jobId} state={detail} onClose={() => update({ job: null })} />
+      )}
+    </div>
+  );
+}

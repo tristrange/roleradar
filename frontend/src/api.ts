@@ -1,0 +1,56 @@
+import type { CatalogSummary, IngestionRunList, Job, JobList, View, WorkMode } from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  const resp = await fetch(path, { headers: { Accept: "application/json" } });
+  if (!resp.ok) {
+    let detail = `${resp.status} ${resp.statusText}`;
+    try {
+      const body: unknown = await resp.json();
+      if (body && typeof body === "object" && "detail" in body) {
+        const d = (body as { detail: unknown }).detail;
+        detail = typeof d === "string" ? d : JSON.stringify(d);
+      }
+    } catch {
+      // keep the status-line detail
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  return (await resp.json()) as T;
+}
+
+export interface JobsQuery {
+  view: View;
+  q: string;
+  source: string;
+  workMode: WorkMode | "";
+  limit: number;
+  offset: number;
+}
+
+export function jobsPath(query: JobsQuery): string {
+  const p = new URLSearchParams();
+  if (query.view !== "all") p.set("view", query.view);
+  const q = query.q.trim();
+  if (q) p.set("q", q);
+  if (query.source) p.set("source", query.source);
+  if (query.workMode) p.set("work_mode", query.workMode);
+  p.set("limit", String(query.limit));
+  p.set("offset", String(query.offset));
+  return `/jobs?${p.toString()}`;
+}
+
+export const fetchJobs = (query: JobsQuery): Promise<JobList> => getJson<JobList>(jobsPath(query));
+export const fetchJob = (id: number): Promise<Job> => getJson<Job>(`/jobs/${id}`);
+export const fetchSummary = (): Promise<CatalogSummary> => getJson<CatalogSummary>("/catalog/summary");
+export const fetchRuns = (limit = 10): Promise<IngestionRunList> =>
+  getJson<IngestionRunList>(`/ingestion-runs?limit=${limit}`);

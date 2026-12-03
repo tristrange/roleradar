@@ -1,8 +1,14 @@
 # CI for RoleRadar. Runs the offline checks only: formatter, lint, type check,
-# migrations on a clean PostgreSQL 17 (same major as local Compose), and the
-# complete pytest suite against a disposable database. No external provider
-# calls are made; tests use synthetic fixtures and mocked transports.
+# migrations on a clean PostgreSQL 17 (same major as local Compose), the
+# complete pytest suite against a disposable database, and the frontend
+# type check, tests and production build (frontend/ has its own lockfile).
+# No external provider calls are made; tests use synthetic fixtures and
+# mocked transports.
 name: ci
+
+# Least privilege for the GITHUB_TOKEN: the checks only read the repository.
+permissions:
+  contents: read
 
 on:
   push:
@@ -70,3 +76,31 @@ jobs:
 
       - name: Run the test suite
         run: uv run pytest
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type check
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Run the frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Production build
+        working-directory: frontend
+        run: npm run build
