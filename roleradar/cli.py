@@ -2,7 +2,10 @@
 
 Commands:
   roleradar ingest --source KEY [--scope NAME] [--max-pages N] [--page-size M]
-  roleradar serve [--host H] [--port P]
+  roleradar serve [--host H] [--port P] [--static-dir DIR]
+
+`serve` also serves the built inspection dashboard at / when --static-dir
+(default frontend/dist) exists; the JSON API routes always take precedence.
 
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
@@ -56,6 +59,13 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default=None, help="Bind host (default: config api.host)")
     serve.add_argument(
         "--port", type=int, default=None, help="Bind port (default: config api.port)"
+    )
+    serve.add_argument(
+        "--static-dir",
+        type=Path,
+        default=Path("frontend/dist"),
+        help="Built frontend directory to serve at / (default: frontend/dist; "
+        "skipped when missing, API only)",
     )
     return parser
 
@@ -129,10 +139,19 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     from roleradar.db import make_session_factory
 
     engine = make_engine(config.database.url)
-    app = create_app(make_session_factory(engine), config.sources)
+    app = create_app(
+        make_session_factory(engine),
+        config.sources,
+        area_municipalities=config.area.municipalities,
+        static_dir=args.static_dir,
+    )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port
-    print(f"serving read-only API on http://{host}:{port} (loopback only)")
+    serving_ui = args.static_dir.is_dir()
+    print(
+        f"serving read-only API on http://{host}:{port} (loopback only)"
+        + (" with dashboard at /" if serving_ui else "")
+    )
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
 

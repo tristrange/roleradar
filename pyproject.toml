@@ -40,6 +40,10 @@ src = [".", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI route parameters take Query(...) as their default by design.
+extend-immutable-calls = ["fastapi.Query"]
+
 [tool.mypy]
 mypy_path = "."
 strict = true

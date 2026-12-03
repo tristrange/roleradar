@@ -18,6 +18,41 @@ attempts_per_page = 3
 run_budget_seconds = 90
 
 # ---------------------------------------------------------------------------
+# Read-side Copenhagen-area workplace definition for the local dashboard view
+# (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
+# raw location/geography evidence of a vacancy, so both English and Danish
+# spellings are listed. This list is independent of the acquisition scopes
+# below: provider filters are discovery signals, not eligibility. "Denmark" is
+# deliberately not an entry — the local view is the Copenhagen area. Unresolved
+# locations do not match and stay inspectable in the all view.
+# ---------------------------------------------------------------------------
+[area]
+municipalities = [
+  "Copenhagen",
+  "København",
+  "Frederiksberg",
+  "Gentofte",
+  "Gladsaxe",
+  "Lyngby-Taarbæk",
+  "Lyngby",
+  "Tårnby",
+  "Dragør",
+  "Hvidovre",
+  "Brøndby",
+  "Vallensbæk",
+  "Ishøj",
+  "Albertslund",
+  "Ballerup",
+  "Herlev",
+  "Rødovre",
+  "Glostrup",
+  "Høje-Taastrup",
+  "Rudersdal",
+  "Furesø",
+  "Egedal",
+]
+
+# ---------------------------------------------------------------------------
 # Freehire: keyless public search API. Offset paging (`page` is ignored upstream;
 # RoleRadar always uses `offset`). Guest limits: 300 req/60 s per IP, plus an
 # nginx limit of 2 req/s per IP on requests carrying `offset` (hence the 0.5 s

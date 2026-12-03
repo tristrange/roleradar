@@ -68,6 +68,31 @@ class JobList(BaseModel):
     total: int
 
 
+class SourceCount(BaseModel):
+    """Occurrence count for one source, with its attribution as data."""
+
+    key: str
+    name: str
+    url: str
+    occurrences: int
+
+
+class CatalogSummary(BaseModel):
+    """Read-side catalog counts for the dashboard header.
+
+    `local_unresolved_area` counts onsite/hybrid vacancies whose raw location
+    evidence does not match the configured area list: they are excluded from
+    the local view but stay inspectable in the all view.
+    """
+
+    total_vacancies: int
+    total_occurrences: int
+    by_work_mode: dict[str, int]
+    by_source: list[SourceCount]
+    area_municipalities: list[str]
+    local_unresolved_area: int
+
+
 class IngestionRunOut(BaseModel):
     id: int
     source_key: str

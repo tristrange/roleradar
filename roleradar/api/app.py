@@ -1,19 +1,26 @@
 """FastAPI app factory. Read-only views over the catalog; loopback only.
 
 The app makes no network calls on startup and never triggers ingestion;
-ingestion is an explicit CLI command.
+ingestion is an explicit CLI command. When `static_dir` points at a built
+frontend, the SPA is served from the same loopback origin; API routes take
+precedence and the frontend only talks to the JSON API.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
 
 from roleradar.api.schemas import (
+    CatalogSummary,
     Health,
     IngestionRunList,
     IngestionRunOut,
@@ -21,12 +28,34 @@ from roleradar.api.schemas import (
     JobList,
     OccurrenceOut,
     ProviderCredit,
+    SourceCount,
 )
-from roleradar.config import SourceConfig
+from roleradar.config import DEFAULT_AREA_MUNICIPALITIES, SourceConfig
+from roleradar.domain import WorkMode
 from roleradar.models import IngestionRun, SourceOccurrence, Vacancy
 
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
+MAX_Q_LENGTH = 100
+
+ViewName = Literal["local", "remote", "all"]
+
+
+def escape_like(value: str) -> str:
+    """Escape LIKE wildcards so `q` is a literal substring, never a pattern."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def area_match(municipalities: Sequence[str]) -> ColumnElement[bool]:
+    """Case-insensitive substring match of the raw location/geography evidence
+    against any configured area entry. Unresolved locations simply do not
+    match; they stay visible in the all view."""
+    clauses = []
+    for municipality in municipalities:
+        pattern = f"%{escape_like(municipality)}%"
+        clauses.append(func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"))
+        clauses.append(func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"))
+    return or_(*clauses) if clauses else func.false()
 
 
 def create_app(
@@ -34,6 +63,8 @@ def create_app(
     sources: dict[str, SourceConfig],
     *,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    area_municipalities: Sequence[str] = DEFAULT_AREA_MUNICIPALITIES,
+    static_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
@@ -110,6 +141,26 @@ def create_app(
     @app.get("/jobs", response_model=JobList)
     def list_jobs(
         source: str | None = Query(default=None, description="Filter by source key"),
+        q: str | None = Query(
+            default=None,
+            min_length=1,
+            max_length=MAX_Q_LENGTH,
+            description=(
+                "Case-insensitive literal substring over title, employer_label, "
+                "location_text and geography_text (LIKE wildcards are escaped)"
+            ),
+        ),
+        work_mode: WorkMode | None = Query(
+            default=None, description="Filter by canonical work mode"
+        ),
+        view: ViewName | None = Query(
+            default=None,
+            description=(
+                "Browsing view: 'local' = onsite/hybrid with location evidence in the "
+                "configured area; 'remote' = remote work mode; 'all' = no restriction. "
+                "Combines with work_mode (both must hold)"
+            ),
+        ),
         limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(default=0, ge=0),
     ) -> JobList:
@@ -122,11 +173,78 @@ def create_app(
                 count_stmt = count_stmt.join(Vacancy.occurrences).where(
                     SourceOccurrence.source_key == source
                 )
+            if q is not None:
+                pattern = f"%{escape_like(q)}%"
+                text_filter = or_(
+                    Vacancy.title.ilike(pattern, escape="\\"),
+                    func.coalesce(Vacancy.employer_label, "").ilike(pattern, escape="\\"),
+                    func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"),
+                    func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"),
+                )
+                stmt = stmt.where(text_filter)
+                count_stmt = count_stmt.where(text_filter)
+            if work_mode is not None:
+                stmt = stmt.where(Vacancy.work_mode == work_mode)
+                count_stmt = count_stmt.where(Vacancy.work_mode == work_mode)
+            if view == "local":
+                # Workplace mode is not geographic eligibility: the local view
+                # additionally requires area-matching location evidence.
+                local_filter = (Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID])) & (
+                    area_match(area_municipalities)
+                )
+                stmt = stmt.where(local_filter)
+                count_stmt = count_stmt.where(local_filter)
+            elif view == "remote":
+                stmt = stmt.where(Vacancy.work_mode == WorkMode.REMOTE)
+                count_stmt = count_stmt.where(Vacancy.work_mode == WorkMode.REMOTE)
             total = session.execute(count_stmt).scalar_one()
             stmt = stmt.order_by(Vacancy.id.desc()).limit(limit).offset(offset)
             vacancies = session.execute(stmt).scalars().unique().all()
             return JobList(
                 items=[to_job(v) for v in vacancies], limit=limit, offset=offset, total=total
+            )
+        finally:
+            session.close()
+
+    @app.get("/catalog/summary", response_model=CatalogSummary)
+    def catalog_summary() -> CatalogSummary:
+        session = session_factory()
+        try:
+            total_vacancies = session.execute(select(func.count(Vacancy.id))).scalar_one()
+            total_occurrences = session.execute(
+                select(func.count(SourceOccurrence.id))
+            ).scalar_one()
+            mode_rows = session.execute(
+                select(Vacancy.work_mode, func.count(Vacancy.id)).group_by(Vacancy.work_mode)
+            ).all()
+            by_work_mode = {mode.value: count for mode, count in mode_rows}
+            source_rows = session.execute(
+                select(SourceOccurrence.source_key, func.count(SourceOccurrence.id))
+                .group_by(SourceOccurrence.source_key)
+                .order_by(SourceOccurrence.source_key)
+            ).all()
+            by_source = [
+                SourceCount(
+                    key=key,
+                    name=sources[key].display_name if key in sources else key,
+                    url=sources[key].site_url if key in sources else "",
+                    occurrences=count,
+                )
+                for key, count in source_rows
+            ]
+            unresolved = session.execute(
+                select(func.count(func.distinct(Vacancy.id))).where(
+                    Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
+                    ~area_match(area_municipalities),
+                )
+            ).scalar_one()
+            return CatalogSummary(
+                total_vacancies=total_vacancies,
+                total_occurrences=total_occurrences,
+                by_work_mode=by_work_mode,
+                by_source=by_source,
+                area_municipalities=list(area_municipalities),
+                local_unresolved_area=unresolved,
             )
         finally:
             session.close()
@@ -164,5 +282,10 @@ def create_app(
             )
         finally:
             session.close()
+
+    # Serve a built frontend SPA from the same loopback origin when present.
+    # Mounted last so every API route above keeps precedence.
+    if static_dir is not None and static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
 
     return app
