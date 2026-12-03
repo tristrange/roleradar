@@ -1,6 +1,6 @@
 # ADR 0005. Availability derived from scoped evidence
 
-Status: accepted design for M03. Implementation pending.
+Status: accepted design for M03; implemented in M03B (2026-12-03), pending review.
 
 Date: 2026-12-03.
 

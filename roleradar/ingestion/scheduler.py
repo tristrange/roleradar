@@ -90,10 +90,22 @@ def run_all_pass(
         client_factory=client_factory,
         source_tiers=source_tiers,
         matching=matching,
+        request_groups=config.request_groups,
     )
     session_factory: sessionmaker[Session] = service._session_factory
     passes: list[SourcePass] = []
     with IngestionLock(engine):
+        # Persist the active per-source policies so retention obligations stay
+        # enforceable even if a source is later removed from configuration
+        # (M03B source_policies store).
+        session = session_factory()
+        try:
+            from roleradar.catalog.policies import upsert_source_policies
+
+            upsert_source_policies(session, config.sources, now())
+            session.commit()
+        finally:
+            session.close()
         enabled = sorted(k for k, s in config.sources.items() if s.enabled)
         for key in enabled:
             if stop_event is not None and stop_event.is_set():
@@ -135,7 +147,10 @@ def run_all_pass(
                     f"outcome={result.outcome.value} stop_reason={result.stop_reason} "
                     f"pages={result.pages_committed} seen={result.rows_seen} "
                     f"inserted={result.rows_inserted} updated={result.rows_updated} "
-                    f"retries={result.retry_count} retention_removed={result.retention_removed}",
+                    f"retries={result.retry_count} retention_removed={result.retention_removed} "
+                    f"status_batches={result.status_batches} "
+                    f"status_ids={result.status_ids_checked} "
+                    f"status_failures={result.status_failures}",
                     outcome=result.outcome,
                     run_id=result.run_id,
                     scope_name=result.scope_name,
@@ -148,7 +163,10 @@ def run_all_pass(
                 f"pages_committed={result.pages_committed} rows_seen={result.rows_seen} "
                 f"rows_rejected={result.rows_rejected} rows_inserted={result.rows_inserted} "
                 f"rows_updated={result.rows_updated} retries={result.retry_count} "
-                f"retention_removed={result.retention_removed} elapsed_ms={result.elapsed_ms}"
+                f"retention_removed={result.retention_removed} elapsed_ms={result.elapsed_ms} "
+                f"status_batches={result.status_batches} "
+                f"status_ids_checked={result.status_ids_checked} "
+                f"status_failures={result.status_failures}"
             )
             if result.failure_summary:
                 log(f"failure_summary={result.failure_summary}")

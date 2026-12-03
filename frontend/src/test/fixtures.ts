@@ -1,6 +1,7 @@
 // Synthetic fixtures only — no live provider content. Domains are example
 // domains; the shapes mirror the read API schemas.
 import type {
+  Availability,
   CatalogSummary,
   IngestionRunList,
   Job,
@@ -11,6 +12,14 @@ import type {
 } from "../types";
 
 export const AREA = ["Copenhagen", "København"];
+
+export const ACTIVE_AVAILABILITY: Availability = {
+  state: "active",
+  reason: "discoverable_occurrence",
+  evidence_at: "2026-12-02T11:00:00+00:00",
+  discoverable: true,
+  recheck_due: false,
+};
 
 function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occurrence {
   return {
@@ -33,6 +42,7 @@ function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occ
     first_observed_at: "2026-12-02T10:00:00+00:00",
     last_observed_at: "2026-12-02T11:00:00+00:00",
     last_verified_at: null,
+    availability: ACTIVE_AVAILABILITY,
     ...partial,
   };
 }
@@ -56,6 +66,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     field_provenance: null,
     resolved_from: null,
     created_at: "2026-12-02T10:00:00+00:00",
+    availability: partial.availability ?? ACTIVE_AVAILABILITY,
     ...partial,
     occurrences: partial.occurrences ?? [occ],
   };
@@ -145,6 +156,38 @@ for (let i = 6; i <= 25; i++) {
   );
 }
 
+/** One listing-closed synthetic job, only visible in inspection mode. */
+export const CLOSED_JOB: Job = job({
+  id: 99,
+  title: "Closed Platform Role",
+  employer_label: "Example ApS",
+  location_text: "Copenhagen",
+  work_mode: "hybrid",
+  geography_text: "Copenhagen, dk",
+  availability: {
+    state: "provider_closed",
+    reason: "listing_closed",
+    evidence_at: "2026-12-02T09:00:00+00:00",
+    discoverable: false,
+    recheck_due: false,
+  },
+  occurrences: [
+    occurrence({
+      external_id: "fh-99",
+      title: "Closed Platform Role",
+      location_text: "Copenhagen",
+      work_mode: "hybrid",
+      availability: {
+        state: "provider_closed",
+        reason: "listing_closed",
+        evidence_at: "2026-12-02T09:00:00+00:00",
+        discoverable: false,
+        recheck_due: false,
+      },
+    }),
+  ],
+});
+
 export const SUMMARY: CatalogSummary = {
   total_vacancies: ALL_JOBS.length,
   total_occurrences: ALL_JOBS.length,
@@ -162,6 +205,9 @@ export const SUMMARY: CatalogSummary = {
   area_municipalities: AREA,
   local_unresolved_area: 1, // the Berlin onsite row
   local_outside_area: 1, // the Berlin row carries location evidence
+  by_availability: { active: ALL_JOBS.length, provider_closed: 1 },
+  discoverable_vacancies: ALL_JOBS.length,
+  availability_now: "2026-12-03T12:00:00+00:00",
 };
 
 export const RUNS: IngestionRunList = {
@@ -185,6 +231,9 @@ export const RUNS: IngestionRunList = {
       rows_updated: 0,
       retry_count: 0,
       failure_summary: null,
+      status_batches: 1,
+      status_ids_checked: 42,
+      status_failures: 0,
     },
   ],
   limit: 10,
@@ -223,6 +272,7 @@ export const SOURCES: SourceHealthList = {
       next_eligible_at: "2026-12-02T23:00:00+00:00",
       eligible_now: false,
       retention: { remove_expired: false, removals: 0, last_removal_at: null },
+      recheck_due: 0,
     },
     {
       key: "himalayas",
@@ -246,6 +296,7 @@ export const SOURCES: SourceHealthList = {
       next_eligible_at: null,
       eligible_now: true,
       retention: { remove_expired: true, removals: 3, last_removal_at: "2026-12-03T01:00:00+00:00" },
+      recheck_due: 2,
     },
     {
       key: "careersdenmark",
@@ -269,12 +320,16 @@ export const SOURCES: SourceHealthList = {
       next_eligible_at: null,
       eligible_now: true,
       retention: { remove_expired: false, removals: 0, last_removal_at: null },
+      recheck_due: 0,
     },
   ],
 };
 
 export function queryJobs(search: URLSearchParams): JobList {
+  const availability = search.get("availability") === "inspect" ? "inspect" : "discoverable";
   let items = [...ALL_JOBS];
+  if (availability === "discoverable") items = items.filter((j) => j.availability?.discoverable !== false);
+  else items = [...items, CLOSED_JOB];
   const view = search.get("view");
   if (view === "local") items = items.filter((j) => ["onsite", "hybrid"].includes(j.work_mode) && matchesArea(j));
   if (view === "remote")
@@ -296,7 +351,7 @@ export function queryJobs(search: URLSearchParams): JobList {
   const limit = Number(search.get("limit") ?? "20");
   const offset = Number(search.get("offset") ?? "0");
   items.sort((a, b) => b.id - a.id);
-  return { items: items.slice(offset, offset + limit), limit, offset, total };
+  return { items: items.slice(offset, offset + limit), limit, offset, total, availability };
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {

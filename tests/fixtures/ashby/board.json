@@ -18,8 +18,8 @@
           "streetAddress": "Synthetic Street 1"
         }
       },
-      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-1",
-      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-1/application",
+      "jobUrl": "https://jobs.ashbyhq.com/teton/synthetic-uuid-1",
+      "applyUrl": "https://jobs.ashbyhq.com/teton/synthetic-uuid-1/application",
       "secondaryLocations": [
         "Aarhus",
         "Remote - Denmark"
@@ -39,8 +39,8 @@
           "addressCountry": "Denmark"
         }
       },
-      "jobUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-2",
-      "applyUrl": "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-2/application"
+      "jobUrl": "https://jobs.ashbyhq.com/teton/synthetic-uuid-2",
+      "applyUrl": "https://jobs.ashbyhq.com/teton/synthetic-uuid-2/application"
     }
   ]
 }

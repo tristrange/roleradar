@@ -83,7 +83,7 @@ def test_parses_whole_board_as_single_page_and_maps_fields() -> None:
     assert first.employment_type == "FullTime"
     # Primary address parts plus preserved secondaryLocations evidence.
     assert first.geography_text == "Copenhagen, Capital region, Denmark, Aarhus, Remote - Denmark"
-    assert first.listing_url == "https://jobs.ashbyhq.com/synthetic-board/synthetic-uuid-1"
+    assert first.listing_url == "https://jobs.ashbyhq.com/teton/synthetic-uuid-1"
     assert first.apply_url is not None and first.apply_url.endswith("/application")
     assert first.published_at is not None and first.published_at_precision == "second"
 

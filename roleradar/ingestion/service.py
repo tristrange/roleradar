@@ -13,6 +13,22 @@ M02D operational additions:
   scopes are serviced over time without extra provider passes.
 - Retention enforcement (roleradar.catalog.retention) runs at the end of every
   run for the source's configured policy and is counted on the run record.
+
+M03B availability/lifecycle additions (ADR 0005):
+- A complete-board page (`snapshot=complete_board`) is validated against the
+  trusted coverage baseline inside the page's transaction: a validated
+  snapshot commits its listed observations, its coverage baseline and its
+  omission/unlisting negatives atomically; a suspicious snapshot (empty for a
+  formerly populated board, losing more than half of the trusted raw count,
+  schema drift, wrong-tenant evidence) is quarantined — counts recorded for
+  review, nothing ingested, no negatives applied.
+- A source with a status route (Jobicy) runs bounded status batches INSIDE its
+  own eligible pass — same lock, cadence, request groups, retry budget and
+  pacing, never a parallel poller. Batch failures preserve committed feed
+  pages and update attempt health alone; counters stay separate from the
+  discovery-run denominators.
+- A source with `avoid_minute` set is skipped (zero requests) when the run
+  starts in that wall-clock minute (Jobicy asks for passes away from minute 00).
 """
 
 from __future__ import annotations
@@ -28,10 +44,17 @@ from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from roleradar.catalog.lifecycle import (
+    apply_status_batch,
+    commit_snapshot,
+    decide_snapshot,
+    record_status_attempt_failure,
+    select_recheck_due_ids,
+)
 from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention
 from roleradar.catalog.service import PageCounters, apply_page
-from roleradar.config import HttpBudgets, SourceConfig
+from roleradar.config import HttpBudgets, RequestGroup, SourceConfig
 from roleradar.domain import (
     FetchError,
     InvalidResponseError,
@@ -39,6 +62,7 @@ from roleradar.domain import (
     PermanentRequestError,
     RunBudgetExceededError,
     SearchScope,
+    StatusBatch,
     ThrottledError,
     TransportError,
 )
@@ -111,6 +135,10 @@ class RunResult:
     failure_summary: str | None
     retention_removed: int = 0
     scope_name: str = "default"
+    # M03B lifecycle counters, separate from discovery-run denominators.
+    status_batches: int = 0
+    status_ids_checked: int = 0
+    status_failures: int = 0
 
 
 SleepFn = Callable[[float], None]
@@ -133,6 +161,7 @@ class IngestionService:
         client_factory: Callable[..., httpx.Client] = httpx.Client,
         source_tiers: dict[str, int] | None = None,
         matching: MatchingConfig | None = None,
+        request_groups: tuple[RequestGroup, ...] = (),
     ) -> None:
         self._engine = engine
         self._http = http
@@ -142,8 +171,25 @@ class IngestionService:
         self._client_factory = client_factory
         self._source_tiers = source_tiers or {}
         self._matching = matching or MatchingConfig()
+        self._request_groups = request_groups
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
         self._ledger = RequestLedger(engine, now=now)
+
+    def _groups_for_host(self, host: str | None) -> tuple[tuple[str, int, float, float], ...]:
+        """Configured shared request groups containing `host`, as gate tuples."""
+        if not host:
+            return ()
+        wanted = host.lower()
+        return tuple(
+            (
+                g.name,
+                g.max_requests_in_window,
+                g.request_window_seconds,
+                g.min_request_interval_seconds,
+            )
+            for g in self._request_groups
+            if wanted in {h.lower() for h in g.hosts}
+        )
 
     def run(
         self,
@@ -195,21 +241,40 @@ class IngestionService:
             scope_name = self._next_scope_name(source_config)
         params = source_config.scope_params(scope_name)
         scope = SearchScope(source_key=source_config.source_key, params=params)
+        # M03B: where a wall-clock schedule is configured, skip runs starting in
+        # the source's avoid minute (e.g. Jobicy asks for passes away from
+        # minute 00) with zero requests.
+        if (
+            source_config.avoid_minute is not None
+            and self._now().minute == source_config.avoid_minute
+        ):
+            raise SourceCadenceError(
+                f"source {source_config.source_key!r}: wall-clock minute "
+                f"{source_config.avoid_minute:02d} is avoided for this source; "
+                f"no requests were made"
+            )
         self._check_cadence(source_config)
         run_id = self._create_run(
             source_config.source_key, scope_name, scope, max_pages, page_size, requested_scope
         )
         # Cross-invocation request limits: wire the provider's pacing gate to
-        # the persistent ledger for this run (zero effect on refused runs).
+        # the persistent ledger for this run, plus any shared provider/host
+        # request groups the called host belongs to (zero effect on refused
+        # runs).
+        host = host_of_url(source_config.base_url)
         install_pacing_hooks(
             provider,
             ledger=self._ledger,
             source_key=source_config.source_key,
             window_cap=source_config.max_requests_in_window,
             window_seconds=source_config.request_window_seconds,
-            host=host_of_url(source_config.base_url),
+            host=host,
             now=self._now,
+            groups=self._groups_for_host(host),
         )
+        set_matching = getattr(provider, "set_matching", None)
+        if callable(set_matching):
+            set_matching(self._matching)
         result = self._run_locked(provider, source_config, scope, run_id, max_pages, page_size)
         # Retention enforcement for this source's policy, counted on the run.
         session = self._session_factory()
@@ -357,6 +422,7 @@ class IngestionService:
         failure: str | None = None
         position: str | None = None
         seen_positions: set[str] = set()
+        status_batches = status_ids = status_failures = 0
 
         try:
             with self._client_factory(timeout=timeout) as client:
@@ -386,7 +452,9 @@ class IngestionService:
                     assert page is not None
 
                     try:
-                        counters = self._commit_page(source_config.source_key, run_id, page)
+                        counters, snapshot_outcome, snapshot_ingested = self._commit_page(
+                            source_config.source_key, run_id, page
+                        )
                     except Exception:
                         # The page rolled back; earlier committed pages stay usable.
                         # Finalize the run below with the counters already committed.
@@ -398,6 +466,20 @@ class IngestionService:
                     rows_rejected += counters.rows_rejected
                     rows_inserted += counters.rows_inserted
                     rows_updated += counters.rows_updated
+                    if page.snapshot is not None:
+                        # Present-but-unlisted rows are accounted coverage rows,
+                        # not feed observations and not rejections.
+                        rows_seen += len(page.snapshot.unlisted_ids)
+                    if (
+                        snapshot_outcome is not None
+                        and snapshot_outcome != "validated"
+                        and not snapshot_ingested
+                    ):
+                        # Suspicious snapshot: quarantined (counts recorded for
+                        # review; nothing ingested, no negatives applied).
+                        stop_reason = f"snapshot_{snapshot_outcome}"
+                        failure = stop_reason
+                        break
 
                     if not page.observations and not page.rejected:
                         # A well-formed empty response is a valid observation of
@@ -408,6 +490,16 @@ class IngestionService:
                     if position is None:
                         stop_reason = "exhausted"
                         break
+                # M03B status phase: runs INSIDE this source's eligible pass,
+                # after the feed pages, through the same client/pacing gate
+                # (source limits + shared request groups), bounded by its own
+                # batch budget and the remaining run budget. A status failure
+                # preserves the committed feed pages and reports its own
+                # outcome via the run's lifecycle counters.
+                if failure is None or stop_reason in ("exhausted", "max_pages", "empty_result"):
+                    status_batches, status_ids, status_failures = self._run_status_phase(
+                        provider, source_config, client, run_id, start, budget
+                    )
         finally:
             # Provider-owned resources (e.g. a run-scoped MCP client session)
             # are released when the run ends, even on failure.
@@ -437,6 +529,9 @@ class IngestionService:
             retry_count,
             elapsed_ms,
             failure,
+            status_batches,
+            status_ids,
+            status_failures,
         )
         return RunResult(
             run_id=run_id,
@@ -451,7 +546,146 @@ class IngestionService:
             retry_count=retry_count,
             elapsed_ms=elapsed_ms,
             failure_summary=failure,
+            status_batches=status_batches,
+            status_ids_checked=status_ids,
+            status_failures=status_failures,
         )
+
+    def _run_status_phase(
+        self,
+        provider: Provider,
+        source_config: SourceConfig,
+        client: httpx.Client,
+        run_id: int,
+        start: float,
+        budget: float,
+    ) -> tuple[int, int, int]:
+        """Bounded direct-status batches inside the source's own pass (M03B).
+
+        Only sources with a configured status route participate (Jobicy).
+        IDs are selected oldest-attempt-first with stable ties so capped
+        budgets cannot starve the same IDs; each batch goes through the same
+        pacing gate, request groups and retry budget as feed pages.
+        """
+        fetch_status = getattr(provider, "fetch_status_batch", None)
+        availability = source_config.availability
+        if not callable(fetch_status) or not availability.has_status_route:
+            return 0, 0, 0
+        max_batches = availability.status_max_batches_per_run
+        if max_batches <= 0:
+            return 0, 0, 0
+        batch_size = max(1, min(availability.status_batch_size, 100))
+        batches = ids_checked = failures = 0
+        while batches < max_batches:
+            if self._monotonic() - start >= budget:
+                break
+            session = self._session_factory()
+            try:
+                due = select_recheck_due_ids(
+                    session, source_config.source_key, batch_size, self._now(), availability
+                )
+            finally:
+                session.close()
+            if not due:
+                break
+            batch, failure_kind, _status_retries = self._fetch_status_with_retries(
+                provider, client, due, start, budget
+            )
+            if batch is None:
+                # Failed request: attempt health alone, feed pages preserved.
+                failures += 1
+                self._record_status_failure(source_config.source_key, due, failure_kind or "failed")
+                break
+            receipt = self._now()
+            session = self._session_factory()
+            try:
+                apply_status_batch(session, source_config.source_key, batch, receipt, self._now())
+                session.execute(
+                    text(
+                        "UPDATE ingestion_runs SET status_batches = status_batches + 1, "
+                        "status_ids_checked = status_ids_checked + :n "
+                        "WHERE id = :run_id"
+                    ),
+                    {"n": len(batch.results), "run_id": run_id},
+                )
+                session.commit()
+            except BaseException:
+                # Infrastructure/write failure: roll back, surface distinctly,
+                # and stop the status phase (feed pages stay committed).
+                session.rollback()
+                failures += 1
+                self._record_status_failure(source_config.source_key, due, "status_write_failed")
+                break
+            finally:
+                session.close()
+            batches += 1
+            ids_checked += len(batch.results)
+        # Update the run's failure counter for the status phase.
+        if failures:
+            session = self._session_factory()
+            try:
+                session.execute(
+                    text(
+                        "UPDATE ingestion_runs SET status_failures = status_failures + :n "
+                        "WHERE id = :run_id"
+                    ),
+                    {"n": failures, "run_id": run_id},
+                )
+                session.commit()
+            finally:
+                session.close()
+        return batches, ids_checked, failures
+
+    def _record_status_failure(
+        self, source_key: str, external_ids: list[str], outcome: str
+    ) -> None:
+        """Record attempt health for a failed status batch (never the status)."""
+        session = self._session_factory()
+        try:
+            record_status_attempt_failure(session, source_key, external_ids, outcome, self._now())
+            session.commit()
+        except BaseException:
+            session.rollback()
+        finally:
+            session.close()
+
+    def _fetch_status_with_retries(
+        self,
+        provider: Provider,
+        client: httpx.Client,
+        ids: list[str],
+        start: float,
+        budget: float,
+    ) -> tuple[StatusBatch | None, str | None, int]:
+        """Same retry budget/pacing as feed pages; returns (batch, failure, retries)."""
+        retries = 0
+        attempts = self._http.attempts_per_page
+        for attempt in range(1, attempts + 1):
+            remaining = budget - (self._monotonic() - start)
+            if remaining <= 0:
+                return None, "run_budget_exceeded", retries
+            client.timeout = httpx.Timeout(
+                min(self._http.read_timeout_seconds, remaining),
+                connect=min(self._http.connect_timeout_seconds, remaining),
+            )
+            try:
+                batch = provider.fetch_status_batch(client, ids, now=self._now())  # type: ignore[attr-defined]
+                return batch, None, retries
+            except RunBudgetExceededError:
+                return None, "run_budget_exceeded", retries
+            except (ThrottledError, TransportError) as exc:
+                retries += 1
+                wait = 0.5 * (2 ** (attempt - 1)) + random.uniform(0, 0.25)
+                if isinstance(exc, ThrottledError) and exc.retry_after is not None:
+                    wait = max(wait, exc.retry_after)
+                if self._monotonic() - start + wait > budget:
+                    return None, "run_budget_exceeded", retries
+                self._sleep(wait)
+            except (PermanentRequestError, InvalidResponseError) as exc:
+                return None, f"status_failed:{exc.kind}", retries
+            except FetchError as exc:
+                return None, f"status_failed:{exc.kind}", retries
+        return None, "retry_exhausted", retries
 
     def _fetch_with_retries(
         self,
@@ -500,17 +734,61 @@ class IngestionService:
                 return None, f"page_failed:{exc.kind}", retries
         return None, "retry_exhausted", retries
 
-    def _commit_page(self, source_key: str, run_id: int, page: ObservationPage) -> PageCounters:
+    def _commit_page(
+        self, source_key: str, run_id: int, page: ObservationPage
+    ) -> tuple[PageCounters, str | None, bool]:
+        """Commit one page atomically; returns (counters, snapshot outcome, ingested).
+
+        M03B: when the page carries a complete-board snapshot, the coverage
+        decision is made inside this transaction. A VALIDATED snapshot
+        commits observations + baseline + omission/unlisting negatives
+        together. A quarantined snapshot commits only its review counts on
+        board_coverage — unless the drift is solely dropped (unmappable)
+        rows, in which case the per-row validated listed observations are
+        still ingested while the baseline and all negatives stay quarantined.
+        """
         session = self._session_factory()
         try:
-            counters = apply_page(
-                session,
-                source_key,
-                page,
-                self._now(),
-                source_tier=self._source_tiers.get(source_key, 1),
-                matching=self._matching,
-            )
+            snapshot_outcome: str | None = None
+            ingested = True
+            if page.snapshot is not None:
+                decision = decide_snapshot(session, source_key, page.snapshot, self._now())
+                snapshot_outcome = decision.outcome
+                ingested = decision.ingest_positives
+                if ingested:
+                    counters = apply_page(
+                        session,
+                        source_key,
+                        page,
+                        self._now(),
+                        source_tier=self._source_tiers.get(source_key, 1),
+                        matching=self._matching,
+                    )
+                    # Coverage and its negative transition commit atomically
+                    # with the page write that proved them.
+                    commit_snapshot(
+                        session, source_key, page.snapshot, run_id, self._now(), decision
+                    )
+                else:
+                    # Quarantined: record counts + reason for review only.
+                    commit_snapshot(
+                        session, source_key, page.snapshot, run_id, self._now(), decision
+                    )
+                    counters = PageCounters(
+                        rows_seen=len(page.snapshot.raw_ids),
+                        rows_rejected=len(page.rejected),
+                        rows_inserted=0,
+                        rows_updated=0,
+                    )
+            else:
+                counters = apply_page(
+                    session,
+                    source_key,
+                    page,
+                    self._now(),
+                    source_tier=self._source_tiers.get(source_key, 1),
+                    matching=self._matching,
+                )
             session.execute(
                 text(
                     "UPDATE ingestion_runs SET pages_committed = pages_committed + 1, "
@@ -527,7 +805,7 @@ class IngestionService:
                 },
             )
             session.commit()
-            return counters
+            return counters, snapshot_outcome, ingested
         except BaseException:
             session.rollback()
             raise
@@ -547,6 +825,9 @@ class IngestionService:
         retry_count: int,
         elapsed_ms: int,
         failure: str | None,
+        status_batches: int = 0,
+        status_ids_checked: int = 0,
+        status_failures: int = 0,
     ) -> None:
         session = self._session_factory()
         try:
@@ -554,7 +835,9 @@ class IngestionService:
                 text(
                     "UPDATE ingestion_runs SET status = :status, outcome = :outcome, "
                     "stop_reason = :reason, finished_at = :now, elapsed_ms = :elapsed, "
-                    "retry_count = :retries, failure_summary = :failure "
+                    "retry_count = :retries, failure_summary = :failure, "
+                    "status_batches = :sb, status_ids_checked = :si, "
+                    "status_failures = :sf "
                     "WHERE id = :run_id"
                 ),
                 {
@@ -565,6 +848,9 @@ class IngestionService:
                     "elapsed": elapsed_ms,
                     "retries": retry_count,
                     "failure": failure,
+                    "sb": status_batches,
+                    "si": status_ids_checked,
+                    "sf": status_failures,
                     "run_id": run_id,
                 },
             )

@@ -1,4 +1,6 @@
 import {
+  availabilityClass,
+  availabilityLabel,
   eligibilityClass,
   eligibilityLabel,
   firstDiscoveredAt,
@@ -48,6 +50,17 @@ export function JobTable({
                   provider expiry elapsed
                 </span>
               )}
+              <span
+                className={availabilityClass(job.availability)}
+                title={
+                  job.availability
+                    ? `Availability: ${job.availability.state} (${job.availability.reason})` +
+                      (job.availability.evidence_at ? ` · evidence ${job.availability.evidence_at}` : "")
+                    : "Availability unknown"
+                }
+              >
+                {availabilityLabel(job.availability)}
+              </span>
             </td>
             <td data-label="Employer">{job.employer_label ?? "—"}</td>
             <td data-label="Location">

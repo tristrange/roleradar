@@ -5,6 +5,16 @@
 export type WorkMode = "remote" | "hybrid" | "onsite" | "unknown";
 export type DenmarkEligibility = "eligible" | "ineligible" | "unknown";
 export type View = "local" | "remote" | "all";
+export type AvailabilityMode = "discoverable" | "inspect";
+
+/** Availability projection (ADR 0005): listing-level facts vs canonical closure. */
+export interface Availability {
+  state: string;
+  reason: string;
+  evidence_at: string | null;
+  discoverable: boolean;
+  recheck_due: boolean;
+}
 
 export interface ProviderCredit {
   key: string;
@@ -33,6 +43,8 @@ export interface Occurrence {
   first_observed_at: string;
   last_observed_at: string;
   last_verified_at: string | null;
+  // M03B occurrence-level availability (listing-level status vs discovery).
+  availability: Availability | null;
 }
 
 export interface Job {
@@ -63,6 +75,8 @@ export interface Job {
   resolved_from: number | null;
   created_at: string;
   occurrences: Occurrence[];
+  // M03B canonical availability projection for this vacancy.
+  availability: Availability | null;
 }
 
 export interface JobList {
@@ -70,6 +84,8 @@ export interface JobList {
   limit: number;
   offset: number;
   total: number;
+  // Availability mode the list was computed in ("discoverable" | "inspect").
+  availability: AvailabilityMode;
 }
 
 export interface SourceCount {
@@ -88,6 +104,10 @@ export interface CatalogSummary {
   area_municipalities: string[];
   local_unresolved_area: number;
   local_outside_area: number;
+  // M03B availability-aware counts (labelled, one clock at availability_now).
+  by_availability: Record<string, number>;
+  discoverable_vacancies: number;
+  availability_now: string | null;
 }
 
 export interface IngestionRun {
@@ -109,6 +129,10 @@ export interface IngestionRun {
   rows_updated: number;
   retry_count: number;
   failure_summary: string | null;
+  // M03B lifecycle counters, separate from discovery-run denominators.
+  status_batches: number;
+  status_ids_checked: number;
+  status_failures: number;
 }
 
 export interface IngestionRunList {
@@ -146,6 +170,8 @@ export interface SourceHealth {
   next_eligible_at: string | null;
   eligible_now: boolean;
   retention: SourceRetention;
+  // M03B: occurrences of this source currently due for a status recheck.
+  recheck_due: number;
 }
 
 export interface SourceHealthList {

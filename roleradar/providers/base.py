@@ -9,7 +9,8 @@ boundary.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -47,6 +48,20 @@ SleepFn = Callable[[float], None]
 MonotonicFn = Callable[[], float]
 
 
+@dataclass(frozen=True)
+class GroupPacing:
+    """One shared request group's pacing hooks for a provider's gate.
+
+    `name` is recorded as the ledger `group_key`; `min_interval_seconds` and
+    the rolling-window wait come from the configured `[[request_groups]]`.
+    """
+
+    name: str
+    min_interval_seconds: float
+    persisted_last: Callable[[], datetime | None]
+    window_wait: Callable[[], float]
+
+
 class MinIntervalGate:
     """Enforces a source's minimum delay between requests.
 
@@ -62,6 +77,11 @@ class MinIntervalGate:
     interval, the persisted last-request interval (wall clock, so it holds
     across separate invocations), and the rolling-window wait; the request is
     recorded in the ledger only when it is actually sent.
+
+    M03B adds shared request GROUPS: for every configured group the called
+    host belongs to, the group's minimum interval and rolling-window wait are
+    enforced on top of the source's own limits, and the request is recorded
+    under the group key as well (one ledger row per attempt).
     """
 
     def __init__(
@@ -81,6 +101,7 @@ class MinIntervalGate:
         self._persisted_last: Callable[[], datetime | None] | None = None
         self._window_wait: Callable[[], float] | None = None
         self._record: Callable[[], None] | None = None
+        self._groups: tuple[GroupPacing, ...] = ()
 
     def set_remaining_budget(self, remaining: Callable[[], float] | None) -> None:
         """Runner hook: seconds left in the run budget, or None if unknown."""
@@ -93,12 +114,14 @@ class MinIntervalGate:
         window_wait: Callable[[], float],
         record: Callable[[], None],
         now: Callable[[], datetime],
+        groups: tuple[GroupPacing, ...] = (),
     ) -> None:
         """Install the persistent-ledger hooks (cross-invocation limits)."""
         self._persisted_last = persisted_last
         self._window_wait = window_wait
         self._record = record
         self._now = now
+        self._groups = groups
 
     def respect(self, client: httpx.Client | None = None) -> None:
         now = self._monotonic()
@@ -114,6 +137,16 @@ class MinIntervalGate:
                 wait = max(wait, self._min - (self._now() - last_wall).total_seconds())
         if self._window_wait is not None:
             wait = max(wait, self._window_wait())
+        for group in self._groups:
+            # Shared provider/host request group: its minimum interval paces
+            # from the group's persisted last request, and its rolling window
+            # caps the group across all member sources and endpoints.
+            last_wall = group.persisted_last()
+            if last_wall is not None and group.min_interval_seconds > 0:
+                wait = max(
+                    wait, group.min_interval_seconds - (self._now() - last_wall).total_seconds()
+                )
+            wait = max(wait, group.window_wait())
         if self._remaining is not None:
             wait = min(wait, max(0.0, self._remaining()))
         if wait > 0:
@@ -282,13 +315,18 @@ def install_pacing_hooks(
     window_seconds: float,
     host: str | None,
     now: Callable[[], datetime],
+    groups: Sequence[tuple[str, int, float, float]] | None = None,
 ) -> None:
     """Wire a provider's pacing gate to the persistent request ledger.
 
     After this, the source's minimum request interval and rolling window cap
     are enforced across separate ingestion invocations (M02D), and every sent
-    request is recorded. Providers without a MinIntervalGate (e.g. MCP) are
-    left untouched.
+    request is recorded. M03B: `groups` carries the configured shared
+    request groups (name, window cap, window seconds, min interval) whose
+    member hosts include this source's host; their interval and window are
+    enforced on top of the source's own limits and the request is recorded
+    under the group key too. Providers without a MinIntervalGate (e.g. MCP)
+    are left untouched.
     """
     gate = getattr(provider, "_gate", None)
     if not isinstance(gate, MinIntervalGate):
@@ -300,11 +338,45 @@ def install_pacing_hooks(
     def window_wait() -> float:
         return ledger.window_wait(source_key, window_cap, window_seconds)
 
+    group_pacing: list[GroupPacing] = []
+    for name, cap, group_window, min_interval in groups or ():
+
+        def make_persisted_last(group_name: str) -> Callable[[], datetime | None]:
+            def persisted_last() -> datetime | None:
+                return ledger.last_request_at_group(group_name)
+
+            return persisted_last
+
+        def make_window_wait(
+            group_name: str, window_cap: int, window_secs: float
+        ) -> Callable[[], float]:
+            def window_wait() -> float:
+                return ledger.window_wait_group(group_name, window_cap, window_secs)
+
+            return window_wait
+
+        group_pacing.append(
+            GroupPacing(
+                name=name,
+                min_interval_seconds=min_interval,
+                persisted_last=make_persisted_last(name),
+                window_wait=make_window_wait(name, cap, group_window),
+            )
+        )
+
     def record() -> None:
-        ledger.record(source_key, host)
+        # One ledger row per actual outgoing attempt; the group key marks the
+        # shared request group the called host belongs to (hosts are disjoint
+        # across groups, so at most one group applies).
+        group_key = group_pacing[0].name if group_pacing else None
+        ledger.record(source_key, host, group_key=group_key)
 
     gate.set_pacing_hooks(
-        persisted_last=persisted_last, window_wait=window_wait, record=record, now=now
+        persisted_last=persisted_last,
+        window_wait=window_wait,
+        record=record,
+        now=now,
+        groups=tuple(group_pacing),
     )
 
 

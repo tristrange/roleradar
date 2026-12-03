@@ -551,3 +551,14 @@ table.sources-table tbody tr:hover {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* M03B inspection control (independent of the geographic view). */
+.filter-inspect {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted, #666);
+  white-space: nowrap;
+  cursor: pointer;
+}

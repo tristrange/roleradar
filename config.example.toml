@@ -45,6 +45,45 @@ host = "jobs.ashbyhq.com"
 pattern = "^https://jobs\\.ashbyhq\\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
 
 # ---------------------------------------------------------------------------
+# M03B availability defaults (ADR 0005). Freshness limits are configurable per
+# source under [sources.<key>.availability]; these are the global defaults:
+# observation age limit 7 days, direct-status verification age limit 24 h, and
+# a status response clearly older than the freshness budget at receipt
+# (initially one hour) is rejected as stale evidence. `closure_max_age_seconds`
+# bounds how long an explicit vacancy-level closure fact can confirm canonical
+# closure (M03 production adapters supply no such signal; synthetic tests do).
+# ---------------------------------------------------------------------------
+[availability]
+observation_max_age_seconds = 604800
+verification_max_age_seconds = 86400
+status_freshness_budget_seconds = 3600
+closure_max_age_seconds = 86400
+
+# ---------------------------------------------------------------------------
+# M03B shared provider/host request-limit groups. Every outgoing request to a
+# member host is recorded in the request ledger under the group IN ADDITION to
+# its source scope, so a shared quota is enforced across sources, endpoints and
+# invocations (e.g. Jobicy's feed + batch status share one quota; several Ashby
+# tenants on the one posting API host share another). Group hosts must be
+# disjoint across groups. Source run cadence stays independent of groups.
+# Pre-upgrade ledger rows are charged to their group by migration 0005 while
+# still inside an active window.
+# ---------------------------------------------------------------------------
+[[request_groups]]
+name = "jobicy"
+hosts = ["jobicy.com"]
+max_requests_in_window = 25
+request_window_seconds = 60
+min_request_interval_seconds = 1.0
+
+[[request_groups]]
+name = "ashby-posting-api"
+hosts = ["api.ashbyhq.com"]
+max_requests_in_window = 60
+request_window_seconds = 60
+min_request_interval_seconds = 60.0
+
+# ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
 # (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
 # raw location/geography evidence of a vacancy, so both English and Danish
@@ -145,8 +184,24 @@ min_request_interval_seconds = 1.0
 min_run_interval_seconds = 3660
 max_requests_in_window = 25
 request_window_seconds = 60
+# Jobicy asks for automated passes away from minute 00 where a wall-clock
+# schedule is configured: a run starting in minute 00 is skipped with zero
+# requests and picked up on the next tick.
+avoid_minute = 0
 display_name = "Jobicy"
 site_url = "https://jobicy.com"
+# M03B lifecycle: the batch status route runs INSIDE the source's own eligible
+# pass (same lock, cadence, request group and pacing) — never a separate
+# poller. At most 100 known positive numeric IDs per request, at most 2 batches
+# per run, oldest attempt first so capped budgets cannot starve the same IDs.
+# `unknown` means recheck. Status failures preserve committed feed pages and
+# update attempt health alone.
+[sources.jobicy.availability]
+has_status_route = true
+status_batch_size = 100
+status_max_batches_per_run = 2
+verification_max_age_seconds = 86400
+status_freshness_budget_seconds = 3600
 
 # Default scope: remote roles eligible in Denmark, engineering (M01 smoke scope).
 [sources.jobicy.scopes.default]

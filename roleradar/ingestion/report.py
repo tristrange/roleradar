@@ -10,6 +10,7 @@ review; it never gates unrelated development.
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -129,6 +130,40 @@ def evaluation_report(
                     ProviderRequest.requested_at >= window_start,
                 )
             ).scalar_one()
+            # M03B: lifecycle counters are reported SEPARATELY from the
+            # discovery-run completion denominators.
+            status_batches = session.execute(
+                select(func.coalesce(func.sum(IngestionRun.status_batches), 0)).where(
+                    IngestionRun.source_key == key,
+                    IngestionRun.started_at >= window_start,
+                )
+            ).scalar_one()
+            status_ids = session.execute(
+                select(func.coalesce(func.sum(IngestionRun.status_ids_checked), 0)).where(
+                    IngestionRun.source_key == key,
+                    IngestionRun.started_at >= window_start,
+                )
+            ).scalar_one()
+            status_failures = session.execute(
+                select(func.coalesce(func.sum(IngestionRun.status_failures), 0)).where(
+                    IngestionRun.source_key == key,
+                    IngestionRun.started_at >= window_start,
+                )
+            ).scalar_one()
+            # Longest observed interval between consecutive runs of the source.
+            starts = [
+                r[0]
+                for r in session.execute(
+                    select(IngestionRun.started_at)
+                    .where(IngestionRun.source_key == key)
+                    .order_by(IngestionRun.started_at)
+                ).all()
+            ]
+            longest_gap = (
+                max((b - a).total_seconds() for a, b in itertools.pairwise(starts))
+                if len(starts) > 1
+                else None
+            )
             removals = session.execute(
                 select(func.count(OccurrenceRemoval.id)).where(
                     OccurrenceRemoval.source_key == key,
@@ -161,7 +196,9 @@ def evaluation_report(
             f"{'':18} occ={occurrences} vacancies={vacancies} "
             f"last_run={last_run.started_at.isoformat() if last_run else 'never'} "
             f"outcome={last_run.outcome.value if last_run and last_run.outcome else '-'} "
-            f"cadence={cadence:.0f}s scopes_run={','.join(scopes_run) or '-'}"
+            f"cadence={cadence:.0f}s scopes_run={','.join(scopes_run) or '-'} "
+            f"status_batches={int(status_batches)} status_ids={int(status_ids)} "
+            f"status_failures={int(status_failures)} longest_gap={_fmt_age(longest_gap)}"
         )
     lines.append("-" * len(header))
     attempted = totals["runs"]
@@ -176,6 +213,28 @@ def evaluation_report(
         "retries; freshness = age of newest source observation; reqs = ledger requests; "
         "remov = retention removals; exp/miss = cadence-expected vs missed runs "
         "(sleep/downtime); scopes = scopes serviced / configured; last_scope = scope of "
-        "the latest run."
+        "the latest run. Per-source detail line additionally reports status_batches / "
+        "status_ids / status_failures (lifecycle counters, kept separate from discovery-run "
+        "completion denominators) and longest_gap = longest observed interval between "
+        "consecutive runs."
     )
+    # M03B: shared request-group accounting over the window (actual recorded
+    # attempts under each group key).
+    session = session_factory()
+    try:
+        for group in config.request_groups:
+            count = session.execute(
+                select(func.count(ProviderRequest.id)).where(
+                    ProviderRequest.group_key == group.name,
+                    ProviderRequest.requested_at >= window_start,
+                )
+            ).scalar_one()
+            lines.append(
+                f"request_group {group.name}: hosts={','.join(group.hosts)} "
+                f"requests_in_window={count} cap={group.max_requests_in_window}/"
+                f"{group.request_window_seconds:.0f}s "
+                f"min_interval={group.min_request_interval_seconds:.1f}s"
+            )
+    finally:
+        session.close()
     return "\n".join(lines)

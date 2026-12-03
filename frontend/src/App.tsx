@@ -10,7 +10,7 @@ import { EmptyState, ErrorBox, Loading } from "./components/Status";
 import { SummaryBar } from "./components/SummaryBar";
 import { ViewTabs } from "./components/ViewTabs";
 import { useFetch, useQueryState } from "./hooks";
-import type { View, WorkMode } from "./types";
+import type { AvailabilityMode, View, WorkMode } from "./types";
 
 const PAGE_SIZE = 20;
 
@@ -28,6 +28,7 @@ export default function App() {
     ? (modeParam as WorkMode)
     : "";
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
+  const availability: AvailabilityMode = params.get("inspect") === "1" ? "inspect" : "discoverable";
   const jobParam = params.get("job");
   const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
 
@@ -56,8 +57,9 @@ export default function App() {
       workMode: view === "all" ? mode : "",
       limit: PAGE_SIZE,
       offset,
+      availability,
     }),
-    [view, q, source, mode, offset],
+    [view, q, source, mode, offset, availability],
   );
   const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
   const summary = useFetch(fetchSummary, []);
@@ -72,12 +74,21 @@ export default function App() {
   const setSource = (s: string) => update({ source: s || null, page: null });
   const setMode = (m: WorkMode | "") => update({ mode: m || null, page: null });
   const setPage = (p: number) => update({ page: p <= 1 ? null : String(p) });
+  // Inspection mode is explicit and independent of the geographic view.
+  const setAvailability = (a: AvailabilityMode) =>
+    update({ inspect: a === "inspect" ? "1" : null, page: null });
 
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
         `${summary.data.local_unresolved_area} onsite/hybrid roles are outside the area list or have no location evidence ` +
         `(${summary.data.local_unresolved_area - summary.data.local_outside_area} with no location evidence at all) — inspect them in the All view.`
+      : null;
+
+  const inspectNote =
+    availability === "inspect" && jobs.data
+      ? `Inspection mode: ${jobs.data.total} retained entries shown with availability labels ` +
+        `(the normal discovery feed has ${summary.data?.discoverable_vacancies ?? "?"} discoverable).`
       : null;
 
   const ineligible = summary.data?.by_eligibility.ineligible ?? 0;
@@ -113,10 +124,13 @@ export default function App() {
         onSource={setSource}
         mode={mode}
         onMode={setMode}
+        availability={availability}
+        onAvailability={setAvailability}
         summary={summary.data}
       />
       {areaNote && <p className="area-note">{areaNote}</p>}
       {remoteNote && <p className="area-note">{remoteNote}</p>}
+      {inspectNote && <p className="area-note">{inspectNote}</p>}
 
       <main className="content">
         {jobs.loading && <Loading label="Loading vacancies…" />}
@@ -124,7 +138,8 @@ export default function App() {
         {jobs.data && !jobs.loading && jobs.data.items.length === 0 && (
           <EmptyState
             message={
-              !q && !source && !mode && view === "all" && (summary.data?.total_vacancies ?? 0) === 0
+              !q && !source && !mode && view === "all" && availability === "discoverable" &&
+              (summary.data?.total_vacancies ?? 0) === 0
                 ? "No vacancies collected yet. Run `roleradar ingest --source <key>` to collect some."
                 : "No vacancies match the current filters."
             }

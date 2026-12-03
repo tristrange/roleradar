@@ -14,6 +14,27 @@ export function SummaryBar({ summary }: { summary: CatalogSummary }) {
       <div className="summary-chips">
         <span className="chip chip-strong">{summary.total_vacancies} vacancies</span>
         <span className="chip">{summary.total_occurrences} source occurrences</span>
+        <span
+          className="chip"
+          title={
+            summary.availability_now
+              ? `Availability counts as of ${summary.availability_now}: ` +
+                Object.entries(summary.by_availability)
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(", ")
+              : "Availability counts unavailable"
+          }
+        >
+          {summary.discoverable_vacancies} discoverable
+        </span>
+        {Object.entries(summary.by_availability)
+          .filter(([state]) => state !== "active")
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([state, count]) => (
+            <span className="chip" key={state} title={`Availability state ${state} (inspection)`}>
+              {state}: {count}
+            </span>
+          ))}
         {MODE_ORDER.map((mode) => (
           <span className="chip" key={mode}>
             {MODE_LABEL[mode]}: {summary.by_work_mode[mode] ?? 0}

@@ -1,4 +1,4 @@
-import type { DenmarkEligibility, Job, WorkMode } from "./types";
+import type { Availability, DenmarkEligibility, Job, WorkMode } from "./types";
 
 /** Format an ISO instant as a compact UTC stamp. */
 export function formatDateTime(iso: string): string {
@@ -91,4 +91,43 @@ export function safeUrl(url: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Availability state label (ADR 0005): "active" is the normal discovery state;
+ * listing-level states (provider_closed, provider_expired, missing, unlisted,
+ * recheck, stale) and canonical_closed are shown in inspection mode with their
+ * reason. Listing-level closure is never presented as confirmed vacancy closure.
+ */
+export function availabilityLabel(av: Availability | null): string {
+  if (!av) return "unknown";
+  switch (av.state) {
+    case "active":
+      return "available";
+    case "verified_active":
+    case "observed":
+      return "available";
+    case "provider_closed":
+      return "listing closed";
+    case "provider_expired":
+      return "provider expired";
+    case "missing":
+      return "missing — recheck due";
+    case "unlisted":
+      return "unlisted (direct link only)";
+    case "recheck":
+      return "recheck due";
+    case "stale":
+      return "stale";
+    case "canonical_closed":
+      return "confirmed closed";
+    default:
+      return av.state;
+  }
+}
+
+export function availabilityClass(av: Availability | null): string {
+  if (!av || av.state === "active" || av.discoverable) return "badge badge-ok";
+  if (av.state === "canonical_closed" || av.state === "provider_closed") return "badge badge-warn";
+  return "badge badge-unknown";
 }

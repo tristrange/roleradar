@@ -90,6 +90,25 @@ describe("App", () => {
     expect(screen.getAllByText("Denmark eligibility unverified").length).toBeGreaterThan(0);
   });
 
+  it("toggles inspection mode (availability=inspect) independent of the view", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    // The closed row is not in the normal discovery feed.
+    expect(screen.queryByText("Closed Platform Role")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
+    expect(await screen.findByText("Closed Platform Role")).toBeInTheDocument();
+    expect(screen.getByText("listing closed")).toBeInTheDocument();
+    expect(screen.getByText(/Inspection mode: 26 retained entries/)).toBeInTheDocument();
+    // Toggling back returns to the discovery feed.
+    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("availability=inspect"));
+    await waitFor(() =>
+      expect(screen.queryByText("Closed Platform Role")).not.toBeInTheDocument(),
+    );
+  });
+
   it("debounces the search box into a q filter", async () => {
     const { calls } = installMockApi();
     render(<App />);
@@ -268,14 +287,18 @@ describe("App", () => {
 describe("jobsPath", () => {
   it("builds the query string and omits empty filters", () => {
     expect(
-      jobsPath({ view: "all", q: "  ", source: "", workMode: "", limit: 20, offset: 0 }),
+      jobsPath({ view: "all", q: "  ", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable" }),
     ).toBe("/jobs?limit=20&offset=0");
     expect(
-      jobsPath({ view: "local", q: "backend engineer", source: "freehire", workMode: "", limit: 20, offset: 40 }),
+      jobsPath({ view: "local", q: "backend engineer", source: "freehire", workMode: "", limit: 20, offset: 40, availability: "discoverable" }),
     ).toBe("/jobs?view=local&q=backend+engineer&source=freehire&limit=20&offset=40");
     expect(
-      jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0 }),
+      jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0, availability: "discoverable" }),
     ).toBe("/jobs?q=x&work_mode=remote&limit=20&offset=0");
+    // Inspection mode is an explicit availability parameter, independent of view.
+    expect(
+      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "inspect" }),
+    ).toBe("/jobs?availability=inspect&limit=20&offset=0");
   });
 });
 

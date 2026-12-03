@@ -32,6 +32,7 @@ never insertion order or row IDs — so the plan is deterministic.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -42,6 +43,7 @@ from sqlalchemy.orm import Session
 
 from roleradar.config import DEFAULT_CANONICAL_URL_PATTERNS
 from roleradar.models import (
+    AliasState,
     MatchEdge,
     MatchRejection,
     SourceOccurrence,
@@ -391,15 +393,26 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
             # not match the accepted plan edges (e.g. a migrated group whose
             # legacy edge was a self-edge and was scrubbed): legacy membership
             # alone must not be the only thing holding the group together.
+            # The comparison includes the typed evidence payload, so stored
+            # match evidence is also refreshed when the endpoints and rule
+            # remain unchanged but the underlying evidence changed (e.g. a
+            # canonical listing URL was re-issued).
             v0 = existing[0]
             stored_keys = {
-                (e.a_source, e.a_external_id, e.b_source, e.b_external_id, e.rule)
+                (
+                    e.a_source,
+                    e.a_external_id,
+                    e.b_source,
+                    e.b_external_id,
+                    e.rule,
+                    json.dumps(e.evidence, sort_keys=True),
+                )
                 for e in session.execute(
                     select(MatchEdge).where(MatchEdge.vacancy_id == v0)
                 ).scalars()
             }
             planned_keys = {
-                (pa[0], pa[1], pb[0], pb[1], e.rule)
+                (pa[0], pa[1], pb[0], pb[1], e.rule, json.dumps(_edge_evidence(e), sort_keys=True))
                 for e in group.edges
                 for (pa, pb) in [
                     canonical_pair(e.a.source, e.a.external_id, e.b.source, e.b.external_id)
@@ -511,10 +524,16 @@ def _allocate_handle(
     Returns (vacancy id, restored_from_alias)."""
     anchor_ids = {occ_rows[m].id for m in restore_from if m in occ_rows}
     if anchor_ids:
+        # Only an unambiguous (resolvable) absorbed handle may be restored: a
+        # review-needed or content-free alias must never be resurrected as a
+        # split destination.
         alias = (
             session.execute(
                 select(VacancyAlias)
-                .where(VacancyAlias.anchor_occurrence_id.in_(sorted(anchor_ids)))
+                .where(
+                    VacancyAlias.anchor_occurrence_id.in_(sorted(anchor_ids)),
+                    VacancyAlias.state == AliasState.RESOLVABLE.value,
+                )
                 .order_by(VacancyAlias.old_vacancy_id)
                 .limit(1)
             )
