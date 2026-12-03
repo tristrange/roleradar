@@ -1,0 +1,18 @@
+{
+  "totalCount": 4,
+  "limit": 20,
+  "offset": 20,
+  "jobs": [
+    {
+      "guid": "https://himalayas.example/companies/initech/jobs/qa-engineer",
+      "title": "QA Engineer",
+      "companyName": "Initech",
+      "employmentType": "Full-time",
+      "locationRestrictions": ["USA", "Canada"],
+      "timezoneRestrictions": [-8, -5],
+      "pubDate": 1795980000,
+      "expiryDate": 1999999999,
+      "applicationLink": "https://himalayas.example/companies/initech/jobs/qa-engineer?utm_source=api"
+    }
+  ]
+}

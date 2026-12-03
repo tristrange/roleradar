@@ -34,8 +34,8 @@ _COVER_PHRASES = ("WORLDWIDE", "ANYWHERE", "GLOBAL", "EUROPE", "EMEA", "EEA")
 _EU_EXACT = re.compile(r"(?:^|[^A-Z])EU(?:[^A-Z]|$)")
 
 # Denmark works in UTC+1 (CET) / UTC+2 (CEST).
-_DK_OFFSETS = (1, 2)
-_UTC_OFFSET = re.compile(r"UTC\s*([+-])\s*(\d{1,2})")
+_DK_OFFSETS = (1.0, 2.0)
+_UTC_OFFSET = re.compile(r"UTC\s*([+-])\s*(\d{1,2}(?:\.\d+)?)")
 
 
 def token_covers_denmark(token: str) -> bool:
@@ -50,9 +50,9 @@ def token_covers_denmark(token: str) -> bool:
 
 def timezone_covers_denmark(token: str) -> bool:
     """True when a UTC-offset restriction token or range includes UTC+1/+2."""
-    offsets: list[int] = []
+    offsets: list[float] = []
     for sign, hours in _UTC_OFFSET.findall(token.upper()):
-        value = int(hours) * (1 if sign == "+" else -1)
+        value = float(hours) * (1 if sign == "+" else -1)
         offsets.append(value)
     if not offsets:
         return False

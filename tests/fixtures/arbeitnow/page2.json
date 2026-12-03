@@ -1,0 +1,5 @@
+{
+  "data": [],
+  "links": {"first": "https://www.arbeitnow.example/api/job-board-api?page=1", "next": null, "prev": "https://www.arbeitnow.example/api/job-board-api?page=1", "last": null},
+  "meta": {"current_page": 2, "per_page": 300, "from": 301, "to": 300}
+}

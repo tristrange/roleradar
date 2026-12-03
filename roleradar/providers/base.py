@@ -130,6 +130,51 @@ def _ashby_factory(
     return AshbyProvider(source_config, sleep=sleep, monotonic=monotonic)
 
 
+@register_provider("himalayas")
+def _himalayas_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.himalayas import HimalayasProvider
+
+    return HimalayasProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("arbeitnow")
+def _arbeitnow_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.arbeitnow import ArbeitnowProvider
+
+    return ArbeitnowProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("remotive")
+def _remotive_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.remotive import RemotiveProvider
+
+    return RemotiveProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("remoteok")
+def _remoteok_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.remoteok import RemoteOkProvider
+
+    return RemoteOkProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("weworkremotely")
+def _wwr_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.weworkremotely import WeWorkRemotelyProvider
+
+    return WeWorkRemotelyProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
 def build_provider(
     source_config: SourceConfig,
     *,

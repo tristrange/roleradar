@@ -1,0 +1,35 @@
+{
+  "totalCount": 4,
+  "limit": 20,
+  "offset": 0,
+  "jobs": [
+    {
+      "guid": "https://himalayas.example/companies/acme/jobs/backend-engineer",
+      "title": "Backend Engineer",
+      "companyName": "Acme ApS",
+      "employmentType": "Full-time",
+      "locationRestrictions": ["Europe"],
+      "timezoneRestrictions": [-5, 0, 1, 2],
+      "pubDate": 1796000000,
+      "expiryDate": 1999999999,
+      "applicationLink": "https://himalayas.example/companies/acme/jobs/backend-engineer?utm_source=api",
+      "description": "Synthetic body text that must never be persisted."
+    },
+    {
+      "guid": "https://himalayas.example/companies/globex/jobs/designer",
+      "title": "Product Designer",
+      "companyName": "Globex",
+      "employmentType": "Contractor",
+      "locationRestrictions": [],
+      "timezoneRestrictions": [],
+      "pubDate": 1795990000,
+      "expiryDate": 1000000000,
+      "applicationLink": "https://himalayas.example/companies/globex/jobs/designer?utm_source=api",
+      "description": "Expired on arrival; excluded by the adapter."
+    },
+    {
+      "title": "Row without guid",
+      "companyName": "NoGuid"
+    }
+  ]
+}
