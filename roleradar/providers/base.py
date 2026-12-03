@@ -70,7 +70,7 @@ class MinIntervalGate:
         """Runner hook: seconds left in the run budget, or None if unknown."""
         self._remaining = remaining
 
-    def respect(self) -> None:
+    def respect(self, client: httpx.Client | None = None) -> None:
         now = self._monotonic()
         if self._last is not None and self._min > 0:
             wait = self._min - (now - self._last)
@@ -84,6 +84,17 @@ class MinIntervalGate:
                 # Recheck after the pacing wait: do not send a request once
                 # the run budget is exhausted.
                 raise RunBudgetExceededError("run budget exhausted during request pacing")
+            if client is not None and self._remaining is not None:
+                # The request timeout must account for time already spent in
+                # the pacing wait: shrink it to what is left of the run budget.
+                remaining = max(0.0, self._remaining())
+                current = client.timeout
+                client.timeout = httpx.Timeout(
+                    min(current.read if current.read is not None else remaining, remaining),
+                    connect=min(
+                        current.connect if current.connect is not None else remaining, remaining
+                    ),
+                )
         else:
             self._last = now
 
@@ -128,6 +139,78 @@ def _ashby_factory(
     from roleradar.providers.ashby import AshbyProvider
 
     return AshbyProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("himalayas")
+def _himalayas_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.himalayas import HimalayasProvider
+
+    return HimalayasProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("arbeitnow")
+def _arbeitnow_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.arbeitnow import ArbeitnowProvider
+
+    return ArbeitnowProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("remotive")
+def _remotive_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.remotive import RemotiveProvider
+
+    return RemotiveProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("remoteok")
+def _remoteok_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.remoteok import RemoteOkProvider
+
+    return RemoteOkProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("weworkremotely")
+def _wwr_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.weworkremotely import WeWorkRemotelyProvider
+
+    return WeWorkRemotelyProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("jobdanmark")
+def _jobdanmark_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.jobdanmark import JobdanmarkProvider
+
+    return JobdanmarkProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("jobbank")
+def _jobbank_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.jobbank import JobbankProvider
+
+    return JobbankProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("careersdenmark")
+def _careersdenmark_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.careersdenmark import CareersdenmarkProvider
+
+    return CareersdenmarkProvider(source_config, sleep=sleep, monotonic=monotonic)
 
 
 def build_provider(

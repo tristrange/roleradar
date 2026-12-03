@@ -1,5 +1,8 @@
 import type { CatalogSummary, View, WorkMode } from "../types";
 
+/** Mirrors the API's bounded q parameter (1-100 chars, 422 outside). */
+export const MAX_Q_LENGTH = 100;
+
 const MODES: { id: WorkMode | ""; label: string }[] = [
   { id: "", label: "All modes" },
   { id: "remote", label: "Remote" },
@@ -38,6 +41,7 @@ export function FilterBar({
         className="filter-search"
         placeholder="Search title, employer, location, geography…"
         value={qInput}
+        maxLength={MAX_Q_LENGTH}
         onChange={(e) => onQInput(e.target.value)}
         aria-label="Search text"
       />

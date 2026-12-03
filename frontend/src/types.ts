@@ -21,6 +21,8 @@ export interface Occurrence {
   work_mode: WorkMode;
   employment_type: string | null;
   geography_text: string | null;
+  candidate_locations: string[] | null;
+  timezone_restrictions: string[] | null;
   upstream_source: string | null;
   upstream_external_id: string | null;
   listing_url: string | null;
@@ -41,6 +43,7 @@ export interface Job {
   work_mode: WorkMode;
   employment_type: string | null;
   denmark_eligibility: DenmarkEligibility;
+  eligibility_evidence: Record<string, unknown> | null;
   geography_text: string | null;
   published_at: string | null;
   expires_at: string | null;
@@ -67,9 +70,11 @@ export interface CatalogSummary {
   total_vacancies: number;
   total_occurrences: number;
   by_work_mode: Record<string, number>;
+  by_eligibility: Record<string, number>;
   by_source: SourceCount[];
   area_municipalities: string[];
   local_unresolved_area: number;
+  local_outside_area: number;
 }
 
 export interface IngestionRun {

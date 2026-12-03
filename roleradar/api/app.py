@@ -16,7 +16,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import false, func, or_, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from roleradar.api.schemas import (
@@ -31,7 +31,7 @@ from roleradar.api.schemas import (
     SourceCount,
 )
 from roleradar.config import DEFAULT_AREA_MUNICIPALITIES, SourceConfig
-from roleradar.domain import WorkMode
+from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.models import IngestionRun, SourceOccurrence, Vacancy
 
 MAX_LIMIT = 100
@@ -99,6 +99,8 @@ def create_app(
                     work_mode=occ.work_mode,
                     employment_type=occ.employment_type,
                     geography_text=occ.geography_text,
+                    candidate_locations=occ.candidate_locations,
+                    timezone_restrictions=occ.timezone_restrictions,
                     upstream_source=occ.upstream_source,
                     upstream_external_id=occ.upstream_external_id,
                     listing_url=occ.listing_url,
@@ -120,6 +122,7 @@ def create_app(
             work_mode=vacancy.work_mode,
             employment_type=vacancy.employment_type,
             denmark_eligibility=vacancy.denmark_eligibility,
+            eligibility_evidence=vacancy.eligibility_evidence,
             geography_text=vacancy.geography_text,
             published_at=_earliest_published(vacancy),
             expires_at=expires_at,
@@ -155,11 +158,17 @@ def create_app(
         work_mode: WorkMode | None = Query(
             default=None, description="Filter by canonical work mode"
         ),
+        eligibility: DenmarkEligibility | None = Query(
+            default=None,
+            description="Filter by classified Denmark eligibility (separate from work mode)",
+        ),
         view: ViewName | None = Query(
             default=None,
             description=(
                 "Browsing view: 'local' = onsite/hybrid with location evidence in the "
-                "configured area; 'remote' = remote work mode; 'all' = no restriction. "
+                "configured area; 'remote' = remote work mode AND not classified "
+                "ineligible for Denmark (explicitly excluded remote roles stay "
+                "inspectable in the all view); 'all' = no restriction. "
                 "Combines with work_mode (both must hold)"
             ),
         ),
@@ -168,11 +177,12 @@ def create_app(
     ) -> JobList:
         session = session_factory()
         try:
-            stmt = select(Vacancy)
-            count_stmt = select(func.count(func.distinct(Vacancy.id)))
+            # Filter to UNIQUE vacancy ids first; only then apply limit/offset,
+            # so a source filter over multi-occurrence vacancies pages distinct
+            # vacancies, never duplicate rows of one vacancy.
+            id_stmt = select(Vacancy.id).distinct()
             if source is not None:
-                stmt = stmt.join(Vacancy.occurrences).where(SourceOccurrence.source_key == source)
-                count_stmt = count_stmt.join(Vacancy.occurrences).where(
+                id_stmt = id_stmt.join(Vacancy.occurrences).where(
                     SourceOccurrence.source_key == source
                 )
             if q is not None:
@@ -183,25 +193,39 @@ def create_app(
                     func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"),
                     func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"),
                 )
-                stmt = stmt.where(text_filter)
-                count_stmt = count_stmt.where(text_filter)
+                id_stmt = id_stmt.where(text_filter)
             if work_mode is not None:
-                stmt = stmt.where(Vacancy.work_mode == work_mode)
-                count_stmt = count_stmt.where(Vacancy.work_mode == work_mode)
+                id_stmt = id_stmt.where(Vacancy.work_mode == work_mode)
+            if eligibility is not None:
+                id_stmt = id_stmt.where(Vacancy.denmark_eligibility == eligibility)
             if view == "local":
                 # Workplace mode is not geographic eligibility: the local view
                 # additionally requires area-matching location evidence.
                 local_filter = (Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID])) & (
                     area_match(area_municipalities)
                 )
-                stmt = stmt.where(local_filter)
-                count_stmt = count_stmt.where(local_filter)
+                id_stmt = id_stmt.where(local_filter)
             elif view == "remote":
-                stmt = stmt.where(Vacancy.work_mode == WorkMode.REMOTE)
-                count_stmt = count_stmt.where(Vacancy.work_mode == WorkMode.REMOTE)
-            total = session.execute(count_stmt).scalar_one()
-            stmt = stmt.order_by(Vacancy.id.desc()).limit(limit).offset(offset)
-            vacancies = session.execute(stmt).scalars().unique().all()
+                # The normal remote feed excludes roles whose explicit source
+                # restrictions establish they cannot be performed from Denmark;
+                # uncertain ones stay. Excluded/uncertain roles remain in All.
+                id_stmt = id_stmt.where(
+                    (Vacancy.work_mode == WorkMode.REMOTE)
+                    & (Vacancy.denmark_eligibility != DenmarkEligibility.INELIGIBLE)
+                )
+            total = session.execute(
+                select(func.count()).select_from(id_stmt.subquery())
+            ).scalar_one()
+            page_ids = id_stmt.order_by(Vacancy.id.desc()).limit(limit).offset(offset).subquery()
+            stmt = (
+                select(Vacancy)
+                .where(Vacancy.id.in_(select(page_ids.c.id)))
+                .order_by(Vacancy.id.desc())
+                # Eager-load occurrences once per page instead of one lazy
+                # query per row (avoids N+1 occurrence loads).
+                .options(selectinload(Vacancy.occurrences))
+            )
+            vacancies = session.execute(stmt).scalars().all()
             return JobList(
                 items=[to_job(v) for v in vacancies], limit=limit, offset=offset, total=total
             )
@@ -220,6 +244,12 @@ def create_app(
                 select(Vacancy.work_mode, func.count(Vacancy.id)).group_by(Vacancy.work_mode)
             ).all()
             by_work_mode = {mode.value: count for mode, count in mode_rows}
+            elig_rows = session.execute(
+                select(Vacancy.denmark_eligibility, func.count(Vacancy.id)).group_by(
+                    Vacancy.denmark_eligibility
+                )
+            ).all()
+            by_eligibility = {elig.value: count for elig, count in elig_rows}
             source_rows = session.execute(
                 select(SourceOccurrence.source_key, func.count(SourceOccurrence.id))
                 .group_by(SourceOccurrence.source_key)
@@ -240,13 +270,28 @@ def create_app(
                     ~area_match(area_municipalities),
                 )
             ).scalar_one()
+            # Of the non-area onsite/hybrid rows, those that carry any location
+            # or geography evidence are "outside area"; the rest are genuinely
+            # unresolved (no evidence). The two labels are reported separately.
+            outside = session.execute(
+                select(func.count(func.distinct(Vacancy.id))).where(
+                    Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
+                    ~area_match(area_municipalities),
+                    or_(
+                        Vacancy.location_text.is_not(None),
+                        Vacancy.geography_text.is_not(None),
+                    ),
+                )
+            ).scalar_one()
             return CatalogSummary(
                 total_vacancies=total_vacancies,
                 total_occurrences=total_occurrences,
                 by_work_mode=by_work_mode,
+                by_eligibility=by_eligibility,
                 by_source=by_source,
                 area_municipalities=list(area_municipalities),
                 local_unresolved_area=unresolved,
+                local_outside_area=outside,
             )
         finally:
             session.close()
@@ -255,7 +300,7 @@ def create_app(
     def get_job(job_id: int) -> Job:
         session = session_factory()
         try:
-            vacancy = session.get(Vacancy, job_id)
+            vacancy = session.get(Vacancy, job_id, options=[selectinload(Vacancy.occurrences)])
             if vacancy is None:
                 raise HTTPException(status_code=404, detail=f"unknown job id: {job_id}")
             return to_job(vacancy)

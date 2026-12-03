@@ -1,0 +1,37 @@
+{
+  "data": [
+    {
+      "slug": "acme-remote-platform-engineer-1",
+      "title": "Remote Platform Engineer",
+      "company_name": "Acme",
+      "remote": true,
+      "url": "https://www.arbeitnow.example/jobs/acme-remote-platform-engineer-1",
+      "location": "Anywhere",
+      "created_at": 1796000000,
+      "tags": ["Engineering"],
+      "job_types": ["full_time"],
+      "description": "Synthetic body text that must never be persisted."
+    },
+    {
+      "slug": "globex-data-analyst-2",
+      "title": "Data Analyst",
+      "company_name": "Globex",
+      "remote": false,
+      "url": "https://www.arbeitnow.example/jobs/globex-data-analyst-2",
+      "location": "Berlin",
+      "created_at": 1795990000,
+      "tags": ["Data"],
+      "job_types": ["full_time", "part_time"]
+    },
+    {
+      "title": "row without slug"
+    }
+  ],
+  "links": {
+    "first": "https://www.arbeitnow.example/api/job-board-api?page=1",
+    "next": "https://www.arbeitnow.example/api/job-board-api?page=2",
+    "prev": null,
+    "last": null
+  },
+  "meta": {"current_page": 1, "per_page": 300, "from": 1, "to": 300}
+}

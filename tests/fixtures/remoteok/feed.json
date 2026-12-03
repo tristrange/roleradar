@@ -1,0 +1,33 @@
+[
+  {
+    "last_updated": 1796000000,
+    "legal": "Synthetic embedded legal notice: skipped because it carries no id."
+  },
+  {
+    "id": "8000001",
+    "slug": "remote-backend-engineer-acme-8000001",
+    "epoch": 1796000000,
+    "date": "2026-12-01T12:00:00+00:00",
+    "company": "Acme",
+    "position": "Backend Engineer",
+    "location": "Worldwide",
+    "url": "https://remoteok.example/remote-jobs/remote-backend-engineer-acme-8000001",
+    "apply_url": "https://acme.example/careers/8000001",
+    "salary_min": 100000,
+    "salary_max": 140000,
+    "tags": ["python"],
+    "description": "Synthetic body text that must never be persisted."
+  },
+  {
+    "id": "8000002",
+    "slug": "remote-support-specialist-globex-8000002",
+    "epoch": 1795990000,
+    "date": "2026-12-01T09:00:00+00:00",
+    "company": "Globex",
+    "position": "Support Specialist",
+    "location": "US Only",
+    "url": "https://remoteok.example/remote-jobs/remote-support-specialist-globex-8000002",
+    "tags": [],
+    "description": "Synthetic body text that must never be persisted."
+  }
+]

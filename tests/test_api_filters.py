@@ -248,6 +248,33 @@ def test_empty_area_list_is_valid_and_matches_nothing(
     assert empty_client.get("/jobs", params={"view": "all"}).json()["total"] == 6
 
 
+def test_summary_distinguishes_outside_area_from_unresolved_location(
+    engine: Engine, session_factory: sessionmaker, seeded
+) -> None:
+    # Add one onsite row with NO location evidence at all (genuinely unresolved).
+    with session_factory() as session:
+        apply_page(
+            session,
+            "freehire",
+            ObservationPage(
+                observations=[
+                    obs("fh-9", "Field Engineer", work_mode=WorkMode.ONSITE, location_text=None)
+                ]
+            ),
+            NOW,
+        )
+        session.commit()
+    sources = {key: make_source_config(key) for key in ("freehire", "jobicy")}
+    client = TestClient(
+        create_app(session_factory, sources, now=lambda: NOW, area_municipalities=AREA)
+    )
+    body = client.get("/catalog/summary").json()
+    # fh-2 (Berlin, has evidence) + fh-9 (no evidence) are both outside the area list.
+    assert body["local_unresolved_area"] == 2
+    # Only fh-2 carries location evidence; fh-9 is genuinely unresolved.
+    assert body["local_outside_area"] == 1
+
+
 def test_area_list_is_configurable(engine: Engine, session_factory: sessionmaker, seeded) -> None:
     # The same catalog yields a different local view under a different area list.
     sources = {key: make_source_config(key) for key in ("freehire", "jobicy")}

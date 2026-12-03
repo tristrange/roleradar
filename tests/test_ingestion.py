@@ -429,11 +429,11 @@ def test_page_write_failure_finalizes_run_as_partial(
     calls = {"n": 0}
     real_apply_page = service_module.apply_page
 
-    def flaky_apply_page(session, source_key, page, observed_at):
+    def flaky_apply_page(session, source_key, page, observed_at, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("simulated database failure")
-        return real_apply_page(session, source_key, page, observed_at)
+        return real_apply_page(session, source_key, page, observed_at, **kwargs)
 
     monkeypatch.setattr(service_module, "apply_page", flaky_apply_page)
     result = run_freehire(engine, http_budgets, paged_transport(pages), max_pages=2)

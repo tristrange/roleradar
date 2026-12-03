@@ -82,7 +82,7 @@ class AshbyProvider:
         if position is not None:
             # Boards are single-shot; the runner also rejects repeated positions.
             raise PermanentRequestError("ashby board pages do not paginate")
-        self._gate.respect()
+        self._gate.respect(client)
         url = f"{self._base_url}/{self._board}"
         try:
             response = client.get(url)
@@ -148,6 +148,14 @@ class AshbyProvider:
                     value = require_str(postal.get(key))
                     if value:
                         geo_parts.append(value)
+        # Secondary locations on multi-location postings are preserved as
+        # geography evidence alongside the primary address.
+        secondary = job.get("secondaryLocations")
+        if isinstance(secondary, list):
+            for value in secondary:
+                text = require_str(value)
+                if text:
+                    geo_parts.append(text)
 
         published = parse_instant(job.get("publishedAt"))
         return SourceObservation(

@@ -20,6 +20,8 @@ function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occ
     work_mode: "unknown",
     employment_type: null,
     geography_text: null,
+    candidate_locations: null,
+    timezone_restrictions: null,
     upstream_source: null,
     upstream_external_id: null,
     listing_url: null,
@@ -42,6 +44,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     work_mode: "unknown" as WorkMode,
     employment_type: null,
     denmark_eligibility: "unknown",
+    eligibility_evidence: null,
     geography_text: null,
     published_at: null,
     expires_at: null,
@@ -141,11 +144,16 @@ export const SUMMARY: CatalogSummary = {
     acc[j.work_mode] = (acc[j.work_mode] ?? 0) + 1;
     return acc;
   }, {}),
+  by_eligibility: ALL_JOBS.reduce<Record<string, number>>((acc, j) => {
+    acc[j.denmark_eligibility] = (acc[j.denmark_eligibility] ?? 0) + 1;
+    return acc;
+  }, {}),
   by_source: [
     { key: "freehire", name: "Freehire", url: "https://freehire.example", occurrences: ALL_JOBS.length },
   ],
   area_municipalities: AREA,
   local_unresolved_area: 1, // the Berlin onsite row
+  local_outside_area: 1, // the Berlin row carries location evidence
 };
 
 export const RUNS: IngestionRunList = {
@@ -186,7 +194,10 @@ export function queryJobs(search: URLSearchParams): JobList {
   let items = [...ALL_JOBS];
   const view = search.get("view");
   if (view === "local") items = items.filter((j) => ["onsite", "hybrid"].includes(j.work_mode) && matchesArea(j));
-  if (view === "remote") items = items.filter((j) => j.work_mode === "remote");
+  if (view === "remote")
+    items = items.filter(
+      (j) => j.work_mode === "remote" && j.denmark_eligibility !== "ineligible",
+    );
   const q = (search.get("q") ?? "").trim().toLowerCase();
   if (q)
     items = items.filter((j) =>

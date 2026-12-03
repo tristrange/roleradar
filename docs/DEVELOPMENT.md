@@ -37,6 +37,30 @@ same Python 3.13 and PostgreSQL 17 as local.
    ingestion run holds the database lock, `4` the source's
    `min_run_interval_seconds` cadence has not elapsed (zero requests;
    enforced per source across ALL scopes, e.g. Jobicy's one pass per hour).
+
+   M02C adds broad sources and catalog maintenance commands:
+
+   ```sh
+   uv run roleradar ingest --source himalayas --max-pages 2   # hourly cadence
+   uv run roleradar ingest --source remotive --max-pages 1    # ≤4 req/day cadence
+   uv run roleradar reconcile-matches [--dry-run]   # deterministic, reversible
+                                                     # cross-source matching pass
+                                                     # over the whole catalog (no network)
+   uv run roleradar probe-mcp --source careersdenmark --max-pages 2
+                                                     # scripted no-LLM MCP lookup
+                                                     # (lookup-only; persists nothing)
+   ```
+
+   Enabled sources in `config.example.toml`: freehire, jobicy, ashby-teton,
+   ashby-pandektes (M02A) plus himalayas, arbeitnow, remotive, remoteok,
+   weworkremotely (M02C, all keyless, source-level cadence in config).
+   jobdanmark, jobbank and careersdenmark ship `enabled = false`
+   (disabled-pending-approval / lookup-only per
+   [SOURCES.md](SOURCES.md)): a disabled source makes zero requests (exit 2).
+   Migration `0002_identity_and_geo` adds the `vacancy_matches` table,
+   structured geography-evidence columns and the per-source `authority_tier`
+   column; apply it to an existing catalog with `uv run alembic upgrade head`
+   (verified on the M02A catalog and on a clean database, run twice).
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
@@ -71,10 +95,15 @@ uv run roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
 
 `GET /jobs` accepts bounded filters used by the dashboard: `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and
-geography), `work_mode` (enum), `view` (`local` = onsite/hybrid with location
-evidence in the configured `[area]` municipality list, `remote`, `all`),
-plus `source`, `limit` (1-100) and `offset`. `GET /catalog/summary` returns
-catalog and per-source counts and the configured area list.
+geography), `work_mode` (enum), `eligibility` (`eligible`/`ineligible`/
+`unknown`, M02C), `view` (`local` = onsite/hybrid with location evidence in
+the configured `[area]` municipality list, `remote` = remote AND not
+classified ineligible by explicit source restrictions, `all`), plus
+`source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
+ids before limit/offset (multi-occurrence vacancies never duplicate a page).
+`GET /catalog/summary` returns catalog and per-source counts, eligibility
+counts, the configured area list, and the outside-area vs unresolved split
+(`local_outside_area` / `local_unresolved_area`).
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To

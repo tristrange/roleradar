@@ -139,6 +139,8 @@ industry = "engineering"
 [sources.ashby-teton]
 kind = "ashby"
 enabled = true
+# Employer ATS board = authoritative employer evidence for field resolution.
+authority_tier = 0
 base_url = "https://api.ashbyhq.com/posting-api/job-board"
 page_size = 100
 min_request_interval_seconds = 60
@@ -154,6 +156,7 @@ snapshot = "complete_board"
 [sources.ashby-pandektes]
 kind = "ashby"
 enabled = true
+authority_tier = 0
 base_url = "https://api.ashbyhq.com/posting-api/job-board"
 page_size = 100
 min_request_interval_seconds = 60
@@ -165,3 +168,154 @@ board = "pandektes"
 employer_label = "Pandektes"
 [sources.ashby-pandektes.scopes.default]
 snapshot = "complete_board"
+
+# ---------------------------------------------------------------------------
+# M02C remote-from-Denmark sources (all keyless, all `enabled` after live
+# verification in M02C; see docs/SOURCES.md for the evidence). Cadence is
+# source-level (min_run_interval_seconds across ALL scopes); request pacing is
+# min_request_interval_seconds. Never persist description bodies; keep the
+# original listing/apply links unchanged.
+# ---------------------------------------------------------------------------
+
+# Himalayas: keyless search API, page-based (provider fixes 20/page). Keyless
+# pool is shared and low and search responses are cached ~1h -> poll at most
+# hourly (run cadence). Terms require visible credit, the unchanged
+# applicationLink as apply route, and removal of expired jobs (the adapter
+# drops already-expired rows). locationRestrictions (empty = worldwide) and
+# timezoneRestrictions are kept as structured geography evidence.
+[sources.himalayas]
+kind = "himalayas"
+enabled = true
+base_url = "https://himalayas.app/jobs/api/search"
+page_size = 20
+min_request_interval_seconds = 1.0
+min_run_interval_seconds = 3600
+display_name = "Himalayas"
+site_url = "https://himalayas.app"
+[sources.himalayas.scopes.default]
+country = "DK"
+sort = "recent"
+
+# Arbeitnow: keyless, page-based (?page=, 300/page), no server-side geo filter
+# (DK relevance is read-side). Undocumented rate limit -> gentle pacing and at
+# most hourly runs. Terms require a link back to arbeitnow.com.
+[sources.arbeitnow]
+kind = "arbeitnow"
+enabled = true
+base_url = "https://www.arbeitnow.com/api/job-board-api"
+page_size = 100
+min_request_interval_seconds = 2.0
+min_run_interval_seconds = 3600
+display_name = "Arbeitnow"
+site_url = "https://www.arbeitnow.com"
+[sources.arbeitnow.scopes.default]
+
+# Remotive: keyless single GET (no pagination). Terms advise max ~4 requests/day
+# and block >2/min -> 21600s run cadence + 30s request interval. Link-back +
+# mention required (credit above); candidate_required_location is kept as
+# explicit candidate-location evidence.
+[sources.remotive]
+kind = "remotive"
+enabled = true
+base_url = "https://remotive.com/api/remote-jobs"
+page_size = 100
+min_request_interval_seconds = 30.0
+min_run_interval_seconds = 21600
+display_name = "Remotive"
+site_url = "https://remotive.com"
+[sources.remotive.scopes.default]
+search = "denmark"
+
+# Remote OK: keyless single GET, newest ~100 jobs, no pagination. Browser-like
+# UA. The embedded legal notice requires a do-follow link to the Remote OK job
+# URL plus a "Remote OK" mention (credit + preserved job url). `location` is
+# kept as explicit candidate-location evidence ("Worldwide", "US Only", ...).
+[sources.remoteok]
+kind = "remoteok"
+enabled = true
+base_url = "https://remoteok.com/api"
+page_size = 100
+min_request_interval_seconds = 5.0
+min_run_interval_seconds = 3600
+display_name = "Remote OK"
+site_url = "https://remoteok.com"
+[sources.remoteok.scopes.default]
+
+# We Work Remotely: public RSS 2.0 feeds only (the API terms prohibit storing
+# API data). Browser-like UA; keep each item's original WWR link as the apply
+# route; never store the item description. `feed` selects the RSS file under
+# base_url (default remote-jobs.rss; category feeds available the same way).
+# region/country/state elements are kept as explicit candidate-location
+# evidence; expires_at maps to provider expiry.
+[sources.weworkremotely]
+kind = "weworkremotely"
+enabled = true
+base_url = "https://weworkremotely.com"
+page_size = 100
+min_request_interval_seconds = 5.0
+min_run_interval_seconds = 3600
+display_name = "We Work Remotely"
+site_url = "https://weworkremotely.com"
+[sources.weworkremotely.scopes.default]
+feed = "remote-jobs.rss"
+
+# ---------------------------------------------------------------------------
+# M02C Danish sources. Both are `disabled-pending-approval` in the register:
+# adapters exist, but persistent ingestion/retention permission is not
+# established, so they SHIP DISABLED (enabled = false) and make zero requests
+# unless explicitly enabled in a local config after approval is recorded in
+# docs/SOURCES.md. Interim use is lookup-only, low volume, browser-like
+# headers, cache >= 5 min (Jobdanmark) / >= 15 min (Jobbank).
+# ---------------------------------------------------------------------------
+
+# Jobdanmark: undocumented frontend JSON POST search ({base_url}/{page}).
+# Scope param `q` becomes a freetext filter. Keep the absolutized /job/{slug}
+# canonical URL; DD-MM-YYYY dates keep day precision (deadline -> expires_at).
+[sources.jobdanmark]
+kind = "jobdanmark"
+enabled = false
+base_url = "https://jobdanmark.dk/api/jobsearch/search"
+page_size = 30
+min_request_interval_seconds = 5.0
+min_run_interval_seconds = 300
+display_name = "Jobdanmark"
+site_url = "https://jobdanmark.dk"
+[sources.jobdanmark.scopes.default]
+q = "software"
+
+# Akademikernes Jobbank: public filtered RSS ({base_url}?key=...&amt=...).
+# Keep the canonical /job/{id}/{slug} link; the deadline lives on the HTML
+# page (validThrough), not in the RSS, so expires_at stays unknown for now.
+[sources.jobbank]
+kind = "jobbank"
+enabled = false
+base_url = "https://jobbank.dk/job/rss/"
+page_size = 100
+min_request_interval_seconds = 5.0
+min_run_interval_seconds = 900
+display_name = "Akademikernes Jobbank"
+site_url = "https://jobbank.dk"
+[sources.jobbank.scopes.default]
+amt = "100"
+
+# Careers Denmark MCP (https://careersdenmark.dk/api/mcp), keyless
+# Streamable-HTTP, read-only tools (search_jobs/get_job/list_filters/
+# list_partner_jobs; <=25 results/call; 60 calls/min, 2,000/day per IP).
+# State is `lookup-only`: persistent scheduled ingestion stays disabled until
+# written permission for unattended acquisition + retention is recorded in
+# docs/SOURCES.md. Scripted no-LLM proof without persisting:
+#   roleradar probe-mcp --source careersdenmark --max-pages 1
+# Whole adverts are not redistributable -> the excerpt body is never mapped or
+# persisted; the original posting link is preserved unchanged.
+[sources.careersdenmark]
+kind = "careersdenmark"
+enabled = false
+base_url = "https://careersdenmark.dk/api/mcp"
+page_size = 25
+min_request_interval_seconds = 2.0
+min_run_interval_seconds = 3600
+display_name = "Careers Denmark (MCP)"
+site_url = "https://careersdenmark.dk"
+[sources.careersdenmark.scopes.default]
+query = "software"
+region = "Hovedstaden"

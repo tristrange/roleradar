@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -72,18 +73,24 @@ class Vacancy(Base):
     )
     employment_type: Mapped[str | None] = mapped_column(Text)
     # Raw source geography evidence, kept separate from work mode and from any
-    # eligibility decision. Denmark eligibility stays unknown in M01.
+    # eligibility decision.
     geography_text: Mapped[str | None] = mapped_column(Text)
     denmark_eligibility: Mapped[DenmarkEligibility] = mapped_column(
         str_enum(DenmarkEligibility, "denmark_eligibility"),
         nullable=False,
         default=DenmarkEligibility.UNKNOWN,
     )
+    # Deterministic classifier output evidence (roleradar.catalog.geo):
+    # which explicit restriction evidence drove the eligibility decision.
+    eligibility_evidence: Mapped[dict[str, object] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     occurrences: Mapped[list[SourceOccurrence]] = relationship(
         back_populates="vacancy", cascade="all, delete-orphan"
+    )
+    matches: Mapped[list[VacancyMatch]] = relationship(
+        back_populates="target_vacancy", cascade="all, delete-orphan"
     )
 
 
@@ -94,6 +101,9 @@ class SourceOccurrence(Base):
     __table_args__ = (
         UniqueConstraint("source_key", "external_id", name="uq_source_occurrence"),
         Index("ix_source_occurrence_vacancy", "vacancy_id"),
+        # Lookup indexes for deterministic cross-source matching.
+        Index("ix_source_occurrence_listing_url", "listing_url"),
+        Index("ix_source_occurrence_upstream", "upstream_source", "upstream_external_id"),
         CheckConstraint(
             "published_at_precision IN ('second', 'day') OR published_at_precision IS NULL",
             name="ck_occurrence_published_precision",
@@ -128,6 +138,12 @@ class SourceOccurrence(Base):
     )
     employment_type: Mapped[str | None] = mapped_column(Text)
     geography_text: Mapped[str | None] = mapped_column(Text)
+    # Structured geography evidence stated explicitly by the provider (claims,
+    # not inferred): permitted candidate locations and timezone restrictions.
+    candidate_locations: Mapped[list[str] | None] = mapped_column(JSONB)
+    timezone_restrictions: Mapped[list[str] | None] = mapped_column(JSONB)
+    # Field-resolution authority of this source (config per source; lower wins).
+    authority_tier: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     # Upstream provenance where the provider exposes it (e.g. Freehire `source`
     # and `external_id`). These are claims, not identity.
@@ -152,6 +168,45 @@ class SourceOccurrence(Base):
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     vacancy: Mapped[Vacancy] = relationship(back_populates="occurrences")
+
+
+class VacancyMatch(Base):
+    """One deterministic cross-source match decision (ADR 0002), reversible.
+
+    Records that an occurrence was linked to a canonical vacancy on strong
+    identity evidence. `source_vacancy_id` is the occurrence's previous
+    vacancy; when that vacancy became empty it was deleted and its claims are
+    snapshotted in `evidence` so the match can be reversed exactly. Setting
+    `reversed_at` undoes the link without deleting any occurrence.
+    """
+
+    __tablename__ = "vacancy_matches"
+    __table_args__ = (
+        Index("ix_vacancy_match_occurrence", "occurrence_id"),
+        Index("ix_vacancy_match_target", "target_vacancy_id"),
+        # At most one ACTIVE match per occurrence.
+        Index(
+            "uq_active_match_per_occurrence",
+            "occurrence_id",
+            unique=True,
+            postgresql_where=text("reversed_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    occurrence_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("source_occurrences.id", ondelete="CASCADE"), nullable=False
+    )
+    source_vacancy_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    target_vacancy_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("vacancies.id", ondelete="CASCADE"), nullable=False
+    )
+    evidence_kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    evidence: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    target_vacancy: Mapped[Vacancy] = relationship(back_populates="matches")
 
 
 class IngestionRun(Base):

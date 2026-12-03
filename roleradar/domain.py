@@ -45,6 +45,12 @@ class SourceObservation:
     # Raw source geography evidence, kept separate from work mode and any
     # eligibility decision.
     geography_text: str | None = None
+    # Structured candidate-location and timezone restrictions where the
+    # provider states them explicitly (e.g. Himalayas locationRestrictions /
+    # timezoneRestrictions, Jobicy jobGeo, Remotive candidate_required_location,
+    # Remote OK location). These are claims, never inferred from addresses.
+    candidate_locations: tuple[str, ...] | None = None
+    timezone_restrictions: tuple[str, ...] | None = None
     upstream_source: str | None = None
     upstream_external_id: str | None = None
     listing_url: str | None = None

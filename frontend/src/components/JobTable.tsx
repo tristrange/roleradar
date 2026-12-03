@@ -1,7 +1,23 @@
-import { eligibilityClass, eligibilityLabel, formatDateTime, formatPublished, workModeLabel } from "../format";
+import {
+  eligibilityClass,
+  eligibilityLabel,
+  firstDiscoveredAt,
+  formatDateTime,
+  formatPublished,
+  locationMatchesArea,
+  workModeLabel,
+} from "../format";
 import type { Job } from "../types";
 
-export function JobTable({ jobs, onSelect }: { jobs: Job[]; onSelect: (id: number) => void }) {
+export function JobTable({
+  jobs,
+  onSelect,
+  areaMunicipalities = [],
+}: {
+  jobs: Job[];
+  onSelect: (id: number) => void;
+  areaMunicipalities?: readonly string[];
+}) {
   return (
     <table className="jobs">
       <thead>
@@ -34,7 +50,17 @@ export function JobTable({ jobs, onSelect }: { jobs: Job[]; onSelect: (id: numbe
               )}
             </td>
             <td data-label="Employer">{job.employer_label ?? "—"}</td>
-            <td data-label="Location">{job.location_text ?? "unresolved"}</td>
+            <td data-label="Location">
+              {job.location_text ?? "unresolved"}
+              {job.location_text != null &&
+                (job.work_mode === "onsite" || job.work_mode === "hybrid") &&
+                areaMunicipalities.length > 0 &&
+                !locationMatchesArea(job, areaMunicipalities) && (
+                  <span className="badge badge-unknown" title="Location evidence does not match the configured Copenhagen area">
+                    outside area
+                  </span>
+                )}
+            </td>
             <td data-label="Mode">
               <span className={`badge badge-mode-${job.work_mode}`}>{workModeLabel(job.work_mode)}</span>
             </td>
@@ -42,7 +68,7 @@ export function JobTable({ jobs, onSelect }: { jobs: Job[]; onSelect: (id: numbe
               {job.occurrences.map((o) => o.source.name).join(", ")}
             </td>
             <td data-label="Published">{formatPublished(job.published_at, null)}</td>
-            <td data-label="Discovered">{formatDateTime(job.occurrences[0]?.last_observed_at ?? job.created_at)}</td>
+            <td data-label="Discovered">{formatDateTime(firstDiscoveredAt(job))}</td>
           </tr>
         ))}
       </tbody>

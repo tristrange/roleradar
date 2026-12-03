@@ -103,6 +103,10 @@ class SourceConfig:
     scopes: dict[str, dict[str, str]] = field(default_factory=dict)
     # Adapter-specific settings: [sources.<key>.adapter] table.
     adapter: dict[str, str] = field(default_factory=dict)
+    # Field-resolution authority tier for this source (lower = more
+    # authoritative employer evidence; default 1 = aggregator). Employer ATS
+    # boards (e.g. Ashby) should use 0.
+    authority_tier: int = 1
 
     @property
     def provider_kind(self) -> str:
@@ -195,6 +199,9 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     page_size = _get_int(raw, "page_size", 5)
     if not 1 <= page_size <= 100:
         raise ValueError(f"sources.{source_key}.page_size must be between 1 and 100")
+    authority_tier = _get_int(raw, "authority_tier", 1)
+    if not 0 <= authority_tier <= 9:
+        raise ValueError(f"sources.{source_key}.authority_tier must be between 0 and 9")
     if "base_url" not in raw:
         raise ValueError(f"sources.{source_key}.base_url is required")
     return SourceConfig(
@@ -210,7 +217,35 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         min_run_interval_seconds=_get_float(raw, "min_run_interval_seconds", 0.0),
         scopes=scopes,
         adapter=adapter,
+        authority_tier=authority_tier,
     )
+
+
+def provider_hosts(config: Config) -> frozenset[str]:
+    """Hosts owned by the configured providers themselves.
+
+    Listing URLs on these hosts are provider-owned (aggregator/redirect) links,
+    not canonical employer posting URLs, so they never drive a match.
+    """
+    from urllib.parse import urlsplit
+
+    hosts: set[str] = set()
+    for source in config.sources.values():
+        for url in (source.site_url, source.base_url):
+            if not url:
+                continue
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                continue
+            if host:
+                hosts.add(host.lower())
+    return frozenset(hosts)
+
+
+def source_tiers(config: Config) -> dict[str, int]:
+    """Per-source field-resolution authority tiers from configuration."""
+    return {key: source.authority_tier for key, source in config.sources.items()}
 
 
 def load_config(path: Path | None = None) -> Config:

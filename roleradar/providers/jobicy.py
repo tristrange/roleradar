@@ -62,7 +62,7 @@ class JobicyProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
-        self._gate.respect()
+        self._gate.respect(client)
         params: dict[str, str] = dict(scope.params)
         params["count"] = str(page_size)
         if position:

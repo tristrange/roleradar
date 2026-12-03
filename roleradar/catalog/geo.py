@@ -1,0 +1,204 @@
+"""Deterministic geographic eligibility classifier (M02C, ADR 0002 / architecture).
+
+Classifies whether a vacancy can be performed from Denmark using ONLY explicit,
+reliable source restrictions stated by the provider:
+
+- candidate location restrictions (e.g. Himalayas ``locationRestrictions``,
+  Jobicy ``jobGeo``, Remotive ``candidate_required_location``, Remote OK
+  ``location``);
+- timezone restrictions (Himalayas ``timezoneRestrictions``, UTC offsets).
+
+It never infers candidate ineligibility from an employer's office address or
+from raw location text, and it never equates geographic eligibility with
+employment authorization. Conflicting evidence resolves conservatively to
+``unknown``. Workplace location, remote work mode, and permitted candidate
+locations stay separate facts; this classifier only reads the structured
+restriction claims.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING
+
+from roleradar.domain import DenmarkEligibility
+
+if TYPE_CHECKING:
+    from roleradar.models import SourceOccurrence
+
+# Restriction strings are parsed into items (comma/semicolon/slash separated
+# alternatives) before evaluation, so "Denmark, Sweden" is not misread as one
+# opaque token.
+_ITEM_SPLIT = re.compile(r"[,;]|\s*/\s*")
+# An item naming Denmark permits work from Denmark.
+_DK_ITEM = re.compile(r"\b(DK|DENMARK)\b")
+# Word-boundary phrases whose presence means the restriction covers Denmark
+# (worldwide / Europe-wide models).
+_COVER_PHRASE = re.compile(r"\b(WORLDWIDE|ANYWHERE|GLOBAL|EUROPE|EMEA|EEA|EU)\b")
+# Qualifiers that narrow a cover phrase to a subset ("Anywhere in the US").
+_QUALIFIER = re.compile(r"\b(ONLY|EXCEPT|EXCLUDING|WITHIN|LIMITED\s+TO)\b")
+# Recognized non-Danish geographies: an item matching one of these (without
+# naming Denmark or a cover phrase) is an explicit exclusion of Denmark.
+# Anything else is UNRECOGNIZED and must not be treated as exclusion.
+_EXCLUSION_ITEM = re.compile(
+    r"\b(USA|U\.S\.|US|UK|GB|UNITED\s+KINGDOM|GREAT\s+BRITAIN|ENGLAND|SCOTLAND|WALES|CANADA|"
+    r"AUSTRALIA|NEW\s+ZEALAND|JAPAN|CHINA|INDIA|SINGAPORE|"
+    r"BRAZIL|AMERICAS|LATAM|APAC|ASIA|AFRICA|MIDDLE\s+EAST|MEA|UAE|ISRAEL|SWITZERLAND|"
+    r"NORWAY|ICELAND|TURKEY)\b"
+)
+
+# Denmark works in UTC+1 (CET) / UTC+2 (CEST).
+_DK_OFFSETS = (1.0, 2.0)
+_UTC_OFFSET = re.compile(r"UTC\s*([+-])\s*(\d{1,2}(?:\.\d+)?)")
+
+
+def parse_restriction_items(text: str) -> list[str]:
+    """Split a raw restriction string into alternative items."""
+    return [part.strip() for part in _ITEM_SPLIT.split(text) if part.strip()]
+
+
+def item_covers_denmark(item: str) -> bool | None:
+    """Classify ONE restriction item.
+
+    True: the item permits work from Denmark. False: the item is a recognized
+    restriction that explicitly excludes Denmark. None: the item cannot be
+    interpreted reliably and must not count as evidence either way.
+    """
+    upper = item.upper()
+    if _DK_ITEM.search(upper):
+        return True
+    cover = bool(_COVER_PHRASE.search(upper))
+    exclusion = bool(_EXCLUSION_ITEM.search(upper))
+    if cover and exclusion:
+        # A qualified worldwide phrase ("Anywhere in the US"): unreliable.
+        return None
+    if cover:
+        if _QUALIFIER.search(upper):
+            return None
+        return True
+    if exclusion:
+        return False
+    return None
+
+
+def location_vote(restrictions: list[str]) -> tuple[str, list[dict[str, object]]]:
+    """Vote from candidate-location restrictions: eligible/ineligible/unknown.
+
+    Items are alternatives (OR): any item permitting Denmark makes the vote
+    eligible; otherwise a recognized excluding item makes it ineligible;
+    otherwise the vote stays unknown (never inferred).
+    """
+    details: list[dict[str, object]] = []
+    decisions: list[bool | None] = []
+    for raw in restrictions:
+        for item in parse_restriction_items(raw):
+            decision = item_covers_denmark(item)
+            decisions.append(decision)
+            details.append({"item": item, "covers_denmark": decision})
+    if any(d is True for d in decisions):
+        vote = "eligible"
+    elif any(d is False for d in decisions):
+        vote = "ineligible"
+    else:
+        vote = "unknown"
+    return vote, details
+
+
+def timezone_covers_denmark(token: str) -> bool | None:
+    """True/False when a UTC-offset restriction includes/excludes UTC+1/+2;
+    None when the string carries no parseable offset (unreliable)."""
+    offsets: list[float] = []
+    for sign, hours in _UTC_OFFSET.findall(token.upper()):
+        value = float(hours) * (1 if sign == "+" else -1)
+        offsets.append(value)
+    if not offsets:
+        return None
+    if any(o in _DK_OFFSETS for o in offsets):
+        return True
+    # A range "UTC-a to UTC-b" covers Denmark when it overlaps [+1, +2].
+    if len(offsets) >= 2:
+        lo, hi = min(offsets), max(offsets)
+        return lo <= _DK_OFFSETS[1] and hi >= _DK_OFFSETS[0]
+    return False
+
+
+def _vote(values: list[str]) -> str | None:
+    """Combine interpretable votes: eligible / ineligible / conflict / None.
+
+    `unknown` votes carry no evidence and are ignored here; if nothing
+    interpretable remains, there is no vote (None).
+    """
+    interpretable = [v for v in values if v != "unknown"]
+    if not interpretable:
+        return None
+    if all(v == "eligible" for v in interpretable):
+        return "eligible"
+    if all(v == "ineligible" for v in interpretable):
+        return "ineligible"
+    return "conflict"
+
+
+def classify_eligibility(
+    occurrences: list[SourceOccurrence],
+) -> tuple[DenmarkEligibility, dict[str, object]]:
+    """Resolve (denmark_eligibility, evidence) from explicit restrictions only.
+
+    Decision rules (conservative): `ineligible` only when at least one explicit
+    restriction vote says ineligible and no vote says eligible and there is no
+    conflict; `eligible` when at least one vote says eligible and none says
+    ineligible; otherwise `unknown`.
+    """
+    loc_votes: list[str] = []
+    tz_votes: list[str] = []
+    loc_detail: list[dict[str, object]] = []
+    tz_detail: list[dict[str, object]] = []
+    for occ in occurrences:
+        if occ.candidate_locations:
+            vote, items = location_vote(list(occ.candidate_locations))
+            loc_votes.append(vote)
+            loc_detail.append(
+                {
+                    "source_key": occ.source_key,
+                    "restrictions": list(occ.candidate_locations),
+                    "vote": vote,
+                    "items": items,
+                }
+            )
+        if occ.timezone_restrictions:
+            tz_results = [timezone_covers_denmark(t) for t in occ.timezone_restrictions]
+            if any(r is True for r in tz_results):
+                vote = "eligible"
+            elif any(r is False for r in tz_results):
+                vote = "ineligible"
+            else:
+                vote = "unknown"
+            tz_votes.append(vote)
+            tz_detail.append(
+                {
+                    "source_key": occ.source_key,
+                    "restrictions": list(occ.timezone_restrictions),
+                    "vote": vote,
+                }
+            )
+    loc = _vote(loc_votes)
+    tz = _vote(tz_votes)
+    votes = [v for v in (loc, tz) if v is not None]
+    if "conflict" in votes:
+        decision = DenmarkEligibility.UNKNOWN
+    elif "ineligible" in votes and "eligible" not in votes:
+        decision = DenmarkEligibility.INELIGIBLE
+    elif "eligible" in votes and "ineligible" not in votes:
+        decision = DenmarkEligibility.ELIGIBLE
+    else:
+        decision = DenmarkEligibility.UNKNOWN
+    evidence: dict[str, object] = {
+        "basis": "explicit_source_restrictions",
+        "location_votes": loc_detail,
+        "timezone_votes": tz_detail,
+        "location_decision": loc,
+        "timezone_decision": tz,
+        "decision": decision.value,
+    }
+    if not loc_detail and not tz_detail:
+        evidence["basis"] = "none"
+    return decision, evidence
