@@ -582,3 +582,127 @@ def test_canonical_field_cleared_when_occurrence_withdraws_value(
     # No location evidence -> out of the local view, still in all.
     assert client.get("/jobs", params={"view": "local"}).json()["total"] == 0
     assert client.get("/jobs", params={"view": "all"}).json()["total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# ADR 0003: canonical-URL merges require posting-level identity evidence
+# ---------------------------------------------------------------------------
+
+
+def test_generic_careers_page_url_never_merges(session_factory) -> None:
+    """A generic careers URL (no posting id) does not uniquely identify one
+    requisition — two sources sharing it must stay separate."""
+    url = "https://acme.example.com/careers"
+    apply(session_factory, "jobicy", [obs("j-1", "Engineer", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Engineer", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_shared_application_landing_page_never_merges(session_factory) -> None:
+    """A shared apply landing page used by many requisitions is not identity."""
+    url = "https://acme.example.com/apply"
+    apply(session_factory, "jobicy", [obs("j-1", "Engineer A", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Engineer B", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_distinct_requisitions_with_posting_urls_stay_separate(session_factory) -> None:
+    """Posting-level URLs that differ (different requisition ids) never merge,
+    even with identical title and employer."""
+    apply(
+        session_factory,
+        "jobicy",
+        [
+            obs(
+                "j-1",
+                "Backend Engineer",
+                employer_label="Acme",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
+            )
+        ],
+    )
+    apply(
+        session_factory,
+        "himalayas",
+        [
+            obs(
+                "h-1",
+                "Backend Engineer",
+                employer_label="Acme",
+                listing_url="https://boards.greenhouse.io/acme/jobs/2",
+            )
+        ],
+    )
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_posting_level_url_on_provider_host_never_merges(session_factory) -> None:
+    """Even a URL shaped like a posting URL must not merge when its host is a
+    configured provider's own host (aggregator/redirect link)."""
+    url = "https://jobicy.com/jobs/9001/9"
+    apply(session_factory, "jobicy", [obs("j-1", "Role", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Role", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_url_matching_disabled_with_empty_patterns(session_factory) -> None:
+    """Passing no patterns disables canonical-URL matching entirely; the
+    authoritative board-ID rule is unaffected."""
+    url = "https://boards.greenhouse.io/acme/jobs/42"
+    with session_factory() as session:
+        apply_page(
+            session,
+            "jobicy",
+            ObservationPage(observations=[obs("j-1", "Role", listing_url=url)]),
+            NOW,
+            provider_hosts=HOSTS,
+            canonical_url_patterns=(),
+        )
+        apply_page(
+            session,
+            "himalayas",
+            ObservationPage(observations=[obs("h-1", "Role", listing_url=url)]),
+            NOW,
+            provider_hosts=HOSTS,
+            canonical_url_patterns=(),
+        )
+        session.commit()
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_canonical_url_patterns_config_compiles_and_validates(tmp_path) -> None:
+    from pathlib import Path
+
+    from roleradar.config import canonical_url_patterns, load_config
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[matching]
+canonical_url_patterns = ["^https://boards\\\\.greenhouse\\\\.io/[^/]+/jobs/\\\\d+"]
+[sources.freehire]
+base_url = "https://freehire.test/api"
+page_size = 5
+"""
+    )
+    cfg = load_config(Path(cfg_path))
+    patterns = canonical_url_patterns(cfg)
+    assert len(patterns) == 1
+    assert patterns[0].match("https://boards.greenhouse.io/acme/jobs/7")
+    assert not patterns[0].match("https://acme.example.com/careers")
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[matching]
+canonical_url_patterns = ["([unclosed"]
+[sources.freehire]
+base_url = "https://freehire.test/api"
+"""
+    )
+    with pytest.raises(ValueError, match="invalid canonical_url_patterns"):
+        canonical_url_patterns(load_config(bad))
