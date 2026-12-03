@@ -689,3 +689,104 @@ def test_ambiguous_alias_returns_explicit_review_needed(session_factory) -> None
     resp = client.get(f"/jobs/{absorbed_id}")
     assert resp.status_code == 404
     assert "review" in resp.json()["detail"]
+
+
+def test_split_destination_projection_is_refreshed_pr7_p2(session_factory) -> None:
+    """PR #7 P2: when {A,B} and {C} become {A} and {B,C} with A anchoring the
+    first handle, B joins C's handle — the destination handle's projection
+    (title, provenance, eligibility, discovery) must be refreshed, not left
+    stale."""
+    url_c = "https://boards.greenhouse.io/acme/jobs/800"
+    apply(
+        session_factory,
+        "ashby-teton",
+        [obs(UUID1, "A-title", listing_url=f"https://jobs.ashbyhq.com/teton/{UUID1}")],
+        tier=0,
+        when=NOW,
+    )
+    apply(
+        session_factory,
+        "freehire",
+        [obs("fh-1", "B-title", upstream_source="ashby", upstream_external_id=f"teton:{UUID1}")],
+        when=NOW,
+    )
+    apply(
+        session_factory,
+        "jobicy",
+        [obs("j-1", "C-title", listing_url=url_c, work_mode=WorkMode.REMOTE)],
+        when=NOW,
+    )
+    with session_factory() as session:
+        v1 = session.execute(
+            select(Vacancy)
+            .join(SourceOccurrence, SourceOccurrence.vacancy_id == Vacancy.id)
+            .where(SourceOccurrence.external_id == UUID1)
+        ).scalar_one()
+        v2 = session.execute(
+            select(Vacancy)
+            .join(SourceOccurrence, SourceOccurrence.vacancy_id == Vacancy.id)
+            .where(SourceOccurrence.external_id == "j-1")
+        ).scalar_one()
+        v1_id, v2_id = v1.id, v2.id
+        # B loses its A-link and gains C's canonical URL (observed LATER, so B
+        # wins titles): {A,B} splits and {B,C} merges into C's handle.
+        fh = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-1")
+        ).scalar_one()
+        fh.upstream_source = None
+        fh.upstream_external_id = None
+        fh.listing_url = url_c
+        fh.last_observed_at = LATER
+        session.commit()
+    with session_factory() as session:
+        stats = reconcile(session, MC, LATER)
+        session.commit()
+    assert stats.splits == 1
+    with session_factory() as session:
+        # A keeps v1 (anchor); B and C merge into v2 — and v2 is refreshed.
+        a_vac = session.get(Vacancy, v1_id)
+        bc_vac = session.get(Vacancy, v2_id)
+        assert {o.external_id for o in a_vac.occurrences} == {UUID1}
+        assert {o.external_id for o in bc_vac.occurrences} == {"fh-1", "j-1"}
+        assert bc_vac.title == "B-title"  # refreshed from the transferred member
+        assert bc_vac.field_provenance["title"]["external_id"] == "fh-1"
+        assert bc_vac.first_discovered_at == NOW
+
+
+def test_review_needed_alias_never_follows_anchor_pr7_p2(session_factory) -> None:
+    """PR #7 P2: an ambiguous (review-needed) migrated alias must return the
+    explicit review-needed result even when its recorded anchor survives."""
+    from roleradar.config import SourceConfig
+    from roleradar.models import VacancyAlias
+
+    apply(
+        session_factory,
+        "ashby-teton",
+        [obs(UUID1, "R", listing_url=f"https://jobs.ashbyhq.com/teton/{UUID1}")],
+        tier=0,
+    )
+    apply(
+        session_factory,
+        "freehire",
+        [obs("fh-1", "R", upstream_source="ashby", upstream_external_id=f"teton:{UUID1}")],
+    )
+    with session_factory() as session:
+        alias = session.execute(select(VacancyAlias)).scalar_one()
+        absorbed_id = alias.old_vacancy_id
+        # Conflicting legacy claims: review-needed, but anchor still recorded.
+        alias.state = "review_needed"
+        session.commit()
+    sources = {
+        "freehire": SourceConfig(
+            source_key="freehire",
+            enabled=True,
+            base_url="https://freehire.test/api",
+            page_size=5,
+            display_name="Freehire",
+            site_url="https://freehire.me",
+        )
+    }
+    client = TestClient(create_app(session_factory, sources, now=lambda: LATER))
+    resp = client.get(f"/jobs/{absorbed_id}")
+    assert resp.status_code == 404
+    assert "review" in resp.json()["detail"]

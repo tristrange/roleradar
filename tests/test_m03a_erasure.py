@@ -83,13 +83,14 @@ def sources_cfg() -> dict[str, SourceConfig]:
     }
 
 
-def apply(session_factory, source_key, observations, when=NOW, mc=MC):
+def apply(session_factory, source_key, observations, when=NOW, tier=1, mc=MC):
     with session_factory() as session:
         apply_page(
             session,
             source_key,
             ObservationPage(observations=list(observations)),
             when,
+            source_tier=tier,
             matching=mc,
         )
         session.commit()
@@ -489,3 +490,79 @@ def test_surviving_independently_sourced_value_keeps_own_provenance(session_fact
         assert vac.title == expected_title  # recomputed from the surviving claim only
         assert vac.field_provenance["title"]["external_id"] == other
         assert vac.first_discovered_at is not None
+
+
+def test_read_projection_built_from_visible_claims_only_pr7_p1(engine, session_factory) -> None:
+    """PR #7 P1: an expired restricted occurrence must not leak through the
+    cached read projection. The detail response is re-resolved from surviving
+    VISIBLE claims; with none left it is an explicit content-free result."""
+    mc_all = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)  # all matchable at ingest
+    expired_him = SourceObservation(
+        external_id=HIM_URL,
+        title="Restricted Title",
+        work_mode=WorkMode.REMOTE,
+        listing_url=HIM_URL,
+        expires_at=NOW - timedelta(hours=1),
+        expires_at_precision="second",
+    )
+    # Himalayas is tier 0, so its (restricted) title wins the PERSISTED projection.
+    apply(session_factory, "himalayas", [expired_him], mc=mc_all)
+    with session_factory() as session:
+        vac = session.execute(select(Vacancy)).scalar_one()
+        assert vac.title == "Restricted Title"  # persisted from the restricted row
+        single_id = vac.id
+    client = TestClient(create_app(session_factory, sources_cfg(), now=lambda: NOW))
+    # Detail of the expired single-occurrence vacancy: content-free, no leak.
+    resp = client.get(f"/jobs/{single_id}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["state"] == "content_free"
+    assert body["title"] is None
+    assert body["field_provenance"] is None
+    assert body["occurrences"] == []
+    assert "secret-posting-123" not in resp.text
+
+    # Multi-source vacancy where the restricted occurrence was the title winner:
+    # the read projection must come from the surviving visible claim only.
+    apply(
+        session_factory,
+        "jobicy",
+        [
+            SourceObservation(
+                external_id="j-1",
+                title="Visible Title",
+                work_mode=WorkMode.REMOTE,
+                listing_url=SHARED_URL,
+            )
+        ],
+        mc=mc_all,
+    )
+    apply(
+        session_factory,
+        "himalayas",
+        [
+            SourceObservation(
+                external_id=HIM_URL_2,
+                title="Restricted Title 2",
+                work_mode=WorkMode.REMOTE,
+                listing_url=SHARED_URL,
+                expires_at=NOW - timedelta(hours=1),
+                expires_at_precision="second",
+            )
+        ],
+        mc=mc_all,
+        tier=0,  # tier 0: the restricted row wins the PERSISTED projection
+    )
+    with session_factory() as session:
+        vacs = session.execute(select(Vacancy)).scalars().all()
+        multi = next(v for v in vacs if v.id != single_id)
+        assert multi.title == "Restricted Title 2"  # persisted winner was the restricted row
+        multi_id = multi.id
+    resp = client.get(f"/jobs/{multi_id}")
+    body = resp.json()
+    assert body["state"] == "active"
+    assert body["title"] == "Visible Title"  # re-resolved from the visible occurrence
+    assert body["field_provenance"]["title"]["source_key"] == "jobicy"
+    assert [o["source"]["key"] for o in body["occurrences"]] == ["jobicy"]
+    assert "secret-posting-456" not in resp.text
+    assert "Restricted Title 2" not in resp.text

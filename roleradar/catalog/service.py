@@ -11,6 +11,7 @@ provenance, and Denmark eligibility by the deterministic classifier.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -139,7 +140,28 @@ def _provenance(occ: SourceOccurrence) -> dict[str, object]:
     }
 
 
-def refresh_vacancy(vacancy: Vacancy) -> None:
+@dataclass(frozen=True)
+class Projection:
+    """Canonical field projection resolved from a set of occurrences.
+
+    Shared by the persisted refresh (all members) and the read-time API path
+    (surviving VISIBLE members only), so an expired restricted occurrence can
+    never leak into the read projection even before cleanup runs.
+    """
+
+    title: str | None
+    employer_label: str | None
+    location_text: str | None
+    work_mode: WorkMode
+    employment_type: str | None
+    geography_text: str | None
+    denmark_eligibility: DenmarkEligibility
+    eligibility_evidence: dict[str, object] | None
+    field_provenance: dict[str, object] | None
+    first_discovered_at: datetime | None
+
+
+def resolve_projection(occurrences: Sequence[SourceOccurrence]) -> Projection:
     """Resolve canonical fields from occurrences by authority tier, then recency.
 
     For each field, the value comes from the highest-authority occurrence
@@ -147,27 +169,30 @@ def refresh_vacancy(vacancy: Vacancy) -> None:
     most recently observed occurrence, then lowest occurrence id. This is
     field-specific authority + recency per ADR 0002 — never last-write-wins.
     The winning permitted occurrence for each resolved field is recorded in
-    `field_provenance` (derived from this shared resolver). Denmark eligibility
-    is recomputed by the deterministic classifier from explicit structured
-    restriction evidence only. `first_discovered_at` is the earliest RoleRadar
-    first observation among members, kept separate from handle creation time.
-    An empty (content-free) handle carries no content fields at all.
+    `field_provenance`. Denmark eligibility is recomputed by the deterministic
+    classifier from explicit structured restriction evidence only.
+    `first_discovered_at` is the earliest RoleRadar first observation among
+    the given members, kept separate from handle creation time. An empty input
+    (content-free handle) carries no content fields at all.
     """
-    occurrences = sorted(
-        vacancy.occurrences,
+    ordered = sorted(
+        occurrences,
         key=lambda o: (o.authority_tier, -o.last_observed_at.timestamp(), o.id),
     )
-    if not occurrences:
-        # Content-free handle: no lawful source content survives.
-        vacancy.title = None
-        for field in _RESOLVED_TEXT_FIELDS:
-            setattr(vacancy, field, None)
-        vacancy.work_mode = WorkMode.UNKNOWN
-        vacancy.denmark_eligibility = DenmarkEligibility.UNKNOWN
-        vacancy.eligibility_evidence = None
-        vacancy.field_provenance = None
-        vacancy.first_discovered_at = None
-        return
+    if not ordered:
+        return Projection(
+            title=None,
+            employer_label=None,
+            location_text=None,
+            work_mode=WorkMode.UNKNOWN,
+            employment_type=None,
+            geography_text=None,
+            denmark_eligibility=DenmarkEligibility.UNKNOWN,
+            eligibility_evidence=None,
+            field_provenance=None,
+            first_discovered_at=None,
+        )
+    values: dict[str, object] = {}
     provenance: dict[str, object] = {}
     # Optional fields are cleared first: when no occurrence supplies a value
     # (e.g. a replay withdraws a location), the canonical field must become
@@ -176,27 +201,50 @@ def refresh_vacancy(vacancy: Vacancy) -> None:
     for field in _RESOLVED_TEXT_FIELDS:
         if field == "title":
             continue
-        setattr(vacancy, field, None)
-        for occ in occurrences:
+        values[field] = None
+        for occ in ordered:
             value = getattr(occ, field)
             if value is not None:
-                setattr(vacancy, field, value)
+                values[field] = value
                 provenance[field] = _provenance(occ)
                 break
-    vacancy.title = occurrences[0].title
-    provenance["title"] = _provenance(occurrences[0])
-    vacancy.work_mode = WorkMode.UNKNOWN
-    for occ in occurrences:
+    values["title"] = ordered[0].title
+    provenance["title"] = _provenance(ordered[0])
+    work_mode = WorkMode.UNKNOWN
+    for occ in ordered:
         if occ.work_mode is not WorkMode.UNKNOWN:
-            vacancy.work_mode = occ.work_mode
+            work_mode = occ.work_mode
             provenance["work_mode"] = _provenance(occ)
             break
-    eligibility, evidence = classify_eligibility(occurrences)
-    vacancy.denmark_eligibility = eligibility
-    vacancy.eligibility_evidence = evidence
-    vacancy.field_provenance = provenance
-    vacancy.first_discovered_at = min(o.first_observed_at for o in occurrences)
-    latest = max((o.last_observed_at for o in occurrences), default=vacancy.updated_at)
+    eligibility, evidence = classify_eligibility(ordered)
+    return Projection(
+        title=str(values["title"]),
+        employer_label=values.get("employer_label"),  # type: ignore[arg-type]
+        location_text=values.get("location_text"),  # type: ignore[arg-type]
+        work_mode=work_mode,
+        employment_type=values.get("employment_type"),  # type: ignore[arg-type]
+        geography_text=values.get("geography_text"),  # type: ignore[arg-type]
+        denmark_eligibility=eligibility,
+        eligibility_evidence=evidence,
+        field_provenance=provenance,
+        first_discovered_at=min(o.first_observed_at for o in ordered),
+    )
+
+
+def refresh_vacancy(vacancy: Vacancy) -> None:
+    """Persist the shared projection (resolve_projection) onto the vacancy."""
+    projection = resolve_projection(list(vacancy.occurrences))
+    vacancy.title = projection.title
+    vacancy.employer_label = projection.employer_label
+    vacancy.location_text = projection.location_text
+    vacancy.work_mode = projection.work_mode
+    vacancy.employment_type = projection.employment_type
+    vacancy.geography_text = projection.geography_text
+    vacancy.denmark_eligibility = projection.denmark_eligibility
+    vacancy.eligibility_evidence = projection.eligibility_evidence
+    vacancy.field_provenance = projection.field_provenance
+    vacancy.first_discovered_at = projection.first_discovered_at
+    latest = max((o.last_observed_at for o in vacancy.occurrences), default=vacancy.updated_at)
     vacancy.updated_at = max(vacancy.updated_at, latest)
 
 

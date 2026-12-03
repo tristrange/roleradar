@@ -428,7 +428,11 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
             continue
         groups_v = groups_by_vac[v]
         if len(groups_v) == 1:
+            # The group absorbs members into this existing handle (e.g. B joins
+            # C's handle while A keeps the split-off anchor's handle): the
+            # destination projection must be refreshed too.
             group_target[id(group)] = v
+            affected.add(v)
             continue
         # Non-keeper component of a split: restore an eligible absorbed
         # handle whose anchor survives here, or allocate a new one.

@@ -70,3 +70,11 @@ Re-checked before any migration/live write: no `roleradar schedule`/`ingest` pro
 ## Handoff
 
 Branch `feat/m03a-identity-and-erasure` (5 focused commits on top of `032e503`) pushed; PR opened for Codex review; **not merged**. All checks green locally (§1); live catalog upgraded to `0004` and reconciled with zero false merges; scheduler restarted for the seven-day evaluation. Awaiting Codex review.
+
+## Addendum — PR #7 review fixes (2026-12-03, after Codex review of `232b8ee`)
+
+All three Codex findings fixed in `fix(m03a): address PR #7 review findings`; suite grew from 271 to 274 tests (ruff/mypy clean, frontend unchanged and green):
+
+1. **P1 — expired restricted claims leaked through the cached read projection** (`api/app.py`): `to_job` now builds the entire response from SURVIVING VISIBLE occurrences via the shared resolver (`resolve_projection` in `catalog/service.py`, also used by the persisted `refresh_vacancy`). With no visible occurrence left, the detail returns an explicit content-free result (null title, no provenance, no occurrence array). Regression test asserts the response body contains neither the restricted title nor the URL-shaped external ID, and that a multi-source vacancy re-resolves title/provenance from the surviving source.
+2. **P2 — split destination projection left stale** (`catalog/planner.py`): the branch assigning a group to an existing handle when that handle is not the split keeper now marks the destination `affected`, so its title/provenance/eligibility/first-discovery are refreshed after members transfer. Regression test covers {A,B}|{C} → {A}|{B,C} with the anchor keeping the first handle.
+3. **P2 — review-needed alias followed its anchor** (`api/app.py`): `_resolve_alias` now checks `review_needed` before following the anchor occurrence, so ambiguous migrated handles return the explicit 404 review-needed result instead of an arbitrary redirect. Regression test: alias with surviving anchor + review_needed → 404.
