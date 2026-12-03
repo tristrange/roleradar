@@ -387,8 +387,29 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
             affected.add(handle)
             continue
         if len(existing) == 1 and current_members[existing[0]] == members:
-            # Unchanged group: no membership, handle or edge writes.
-            stats.unchanged += 1
+            # Membership unchanged. Still repair stored evidence when it does
+            # not match the accepted plan edges (e.g. a migrated group whose
+            # legacy edge was a self-edge and was scrubbed): legacy membership
+            # alone must not be the only thing holding the group together.
+            v0 = existing[0]
+            stored_keys = {
+                (e.a_source, e.a_external_id, e.b_source, e.b_external_id, e.rule)
+                for e in session.execute(
+                    select(MatchEdge).where(MatchEdge.vacancy_id == v0)
+                ).scalars()
+            }
+            planned_keys = {
+                (pa[0], pa[1], pb[0], pb[1], e.rule)
+                for e in group.edges
+                for (pa, pb) in [
+                    canonical_pair(e.a.source, e.a.external_id, e.b.source, e.b.external_id)
+                ]
+            }
+            if stored_keys == planned_keys:
+                stats.unchanged += 1
+                continue
+            group_target[id(group)] = v0
+            affected.add(v0)
             continue
         if len(existing) > 1:
             # Merge: survivor by earliest handle creation, then lowest ID.

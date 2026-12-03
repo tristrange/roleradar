@@ -267,7 +267,9 @@ def upgrade() -> None:
         if old_id in live_ids:
             continue
         target_vacancy_id, occurrence_id, created_at = claims[0]
-        state = "resolvable" if len(claims) == 1 else "review_needed"
+        # Uniquely supported = every legacy claim agrees on (target, anchor).
+        distinct = {(t, a) for t, a, _ in claims}
+        state = "resolvable" if len(distinct) == 1 else "review_needed"
         bind.execute(
             text(
                 "INSERT INTO vacancy_aliases "
