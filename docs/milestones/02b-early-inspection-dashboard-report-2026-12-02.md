@@ -94,3 +94,11 @@ Also appended to [the M02 brief](02-expand-acquisition.md#findings-carried-forwa
 - **CI node version:** frontend job pins Node 24 (lockfile generated with npm 11); local dev used Node 26 — `engines: node >= 22`.
 - **Runs panel** reuses the existing `/ingestion-runs` endpoint (per "where already supported by the API"); M02D's `/sources` health projection is untouched and not duplicated — `/catalog/summary` carries counts only.
 - Open question for review: whether `GET /jobs` list responses should embed full occurrences (current shape, unchanged from M01) or a slimmer list projection as the catalog grows — related to finding 6 above.
+
+## Addendum — PR #4 review fixes (2026-12-03, after Codex review of `a605919`)
+
+All three findings were fixed in `f31c22e`; the suite grew from 100 to 101 backend tests and from 10 to 11 frontend tests (all green; ruff/mypy/tsc/build clean):
+
+1. **Workflow permissions (CodeQL).** `.github/workflows/ci.yml` now sets top-level `permissions: contents: read` so the `GITHUB_TOKEN` is least-privilege in both jobs.
+2. **Empty area list 500 (P2).** `area_match` used `func.false()`, which renders `false()` — a PostgreSQL syntax error (verified: `SELECT … WHERE false()` fails). It now uses SQLAlchemy's `false()` literal, so `[area] municipalities = []` yields an empty local view and valid summary counts instead of a 500. New test `test_empty_area_list_is_valid_and_matches_nothing`.
+3. **Search input vs browser navigation (P2).** `qInput` was initialized from the URL only on mount, so Back left the input showing a filter that was no longer applied. The URL `q` is now the single source of truth: a `popstate` handler mirrors it into the input, and the debounced URL push is cancelled by a `navNonce` incremented on navigation, so the debounce cannot overwrite history. New regression test `syncs the search input with browser back navigation`.
