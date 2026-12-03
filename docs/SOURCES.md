@@ -59,6 +59,67 @@ state). Results:
 - **Cross-source matching (M02C)** — `roleradar reconcile-matches` over the existing 112-occurrence catalog found and applied 1 real match: freehire occurrence `software-engineer-product-teton-e46kmust` (upstream `ashby` / `teton:f1570952-…`) → `ashby-teton` occurrence `f1570952-…` (rule `upstream_board_id`); 111 vacancies / 112 occurrences afterwards; reversal demonstrated live (112 vacancies restored, all occurrences preserved) and re-applied. Zero other automatic merges; no title-only/fuzzy matches.
 - **ATS survey for M04 (2026-12-03):** Greenhouse keyless board API live-verified on real Danish-relevant tenants — `wolt` (200 postings, 7 DK-text), `sumup` (351, 0 DK-text); Lever live-verified — `jobgether` (3954 postings, 21 DK-text), `netlight` (40, 1 DK-text). Greenhouse + Lever adapters would add genuine incremental Danish coverage and should be brought forward with the M04 employer registry; Teamtailor's guessed public endpoint 404'd (no documented keyless job API found today).
 
+## M02D operational pass (2026-12-03 UTC)
+
+M02D made ingestion operational without changing any adoption state. Bounded
+live evidence from the dev Mac (all within the per-source limits below; the
+persistent request ledger recorded every request):
+
+- **Scheduling / `ingest --all`:** `roleradar ingest --all --max-pages 1` ran all 9
+  enabled sources once under one lock, one run record each, rotating each
+  source's named scope (`--scope next`); the 3 disabled/lookup-only sources
+  (jobdanmark, jobbank, careersdenmark) were skipped with **zero requests**.
+  `roleradar schedule --tick-seconds 5 --max-ticks 2` demonstrated two passes
+  with clean shutdown: sources whose cadence had not elapsed (ashby boards,
+  himalayas, arbeitnow, remoteok, weworkremotely, jobicy within the hour) were
+  skipped with zero requests on the second pass; freehire (cadence 0 at the
+  time) ran both ticks.
+- **Cross-invocation limits:** the ledger paces `min_request_interval_seconds`
+  from the last recorded request of the source across separate invocations and
+  enforces `max_requests_in_window`/`request_window_seconds` rolling caps
+  (freehire 280/60 s, jobicy 25/60 s, remotive 4/86400 s). Jobicy remains at most
+  one automated pass per hour across ALL geographic scopes (run cadence 3660 s);
+  the scheduler rotates to a different scope on the next hourly pass instead of
+  running several passes in one hour.
+- **Retention enforcement:** Himalayas ships `retention.remove_expired = true`
+  (its terms require removal of expired jobs). Expired-on-arrival rows are
+  dropped by the adapter, and already-stored occurrences are now DELETED once
+  their provider `expires_at` elapses — at the end of every run, on schedule
+  passes, and via `roleradar retention --all [--dry-run]`. Removal is
+  provider-content removal, never canonical closure: multi-source vacancies
+  keep their other occurrences, canonical fields/eligibility are recomputed,
+  and cascade-affected match evidence is snapshotted into `occurrence_removals`.
+  Live: `roleradar retention --all` removed the expired himalayas occurrences
+  present in the local catalog and recorded each removal; `retention --all
+  --dry-run` reported the same set without writing. No other enabled source has
+  a removal requirement today (Jobicy removes only on confirmed `closed` via its
+  status API — M03; the others keep metadata + links), so unattended acquisition
+  remains enabled only for sources whose retention is satisfied.
+- **Health:** `GET /sources` / `GET /sources/{key}` expose per-source state,
+  cadence, last attempted run vs last success, freshness, last serviced scope,
+  counts, next eligible run, sanitized failures, and retention counters; the
+  dashboard renders them in the Source health panel.
+- **Identity correction (ADR 0003):** canonical-URL merges now additionally
+  require the URL to match a configured posting-level pattern
+  (`[matching] canonical_url_patterns`; defaults cover Ashby/Greenhouse/Lever
+  posting URLs). Generic careers pages, shared application landing pages and
+  distinct requisitions never auto-merge; the authoritative upstream-board-ID
+  rule is unchanged. Persistent rejection of incorrect matches (blocklist that
+  prevents re-application of a reversed match) is an **M03 requirement**.
+- **Geo classifier corrections:** "Worldwide except Denmark" / "Denmark not
+  supported" are exclusions; mixed recognized-exclusion + unrecognized
+  alternatives resolve to unknown; alternatives within a restriction are OR,
+  independent mandatory restriction kinds (locations vs timezones) are AND.
+
+**Coverage priority for M04 (from the M02C results):** Copenhagen coverage
+remains small (41 local vacancies of 964 total) despite the large catalog —
+this is the primary acquisition priority for M04. The ATS survey above already
+verified keyless Greenhouse (wolt, sumup) and Lever (jobgether, netlight)
+tenants with real DK postings; M04 should expand the employer registry
+substantially using the reusable Ashby adapter plus new Greenhouse and Lever
+adapters. Scraping and LinkedIn stay deferred until measured coverage gaps
+justify them.
+
 ## Verified candidates (2026-12-02 UTC, M02 research pass)
 
 Every queued candidate was checked on 2026-12-02 against primary sources (official docs, terms pages, robots.txt, official GitHub repos, and at most one small keyless live sample request per GET endpoint). Each carries one of the [adoption states](#adoption-states-and-evidence-axes) defined above. The M02 brief (`docs/milestones/02-expand-acquisition.md`) turns the enabled set into implementation batches. Never persist full description bodies from any source; keep canonical source URLs and attribution links.
@@ -97,12 +158,12 @@ States use the [adoption-state definitions](#adoption-states-and-evidence-axes).
 
 | Source | State | Batch | Adapter shape | Cadence / limits to encode (source level, not per scope) | Purge / retention rule |
 | --- | --- | --- | --- | --- | --- |
-| Freehire (existing) | `enabled`, expand scopes | M02A | REST offset | guest 300 req/60 s/IP; ≤2 req/s when using `offset`; check `meta.ignored_params` | keep metadata + apply redirect only; `closed_at`/`closed_reason` are lifecycle input (M03) |
-| Jobicy (existing) | `enabled`, expand scopes | M02A | REST cursor | 30 req/s shared; ≥1 s spacing; ≤1 automated pass/hour across ALL scopes (source-level run cadence) | credit + Jobicy `url`; remove only on confirmed `closed` (status endpoint, M03) |
+| Freehire (existing) | `enabled`, expand scopes | M02A | REST offset | guest 300 req/60 s/IP; ≤2 req/s when using `offset`; ledger enforces 280/60 s window + 0.5 s interval across invocations; hourly run cadence; check `meta.ignored_params` | keep metadata + apply redirect only; `closed_at`/`closed_reason` are lifecycle input (M03) |
+| Jobicy (existing) | `enabled`, expand scopes | M02A | REST cursor | 30 req/s shared; ≥1 s spacing (ledger, cross-invocation); ≤1 automated pass/hour across ALL scopes (run cadence 3660 s; scheduler rotates scopes hourly); 25 req/60 s window cap | credit + Jobicy `url`; remove only on confirmed `closed` (status endpoint, M03) |
 | Ashby boards `teton`, `pandektes` | `enabled` | M02A | one GET per board, whole board | no published limit → self-throttle ≤1 req/min/board | `isListed=false` = direct-link only, not ingested; absence from a complete snapshot ≠ closure (M03 id-diff) |
-| Himalayas | `enabled` (live-verified 2026-12-03) | M02C | REST page | keyless shared pool; ≤ hourly (3600 s cadence) | adapter drops already-expired rows; keep unchanged `applicationLink` + credit; 410 = closed (M03) |
+| Himalayas | `enabled` (live-verified 2026-12-03) | M02C | REST page | keyless shared pool; ≤ hourly (3600 s cadence) | adapter drops already-expired rows AND M02D retention deletes stored expired occurrences (remove_expired=true, enforced per run/schedule/CLI); keep unchanged `applicationLink` + credit; 410 = closed (M03) |
 | Arbeitnow | `enabled` (live-verified 2026-12-03) | M02C | REST `?page=` | undocumented → ≤ hourly (3600 s cadence, 2 s pacing) | listings vanish ≤30 days/expiry; keep link-back |
-| Remotive | `enabled` (live-verified 2026-12-03) | M02C | single GET, `limit` | ≤4 req/day, ≤2/min → 21600 s cadence + 30 s pacing | 24 h delay; link-back + mention mandatory |
+| Remotive | `enabled` (live-verified 2026-12-03) | M02C | single GET, `limit` | ≤4 req/day, ≤2/min → 21600 s cadence + 30 s pacing + 4 req/86400 s ledger window cap | 24 h delay; link-back + mention mandatory |
 | Remote OK | `enabled` (live-verified 2026-12-03) | M02C | single GET (~100 jobs) | undocumented → ≤ hourly (3600 s cadence); browser-like UA | do-follow link-back + mention; window ~1 week; legal-notice element skipped |
 | We Work Remotely | `enabled` RSS-only (live-verified 2026-12-03) | M02C | RSS/XML parse | undocumented → ≤ hourly (3600 s cadence); browser-like UA | keep original WWR links as apply route; no stored body text |
 | Jobdanmark | `disabled-pending-approval` (interim lookup-only; shape probed 2026-12-03) | M02C | JSON POST search, ships disabled | undocumented → cache ≥5 min, low volume | keep `/job/{slug}` canonical URL; DD-MM-YYYY deadline (day precision) |

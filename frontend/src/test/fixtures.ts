@@ -6,6 +6,7 @@ import type {
   Job,
   JobList,
   Occurrence,
+  SourceHealthList,
   WorkMode,
 } from "../types";
 
@@ -47,6 +48,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     eligibility_evidence: null,
     geography_text: null,
     published_at: null,
+    published_at_precision: null,
     expires_at: null,
     provider_expiry_elapsed: null,
     created_at: "2026-12-02T10:00:00+00:00",
@@ -116,7 +118,9 @@ export const ALL_JOBS: Job[] = [
     title: "Data Engineer",
     location_text: "København",
     work_mode: "onsite",
-    published_at: "2026-11-30T08:00:00+00:00",
+    // Date-only source evidence: must render as a date, not midnight UTC.
+    published_at: "2026-11-30T00:00:00+00:00",
+    published_at_precision: "day",
   }),
   job({
     id: 5,
@@ -190,6 +194,81 @@ function matchesArea(j: Job): boolean {
 }
 
 /** Miniature of the backend /jobs filter semantics, for the mock API. */
+export const SOURCES: SourceHealthList = {
+  now: "2026-12-03T12:00:00+00:00",
+  items: [
+    {
+      key: "freehire",
+      kind: "freehire",
+      display_name: "Freehire",
+      site_url: "https://freehire.example",
+      enabled: true,
+      scopes: ["default", "denmark", "remote-dk"],
+      min_run_interval_seconds: 3600,
+      min_request_interval_seconds: 0.5,
+      max_requests_in_window: 280,
+      request_window_seconds: 60,
+      last_run: RUNS.items[0],
+      last_success: RUNS.items[0],
+      last_scope: "denmark",
+      run_totals: { completed: 12, partial: 1, failed: 0 },
+      occurrences: 50,
+      vacancies: 50,
+      newest_observed_at: "2026-12-02T22:00:01+00:00",
+      freshness_seconds: 43200,
+      next_eligible_at: "2026-12-02T23:00:00+00:00",
+      eligible_now: false,
+      retention: { remove_expired: false, removals: 0, last_removal_at: null },
+    },
+    {
+      key: "himalayas",
+      kind: "himalayas",
+      display_name: "Himalayas",
+      site_url: "https://himalayas.example",
+      enabled: true,
+      scopes: ["default"],
+      min_run_interval_seconds: 3600,
+      min_request_interval_seconds: 1,
+      max_requests_in_window: 0,
+      request_window_seconds: 60,
+      last_run: null,
+      last_success: null,
+      last_scope: null,
+      run_totals: {},
+      occurrences: 0,
+      vacancies: 0,
+      newest_observed_at: null,
+      freshness_seconds: null,
+      next_eligible_at: null,
+      eligible_now: true,
+      retention: { remove_expired: true, removals: 3, last_removal_at: "2026-12-03T01:00:00+00:00" },
+    },
+    {
+      key: "careersdenmark",
+      kind: "careersdenmark",
+      display_name: "Careers Denmark (MCP)",
+      site_url: "https://careersdenmark.example",
+      enabled: false,
+      scopes: ["default"],
+      min_run_interval_seconds: 3600,
+      min_request_interval_seconds: 2,
+      max_requests_in_window: 0,
+      request_window_seconds: 60,
+      last_run: null,
+      last_success: null,
+      last_scope: null,
+      run_totals: {},
+      occurrences: 0,
+      vacancies: 0,
+      newest_observed_at: null,
+      freshness_seconds: null,
+      next_eligible_at: null,
+      eligible_now: true,
+      retention: { remove_expired: false, removals: 0, last_removal_at: null },
+    },
+  ],
+};
+
 export function queryJobs(search: URLSearchParams): JobList {
   let items = [...ALL_JOBS];
   const view = search.get("view");

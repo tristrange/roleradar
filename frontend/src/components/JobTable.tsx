@@ -67,7 +67,7 @@ export function JobTable({
             <td data-label="Source">
               {job.occurrences.map((o) => o.source.name).join(", ")}
             </td>
-            <td data-label="Published">{formatPublished(job.published_at, null)}</td>
+            <td data-label="Published">{formatPublished(job.published_at, job.published_at_precision)}</td>
             <td data-label="Discovered">{formatDateTime(firstDiscoveredAt(job))}</td>
           </tr>
         ))}

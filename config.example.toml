@@ -18,6 +18,20 @@ attempts_per_page = 3
 run_budget_seconds = 90
 
 # ---------------------------------------------------------------------------
+# Deterministic cross-source identity (ADR 0002/0003). A listing URL may drive
+# an automatic merge ONLY when it matches one of these host-anchored,
+# posting-id-bearing patterns AND its host is not a configured provider's own
+# host. Generic careers pages and shared application landing pages never merge.
+# Invalid patterns are a config error; an empty list disables URL matching.
+# ---------------------------------------------------------------------------
+[matching]
+canonical_url_patterns = [
+  "^https://jobs\\.ashbyhq\\.com/[^/]+/[0-9a-fA-F-]{36}",
+  "^https://boards\\.greenhouse\\.io/[^/]+/jobs/\\d+",
+  "^https://jobs\\.lever\\.co/[^/]+/[0-9a-fA-F-]{36}",
+]
+
+# ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
 # (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
 # raw location/geography evidence of a vacancy, so both English and Danish
@@ -57,9 +71,11 @@ municipalities = [
 # RoleRadar always uses `offset`). Guest limits: 300 req/60 s per IP, plus an
 # nginx limit of 2 req/s per IP on requests carrying `offset` (hence the 0.5 s
 # request interval). `meta.ignored_params` must stay empty for configured params.
-# Named scopes live under [sources.freehire.scopes.<name>]; `default` is used
-# when --scope is omitted. (A legacy [sources.freehire.scope] table would be
-# treated as the `default` scope.)
+# M02D: the rolling window cap (280/60 s) and the request ledger enforce the
+# guest limit ACROSS separate ingestion invocations; the hourly run cadence
+# keeps scheduled passes gentle. Named scopes live under
+# [sources.freehire.scopes.<name>]; `default` is used when --scope is omitted
+# (a legacy [sources.freehire.scope] table would be treated as `default`).
 # ---------------------------------------------------------------------------
 [sources.freehire]
 kind = "freehire"
@@ -67,6 +83,9 @@ enabled = true
 base_url = "https://freehire.me/api/v1/jobs/search"
 page_size = 10
 min_request_interval_seconds = 0.5
+min_run_interval_seconds = 3600
+max_requests_in_window = 280
+request_window_seconds = 60
 display_name = "Freehire"
 site_url = "https://freehire.me"
 
@@ -99,9 +118,10 @@ order = "desc"
 # Jobicy: keyless public feed API. Cursor paging with `nextCursor`. Jobicy's
 # fair use requires >=1 s between requests and AT MOST ONE automated pass per
 # hour; the run cadence below (3660 s, source level across ALL scopes) enforces
-# that: a second Jobicy run within the hour is refused with exit code 4.
-# `geo` is an eligibility model (discovery signal only, not confirmed
-# Denmark eligibility). Credit Jobicy and keep the listing `url`.
+# that: a second Jobicy run within the hour is refused with exit code 4, and the
+# scheduler rotates to a different scope on the next hourly pass. `geo` is an
+# eligibility model (discovery signal only, not confirmed Denmark eligibility).
+# Credit Jobicy and keep the listing `url`.
 # ---------------------------------------------------------------------------
 [sources.jobicy]
 kind = "jobicy"
@@ -110,6 +130,8 @@ base_url = "https://jobicy.com/api/jobs"
 page_size = 10
 min_request_interval_seconds = 1.0
 min_run_interval_seconds = 3660
+max_requests_in_window = 25
+request_window_seconds = 60
 display_name = "Jobicy"
 site_url = "https://jobicy.com"
 
@@ -180,9 +202,12 @@ snapshot = "complete_board"
 # Himalayas: keyless search API, page-based (provider fixes 20/page). Keyless
 # pool is shared and low and search responses are cached ~1h -> poll at most
 # hourly (run cadence). Terms require visible credit, the unchanged
-# applicationLink as apply route, and removal of expired jobs (the adapter
-# drops already-expired rows). locationRestrictions (empty = worldwide) and
-# timezoneRestrictions are kept as structured geography evidence.
+# applicationLink as apply route, and REMOVAL OF EXPIRED JOBS: the adapter
+# drops already-expired rows on arrival, and the retention rule below makes the
+# operational pass delete already-stored occurrences once their provider
+# expiry elapses (provider-content removal, never canonical closure).
+# locationRestrictions (empty = worldwide) and timezoneRestrictions are kept as
+# structured geography evidence.
 [sources.himalayas]
 kind = "himalayas"
 enabled = true
@@ -195,6 +220,8 @@ site_url = "https://himalayas.app"
 [sources.himalayas.scopes.default]
 country = "DK"
 sort = "recent"
+[sources.himalayas.retention]
+remove_expired = true
 
 # Arbeitnow: keyless, page-based (?page=, 300/page), no server-side geo filter
 # (DK relevance is read-side). Undocumented rate limit -> gentle pacing and at
@@ -211,9 +238,10 @@ site_url = "https://www.arbeitnow.com"
 [sources.arbeitnow.scopes.default]
 
 # Remotive: keyless single GET (no pagination). Terms advise max ~4 requests/day
-# and block >2/min -> 21600s run cadence + 30s request interval. Link-back +
-# mention required (credit above); candidate_required_location is kept as
-# explicit candidate-location evidence.
+# and block >2/min -> 21600s run cadence + 30s request interval + a rolling
+# window cap of 4 requests/day enforced across invocations by the request
+# ledger. Link-back + mention required (credit above);
+# candidate_required_location is kept as explicit candidate-location evidence.
 [sources.remotive]
 kind = "remotive"
 enabled = true
@@ -221,6 +249,8 @@ base_url = "https://remotive.com/api/remote-jobs"
 page_size = 100
 min_request_interval_seconds = 30.0
 min_run_interval_seconds = 21600
+max_requests_in_window = 4
+request_window_seconds = 86400
 display_name = "Remotive"
 site_url = "https://remotive.com"
 [sources.remotive.scopes.default]
@@ -262,10 +292,12 @@ feed = "remote-jobs.rss"
 # ---------------------------------------------------------------------------
 # M02C Danish sources. Both are `disabled-pending-approval` in the register:
 # adapters exist, but persistent ingestion/retention permission is not
-# established, so they SHIP DISABLED (enabled = false) and make zero requests
-# unless explicitly enabled in a local config after approval is recorded in
-# docs/SOURCES.md. Interim use is lookup-only, low volume, browser-like
-# headers, cache >= 5 min (Jobdanmark) / >= 15 min (Jobbank).
+# established, so they SHIP DISABLED (enabled = false): `ingest --all` and the
+# scheduler skip them with ZERO requests, and `ingest --source` exits 2.
+# Interim use is lookup-only, low volume, browser-like headers, cache >= 5 min
+# (Jobdanmark) / >= 15 min (Jobbank). Careers Denmark MCP stays lookup-only
+# (probe-mcp only) until written unattended-use permission is recorded in
+# docs/SOURCES.md.
 # ---------------------------------------------------------------------------
 
 # Jobdanmark: undocumented frontend JSON POST search ({base_url}/{page}).

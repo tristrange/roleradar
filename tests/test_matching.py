@@ -106,7 +106,7 @@ def test_upstream_board_id_match_merges_and_records_evidence(session_factory) ->
 
 
 def test_canonical_listing_url_match(session_factory) -> None:
-    url = "https://ats.example.com/jobs/42"  # employer host, not a provider host
+    url = "https://boards.greenhouse.io/acme/jobs/42"  # posting-level employer ATS URL
     apply(
         session_factory,
         "jobicy",
@@ -310,7 +310,7 @@ def test_expiry_of_one_occurrence_is_not_canonical_closure(session_factory) -> N
                 "j-1",
                 "ML Engineer",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/9",
+                listing_url="https://boards.greenhouse.io/acme/jobs/9",
             )
         ],
     )
@@ -321,7 +321,7 @@ def test_expiry_of_one_occurrence_is_not_canonical_closure(session_factory) -> N
             obs(
                 "h-1",
                 "ML Engineer",
-                listing_url="https://ats.example.com/j/9",  # canonical URL match
+                listing_url="https://boards.greenhouse.io/acme/jobs/9",  # canonical URL match
                 expires_at=datetime(2026, 11, 1, tzinfo=UTC),  # provider expiry elapsed
                 expires_at_precision="second",
             )
@@ -389,7 +389,7 @@ def test_recency_breaks_ties_within_same_tier(session_factory) -> None:
                 "j-1",
                 "Old Title",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/1",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
             )
         ],
         when=NOW,
@@ -397,7 +397,7 @@ def test_recency_breaks_ties_within_same_tier(session_factory) -> None:
     apply(
         session_factory,
         "himalayas",
-        [obs("h-1", "New Title", listing_url="https://ats.example.com/j/1")],
+        [obs("h-1", "New Title", listing_url="https://boards.greenhouse.io/acme/jobs/1")],
         when=LATER,
     )
     with session_factory() as session:
@@ -420,7 +420,7 @@ def test_source_filtered_pagination_uses_unique_vacancy_ids(
                 "j-1",
                 "Shared Role",
                 work_mode=WorkMode.REMOTE,
-                listing_url="https://ats.example.com/j/1",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
             )
         ],
         when=NOW,
@@ -428,7 +428,7 @@ def test_source_filtered_pagination_uses_unique_vacancy_ids(
     apply(
         session_factory,
         "himalayas",
-        [obs("h-1", "Shared Role", listing_url="https://ats.example.com/j/1")],
+        [obs("h-1", "Shared Role", listing_url="https://boards.greenhouse.io/acme/jobs/1")],
         when=NOW,
     )
     apply(
@@ -502,7 +502,7 @@ def test_reverse_board_lookup_matches_when_board_row_arrives_after_aggregator(
 def test_third_occurrence_joins_already_matched_vacancy(session_factory) -> None:
     """Finding (PR #5): an active match on the foreign endpoint must not block
     a NEW occurrence from joining the same vacancy via shared canonical URL."""
-    url = "https://ats.example.com/jobs/77"
+    url = "https://boards.greenhouse.io/acme/jobs/77"
     apply(
         session_factory,
         "jobicy",
@@ -582,3 +582,127 @@ def test_canonical_field_cleared_when_occurrence_withdraws_value(
     # No location evidence -> out of the local view, still in all.
     assert client.get("/jobs", params={"view": "local"}).json()["total"] == 0
     assert client.get("/jobs", params={"view": "all"}).json()["total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# ADR 0003: canonical-URL merges require posting-level identity evidence
+# ---------------------------------------------------------------------------
+
+
+def test_generic_careers_page_url_never_merges(session_factory) -> None:
+    """A generic careers URL (no posting id) does not uniquely identify one
+    requisition — two sources sharing it must stay separate."""
+    url = "https://acme.example.com/careers"
+    apply(session_factory, "jobicy", [obs("j-1", "Engineer", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Engineer", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_shared_application_landing_page_never_merges(session_factory) -> None:
+    """A shared apply landing page used by many requisitions is not identity."""
+    url = "https://acme.example.com/apply"
+    apply(session_factory, "jobicy", [obs("j-1", "Engineer A", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Engineer B", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_distinct_requisitions_with_posting_urls_stay_separate(session_factory) -> None:
+    """Posting-level URLs that differ (different requisition ids) never merge,
+    even with identical title and employer."""
+    apply(
+        session_factory,
+        "jobicy",
+        [
+            obs(
+                "j-1",
+                "Backend Engineer",
+                employer_label="Acme",
+                listing_url="https://boards.greenhouse.io/acme/jobs/1",
+            )
+        ],
+    )
+    apply(
+        session_factory,
+        "himalayas",
+        [
+            obs(
+                "h-1",
+                "Backend Engineer",
+                employer_label="Acme",
+                listing_url="https://boards.greenhouse.io/acme/jobs/2",
+            )
+        ],
+    )
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_posting_level_url_on_provider_host_never_merges(session_factory) -> None:
+    """Even a URL shaped like a posting URL must not merge when its host is a
+    configured provider's own host (aggregator/redirect link)."""
+    url = "https://jobicy.com/jobs/9001/9"
+    apply(session_factory, "jobicy", [obs("j-1", "Role", listing_url=url)])
+    apply(session_factory, "himalayas", [obs("h-1", "Role", listing_url=url)])
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_url_matching_disabled_with_empty_patterns(session_factory) -> None:
+    """Passing no patterns disables canonical-URL matching entirely; the
+    authoritative board-ID rule is unaffected."""
+    url = "https://boards.greenhouse.io/acme/jobs/42"
+    with session_factory() as session:
+        apply_page(
+            session,
+            "jobicy",
+            ObservationPage(observations=[obs("j-1", "Role", listing_url=url)]),
+            NOW,
+            provider_hosts=HOSTS,
+            canonical_url_patterns=(),
+        )
+        apply_page(
+            session,
+            "himalayas",
+            ObservationPage(observations=[obs("h-1", "Role", listing_url=url)]),
+            NOW,
+            provider_hosts=HOSTS,
+            canonical_url_patterns=(),
+        )
+        session.commit()
+    assert counts(session_factory) == (2, 2, 0)
+
+
+def test_canonical_url_patterns_config_compiles_and_validates(tmp_path) -> None:
+    from pathlib import Path
+
+    from roleradar.config import canonical_url_patterns, load_config
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[matching]
+canonical_url_patterns = ["^https://boards\\\\.greenhouse\\\\.io/[^/]+/jobs/\\\\d+"]
+[sources.freehire]
+base_url = "https://freehire.test/api"
+page_size = 5
+"""
+    )
+    cfg = load_config(Path(cfg_path))
+    patterns = canonical_url_patterns(cfg)
+    assert len(patterns) == 1
+    assert patterns[0].match("https://boards.greenhouse.io/acme/jobs/7")
+    assert not patterns[0].match("https://acme.example.com/careers")
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[matching]
+canonical_url_patterns = ["([unclosed"]
+[sources.freehire]
+base_url = "https://freehire.test/api"
+"""
+    )
+    with pytest.raises(ValueError, match="invalid canonical_url_patterns"):
+        canonical_url_patterns(load_config(bad))

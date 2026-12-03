@@ -160,8 +160,13 @@ def test_classifier_conflicting_evidence_stays_unknown() -> None:
         ]
     )
     assert decision is DenmarkEligibility.UNKNOWN
-    # Location says eligible, timezone says not: conservative -> unknown.
-    decision2, _ = classify_eligibility(
+
+
+def test_classifier_broad_geography_with_restrictive_timezone_is_ineligible() -> None:
+    """M02D correction: independent mandatory restrictions combine conjunctively.
+    "Worldwide" locations + a mandatory UTC-8..-2 timezone cannot be performed
+    from Denmark (UTC+1/+2), so the vacancy is ineligible — not unknown."""
+    decision, evidence = classify_eligibility(
         [
             FakeOcc(
                 "himalayas",
@@ -170,7 +175,93 @@ def test_classifier_conflicting_evidence_stays_unknown() -> None:
             )
         ]
     )
-    assert decision2 is DenmarkEligibility.UNKNOWN
+    assert decision is DenmarkEligibility.INELIGIBLE
+    assert evidence["location_decision"] == "eligible"
+    assert evidence["timezone_decision"] == "ineligible"
+
+
+def test_classifier_broad_geography_with_dk_timezone_is_eligible() -> None:
+    decision, _ = classify_eligibility(
+        [
+            FakeOcc(
+                "himalayas",
+                candidate_locations=["Worldwide"],
+                timezone_restrictions=["UTC+0 to UTC+3"],
+            )
+        ]
+    )
+    assert decision is DenmarkEligibility.ELIGIBLE
+
+
+# ---------------------------------------------------------------------------
+# M02D adversarial regression cases
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        # The mere presence of "Denmark" is NOT proof Denmark is permitted:
+        ("Worldwide except Denmark", False),
+        ("Worldwide excluding Denmark", False),
+        ("Denmark not supported", False),
+        ("Denmark unavailable", False),
+        ("Denmark excluded", False),
+        ("Not Denmark", False),
+        ("No Denmark", False),
+        # ... while plain Denmark mentions still permit it:
+        ("Denmark", True),
+        ("Only Denmark", True),
+        ("Denmark or Sweden", True),
+        # A negation about ANOTHER place must not exclude Denmark (PR #6):
+        ("Denmark (not Copenhagen)", True),
+        ("Denmark or Sweden (excluding Norway)", True),
+        # Cover phrase narrowed by a recognized non-DK geography stays unknown:
+        ("Europe excluding Norway", None),
+    ],
+)
+def test_item_covers_denmark_denmark_negation(item: str, expected: bool | None) -> None:
+    assert item_covers_denmark(item) is expected
+
+
+@pytest.mark.parametrize(
+    ("restrictions", "expected_vote"),
+    [
+        (["Worldwide except Denmark"], "ineligible"),
+        (["Denmark not supported"], "ineligible"),
+        # Mixed recognized exclusion + unrecognized alternative: the unknown
+        # alternative must not silently become a confirmed exclusion.
+        (["USA, Copenhagen"], "unknown"),
+        (["US Only, Flexible"], "unknown"),
+        # Recognized exclusions only still exclude:
+        (["USA, UK"], "ineligible"),
+        # A permitting alternative wins over excluding siblings (OR):
+        (["USA, Denmark"], "eligible"),
+    ],
+)
+def test_location_vote_mixed_alternatives(restrictions: list[str], expected_vote: str) -> None:
+    vote, _ = location_vote(restrictions)
+    assert vote == expected_vote
+
+
+def test_classifier_worldwide_except_denmark_is_ineligible() -> None:
+    decision, evidence = classify_eligibility(
+        [FakeOcc("remoteok", candidate_locations=["Worldwide except Denmark"])]
+    )
+    assert decision is DenmarkEligibility.INELIGIBLE
+    assert evidence["location_decision"] == "ineligible"
+
+
+def test_classifier_mixed_recognized_and_unrecognized_is_unknown() -> None:
+    decision, _ = classify_eligibility([FakeOcc("jobicy", candidate_locations=["USA, Copenhagen"])])
+    assert decision is DenmarkEligibility.UNKNOWN
+
+
+def test_classifier_denmark_not_supported_is_ineligible() -> None:
+    decision, _ = classify_eligibility(
+        [FakeOcc("himalayas", candidate_locations=["Denmark not supported"])]
+    )
+    assert decision is DenmarkEligibility.INELIGIBLE
 
 
 def test_classifier_no_evidence_is_unknown() -> None:

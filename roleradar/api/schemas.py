@@ -58,6 +58,10 @@ class Job(BaseModel):
     # Raw geographic evidence from the source, uninterpreted.
     geography_text: str | None
     published_at: datetime | None
+    # Precision of the canonical publication stamp: "day" means the source
+    # gave a date without a time — it must not read as a precise midnight UTC
+    # instant.
+    published_at_precision: Literal["second", "day"] | None
     expires_at: datetime | None
     # True when the provider expiry has elapsed. This says nothing about current
     # availability: an observed row has no implied current availability.
@@ -129,6 +133,52 @@ class IngestionRunList(BaseModel):
     limit: int = Field(ge=1)
     offset: int = Field(ge=0)
     total: int
+
+
+class SourceRetention(BaseModel):
+    """Retention state for one source (removal policies from docs/SOURCES.md)."""
+
+    remove_expired: bool
+    removals: int
+    last_removal_at: datetime | None
+
+
+class SourceHealth(BaseModel):
+    """Per-source operational health projection (M02D `GET /sources`).
+
+    Distinguishes the latest attempted run from the last successful one, and
+    publication/first-discovery/last-observation/verification stay separate
+    facts on the occurrences themselves. `failure_summary` values are
+    sanitized (error kind and safe reason only). Never-run sources appear with
+    nulls and `eligible_now=true`.
+    """
+
+    key: str
+    kind: str
+    display_name: str
+    site_url: str
+    enabled: bool
+    scopes: list[str]
+    min_run_interval_seconds: float
+    min_request_interval_seconds: float
+    max_requests_in_window: int
+    request_window_seconds: float
+    last_run: IngestionRunOut | None
+    last_success: IngestionRunOut | None
+    last_scope: str | None
+    run_totals: dict[str, int]
+    occurrences: int
+    vacancies: int
+    newest_observed_at: datetime | None
+    freshness_seconds: float | None
+    next_eligible_at: datetime | None
+    eligible_now: bool
+    retention: SourceRetention
+
+
+class SourceHealthList(BaseModel):
+    items: list[SourceHealth]
+    now: datetime
 
 
 class Health(BaseModel):

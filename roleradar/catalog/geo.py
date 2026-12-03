@@ -1,4 +1,4 @@
-"""Deterministic geographic eligibility classifier (M02C, ADR 0002 / architecture).
+"""Deterministic geographic eligibility classifier (M02C, corrected in M02D).
 
 Classifies whether a vacancy can be performed from Denmark using ONLY explicit,
 reliable source restrictions stated by the provider:
@@ -10,7 +10,12 @@ reliable source restrictions stated by the provider:
 
 It never infers candidate ineligibility from an employer's office address or
 from raw location text, and it never equates geographic eligibility with
-employment authorization. Conflicting evidence resolves conservatively to
+employment authorization. M02D corrections: the mere presence of the word
+Denmark is not proof that Denmark is permitted ("Worldwide except Denmark",
+"Denmark not supported" are exclusions); unrecognized alternatives never
+silently become confirmed exclusions; alternatives within one restriction are
+OR, while separate mandatory restriction kinds (locations vs timezones) are
+AND. Contradictory evidence about the same axis resolves conservatively to
 ``unknown``. Workplace location, remote work mode, and permitted candidate
 locations stay separate facts; this classifier only reads the structured
 restriction claims.
@@ -30,8 +35,19 @@ if TYPE_CHECKING:
 # alternatives) before evaluation, so "Denmark, Sweden" is not misread as one
 # opaque token.
 _ITEM_SPLIT = re.compile(r"[,;]|\s*/\s*")
-# An item naming Denmark permits work from Denmark.
+# An item naming Denmark permits work from Denmark — UNLESS the negation
+# directly targets Denmark ("Worldwide except Denmark", "Denmark not
+# supported", "Not Denmark"): the mere presence of the word Denmark is not
+# proof that Denmark is permitted. The exclusion word must be ADJACENT to the
+# DK/DENMARK token, so a negation about another place ("Denmark (not
+# Copenhagen)", "Denmark or Sweden (excluding Norway)") does not exclude
+# Denmark.
 _DK_ITEM = re.compile(r"\b(DK|DENMARK)\b")
+_DK_EXCLUDED = re.compile(
+    r"\b(?:EXCEPT|EXCLUDING|EXCLUDED|EXCLUSION|NOT|NO|UNSUPPORTED|UNAVAILABLE|EXCEPTED)"
+    r"\s+(?:DK|DENMARK)\b"
+    r"|\b(?:DK|DENMARK)\s+(?:NOT|NO|UNSUPPORTED|UNAVAILABLE|EXCLUDED|EXCEPTED)\b"
+)
 # Word-boundary phrases whose presence means the restriction covers Denmark
 # (worldwide / Europe-wide models).
 _COVER_PHRASE = re.compile(r"\b(WORLDWIDE|ANYWHERE|GLOBAL|EUROPE|EMEA|EEA|EU)\b")
@@ -61,16 +77,21 @@ def item_covers_denmark(item: str) -> bool | None:
     """Classify ONE restriction item.
 
     True: the item permits work from Denmark. False: the item is a recognized
-    restriction that explicitly excludes Denmark. None: the item cannot be
-    interpreted reliably and must not count as evidence either way.
+    restriction that explicitly excludes Denmark (including Denmark named
+    together with a negation/exclusion: "Worldwide except Denmark", "Denmark not
+    supported"). None: the item cannot be interpreted reliably and must not
+    count as evidence either way.
     """
     upper = item.upper()
     if _DK_ITEM.search(upper):
-        return True
+        # Denmark excluded only when the negation is adjacent to the DK token;
+        # a negation about another place leaves Denmark permitted.
+        return not bool(_DK_EXCLUDED.search(upper))
     cover = bool(_COVER_PHRASE.search(upper))
     exclusion = bool(_EXCLUSION_ITEM.search(upper))
     if cover and exclusion:
-        # A qualified worldwide phrase ("Anywhere in the US"): unreliable.
+        # A cover phrase narrowed to a recognized non-DK geography
+        # ("Anywhere in the US"): unreliable.
         return None
     if cover:
         if _QUALIFIER.search(upper):
@@ -84,9 +105,11 @@ def item_covers_denmark(item: str) -> bool | None:
 def location_vote(restrictions: list[str]) -> tuple[str, list[dict[str, object]]]:
     """Vote from candidate-location restrictions: eligible/ineligible/unknown.
 
-    Items are alternatives (OR): any item permitting Denmark makes the vote
-    eligible; otherwise a recognized excluding item makes it ineligible;
-    otherwise the vote stays unknown (never inferred).
+    Items are alternatives (OR) within a restriction: any item permitting
+    Denmark makes the vote eligible. An unrecognized alternative must not let a
+    recognized excluding sibling become a confirmed exclusion (prefer unknown),
+    so: any True -> eligible; else any None -> unknown; else any False ->
+    ineligible; else unknown.
     """
     details: list[dict[str, object]] = []
     decisions: list[bool | None] = []
@@ -97,6 +120,8 @@ def location_vote(restrictions: list[str]) -> tuple[str, list[dict[str, object]]
             details.append({"item": item, "covers_denmark": decision})
     if any(d is True for d in decisions):
         vote = "eligible"
+    elif any(d is None for d in decisions):
+        vote = "unknown"
     elif any(d is False for d in decisions):
         vote = "ineligible"
     else:
@@ -143,10 +168,14 @@ def classify_eligibility(
 ) -> tuple[DenmarkEligibility, dict[str, object]]:
     """Resolve (denmark_eligibility, evidence) from explicit restrictions only.
 
-    Decision rules (conservative): `ineligible` only when at least one explicit
-    restriction vote says ineligible and no vote says eligible and there is no
-    conflict; `eligible` when at least one vote says eligible and none says
-    ineligible; otherwise `unknown`.
+    Alternatives WITHIN one restriction are OR (see `location_vote`); separate
+    mandatory restriction kinds (candidate locations vs timezone restrictions)
+    are AND: every mandatory restriction must permit Denmark, so one
+    ineligible axis decides ineligible even when the other axis is broad
+    (e.g. "Worldwide" locations + "UTC-8 to UTC-2" timezone cannot be performed
+    from Denmark). Contradictory evidence about the SAME axis (different
+    occurrences voting eligible and ineligible) is a conflict and resolves
+    conservatively to `unknown`, as does any uninterpretable evidence.
     """
     loc_votes: list[str] = []
     tz_votes: list[str] = []
@@ -182,12 +211,15 @@ def classify_eligibility(
             )
     loc = _vote(loc_votes)
     tz = _vote(tz_votes)
-    votes = [v for v in (loc, tz) if v is not None]
-    if "conflict" in votes:
+    axes = [v for v in (loc, tz) if v is not None]
+    if "conflict" in axes:
+        # Contradictory evidence about the same restriction kind: unknown.
         decision = DenmarkEligibility.UNKNOWN
-    elif "ineligible" in votes and "eligible" not in votes:
+    elif "ineligible" in axes:
+        # Independent mandatory restrictions combine conjunctively (AND):
+        # one axis explicitly excluding Denmark decides ineligible.
         decision = DenmarkEligibility.INELIGIBLE
-    elif "eligible" in votes and "ineligible" not in votes:
+    elif axes and all(v == "eligible" for v in axes):
         decision = DenmarkEligibility.ELIGIBLE
     else:
         decision = DenmarkEligibility.UNKNOWN

@@ -235,5 +235,49 @@ class IngestionRun(Base):
     rows_inserted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rows_updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Provider-content removals performed by retention enforcement at the end
+    # of this run (see roleradar.catalog.retention).
+    retention_removed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Sanitized failure summary: error kind and safe reason only, never payloads.
     failure_summary: Mapped[str | None] = mapped_column(Text)
+
+
+class ProviderRequest(Base):
+    """One provider request in the persistent request ledger (M02D).
+
+    Every request a source makes is recorded here, so source-level request
+    limits (minimum interval and rolling window caps) are enforced across
+    separate ingestion invocations, not only within one run. Rows are
+    operational metadata only — no payloads — and are pruned once older than
+    any configured window plus a margin.
+    """
+
+    __tablename__ = "provider_requests"
+    __table_args__ = (Index("ix_provider_request_source_time", "source_key", "requested_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    host: Mapped[str | None] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OccurrenceRemoval(Base):
+    """Audit record of one provider-content removal (retention enforcement).
+
+    Distinct from canonical vacancy closure (M03): removing an occurrence
+    deletes that source's stored row (and its vacancy only when no other
+    occurrence remains); the vacancy is never marked closed by this. Match
+    evidence that would be cascade-deleted with the occurrence is snapshotted
+    into `detail` so the decision stays auditable and reconstructable.
+    """
+
+    __tablename__ = "occurrence_removals"
+    __table_args__ = (Index("ix_occurrence_removal_source_time", "source_key", "removed_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    external_id: Mapped[str] = mapped_column(Text, nullable=False)
+    vacancy_id: Mapped[int | None] = mapped_column(BigInteger)
+    reason: Mapped[str] = mapped_column(String(50), nullable=False)
+    detail: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+    removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -58,7 +58,9 @@ def test_pacing_within_budget_sends_request_normally() -> None:
     assert clock.slept == [4.0]
 
 
-def test_request_timeout_accounts_for_elapsed_pacing_wait(engine, http_budgets) -> None:
+def test_request_timeout_accounts_for_elapsed_pacing_wait(
+    engine, http_budgets, session_factory
+) -> None:
     """Regression (M02B finding 2): the per-request timeout must shrink by the
     time already spent waiting in the pacing gate, not just by the run budget
     measured before the wait."""

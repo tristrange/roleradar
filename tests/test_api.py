@@ -179,3 +179,131 @@ def test_ingestion_runs_route(client: TestClient, seeded) -> None:
 def test_empty_database_returns_empty_lists(client: TestClient) -> None:
     assert client.get("/jobs").json()["items"] == []
     assert client.get("/ingestion-runs").json()["items"] == []
+
+
+def test_sources_health_projection(client: TestClient, seeded) -> None:
+    resp = client.get("/sources")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["now"] == "2026-12-02T12:00:00Z"
+    by_key = {item["key"]: item for item in body["items"]}
+    assert set(by_key) == {"freehire", "jobicy"}
+
+    freehire = by_key["freehire"]
+    assert freehire["enabled"] is True
+    assert freehire["kind"] == "freehire"
+    assert freehire["scopes"] == ["default"]
+    assert freehire["last_run"]["outcome"] == "completed"
+    assert freehire["last_run"]["source_key"] == "freehire"
+    assert freehire["last_success"]["id"] == freehire["last_run"]["id"]
+    assert freehire["last_scope"] == "default"
+    assert freehire["run_totals"] == {"completed": 1}
+    assert freehire["occurrences"] == 1 and freehire["vacancies"] == 1
+    assert freehire["newest_observed_at"] == "2026-12-02T12:00:00Z"
+    assert freehire["freshness_seconds"] == 0.0
+    assert freehire["eligible_now"] is True  # cadence 0
+    assert freehire["next_eligible_at"] is None
+    assert freehire["retention"] == {
+        "remove_expired": False,
+        "removals": 0,
+        "last_removal_at": None,
+    }
+
+    # Never-run source appears with nulls.
+    jobicy = by_key["jobicy"]
+    assert jobicy["last_run"] is None
+    assert jobicy["last_success"] is None
+    assert jobicy["last_scope"] is None
+    assert jobicy["run_totals"] == {}
+    assert jobicy["newest_observed_at"] == "2026-12-02T12:00:00Z"
+    assert jobicy["eligible_now"] is True
+
+
+def test_source_health_detail_and_unknown(client: TestClient, seeded) -> None:
+    resp = client.get("/sources/jobicy")
+    assert resp.status_code == 200
+    assert resp.json()["key"] == "jobicy"
+    assert client.get("/sources/ghost").status_code == 404
+
+
+def test_source_health_next_eligible_at_with_cadence(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    from roleradar.config import SourceConfig
+
+    slow = SourceConfig(
+        source_key="slow",
+        enabled=True,
+        base_url="https://slow.test/api",
+        page_size=5,
+        display_name="Slow",
+        site_url="https://slow.test",
+        min_run_interval_seconds=3600.0,
+    )
+    sources = {"slow": slow}
+    app = create_app(session_factory, sources, now=lambda: NOW)
+    client = TestClient(app)
+    # No runs yet: eligible now, no next_eligible_at.
+    body = client.get("/sources/slow").json()
+    assert body["eligible_now"] is True and body["next_eligible_at"] is None
+    with session_factory() as session:
+        session.add(
+            IngestionRun(
+                source_key="slow",
+                scope={"scope": "default", "params": {}},
+                status=RunStatus.FINISHED,
+                outcome=RunOutcome.FAILED,
+                stop_reason="page_failed:transport",
+                started_at=NOW - timedelta(minutes=30),
+                finished_at=NOW - timedelta(minutes=29),
+                elapsed_ms=60000,
+                max_pages=2,
+                page_size=5,
+                pages_committed=0,
+                rows_seen=0,
+                rows_rejected=0,
+                rows_inserted=0,
+                rows_updated=0,
+                retry_count=3,
+                failure_summary="page_failed:transport",
+            )
+        )
+        session.commit()
+    body = client.get("/sources/slow").json()
+    assert body["eligible_now"] is False
+    assert body["next_eligible_at"] == "2026-12-02T12:30:00Z"
+    assert body["last_run"]["outcome"] == "failed"
+    assert body["last_run"]["failure_summary"] == "page_failed:transport"  # sanitized
+    assert body["last_success"] is None
+    assert body["run_totals"] == {"failed": 1}
+
+
+def test_job_published_at_precision_is_exposed(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    """Date-only source publication must not read as a precise midnight UTC stamp."""
+    sources = {"freehire": make_source_config("freehire")}
+    app = create_app(session_factory, sources, now=lambda: NOW)
+    client = TestClient(app)
+    with session_factory() as session:
+        apply_page(
+            session,
+            "freehire",
+            ObservationPage(
+                observations=[
+                    observation(
+                        "fh-day",
+                        "Day-precision Role",
+                        published_at=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
+                        published_at_precision="day",
+                    )
+                ]
+            ),
+            NOW,
+        )
+        session.commit()
+    job = client.get("/jobs", params={"q": "Day-precision"}).json()["items"][0]
+    assert job["published_at"] == "2026-12-01T00:00:00Z"
+    assert job["published_at_precision"] == "day"
+    detail = client.get(f"/jobs/{job['id']}").json()
+    assert detail["published_at_precision"] == "day"

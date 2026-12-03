@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { jobsPath } from "./api";
-import { ALL_JOBS, RUNS, SUMMARY, jsonResponse, queryJobs } from "./test/fixtures";
+import { ALL_JOBS, RUNS, SOURCES, SUMMARY, jsonResponse, queryJobs } from "./test/fixtures";
 import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
@@ -17,6 +17,7 @@ function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSumm
     calls.push(url);
     if (url.startsWith("/catalog/summary")) return jsonResponse(summary);
     if (url.startsWith("/ingestion-runs")) return jsonResponse(RUNS);
+    if (url.startsWith("/sources")) return jsonResponse(SOURCES);
     if (url.startsWith("/jobs/")) {
       const id = Number(url.slice("/jobs/".length));
       const found = ALL_JOBS.find((j) => j.id === id);
@@ -257,8 +258,10 @@ describe("App", () => {
     await screen.findByText("25 vacancies");
     const summaryEl = screen.getByText(/Recent ingestion runs/);
     await userEvent.click(summaryEl);
-    expect(await screen.findByText("denmark")).toBeInTheDocument();
-    expect(screen.getByText("completed")).toBeInTheDocument();
+    // "denmark" also appears in the (closed) source health panel, so assert
+    // presence rather than uniqueness.
+    expect((await screen.findAllByText("denmark")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("completed").length).toBeGreaterThan(0);
   });
 });
 
@@ -273,5 +276,42 @@ describe("jobsPath", () => {
     expect(
       jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0 }),
     ).toBe("/jobs?q=x&work_mode=remote&limit=20&offset=0");
+  });
+});
+
+describe("SourcesPanel", () => {
+  it("renders source health: state, last run, freshness, next eligible, removals", async () => {
+    installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    await userEvent.click(await screen.findByText(/Source health/));
+    // Enabled source with a recorded run.
+    expect((await screen.findAllByText("Freehire")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("enabled").length).toBeGreaterThan(0);
+    expect(screen.getByText(/completed · 2026-12-02 22:00 UTC/)).toBeInTheDocument();
+    expect(screen.getByText("12.0h ago")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-02 23:00 UTC")).toBeInTheDocument(); // next eligible
+    // Never-run source: nulls and "now".
+    expect(screen.getByText("Himalayas")).toBeInTheDocument();
+    expect(screen.getAllByText("never run").length).toBe(2); // himalayas + careersdenmark
+    expect(screen.getAllByText("never observed").length).toBe(2);
+    // Retention removals are visible.
+    expect(screen.getByText("3")).toBeInTheDocument(); // retention removals (himalayas)
+    expect(screen.getByText(/expiry purge/)).toBeInTheDocument();
+    // Disabled (lookup-only) source shows its state and makes clear it is off.
+    expect(screen.getByText("Careers Denmark (MCP)")).toBeInTheDocument();
+    expect(screen.getAllByText("disabled").length).toBe(1);
+    expect(screen.getByText("n/a (disabled)")).toBeInTheDocument();
+  });
+
+  it("shows a day-precision publication stamp as a date, not a midnight instant", async () => {
+    installMockApi();
+    // Job id 4 ("Data Engineer") is on page 2 of the default view; filter to it.
+    window.history.replaceState(null, "", "/?q=Data%20Engineer");
+    render(<App />);
+    // The day-precision source stamp renders as a date with an explicit
+    // precision marker, never as a bare midnight UTC instant.
+    expect(await screen.findByText(/2026-11-30 \(day precision\)/)).toBeInTheDocument();
+    expect(screen.queryByText("2026-11-30 00:00 UTC")).not.toBeInTheDocument();
   });
 });

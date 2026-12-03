@@ -46,6 +46,9 @@ export interface Job {
   eligibility_evidence: Record<string, unknown> | null;
   geography_text: string | null;
   published_at: string | null;
+  // Precision of the canonical publication stamp: "day" means the source gave
+  // a date without a time (not a precise midnight UTC instant).
+  published_at_precision: "second" | "day" | null;
   expires_at: string | null;
   provider_expiry_elapsed: boolean | null;
   created_at: string;
@@ -103,4 +106,39 @@ export interface IngestionRunList {
   limit: number;
   offset: number;
   total: number;
+}
+
+export interface SourceRetention {
+  remove_expired: boolean;
+  removals: number;
+  last_removal_at: string | null;
+}
+
+export interface SourceHealth {
+  key: string;
+  kind: string;
+  display_name: string;
+  site_url: string;
+  enabled: boolean;
+  scopes: string[];
+  min_run_interval_seconds: number;
+  min_request_interval_seconds: number;
+  max_requests_in_window: number;
+  request_window_seconds: number;
+  last_run: IngestionRun | null;
+  last_success: IngestionRun | null;
+  last_scope: string | null;
+  run_totals: Record<string, number>;
+  occurrences: number;
+  vacancies: number;
+  newest_observed_at: string | null;
+  freshness_seconds: number | null;
+  next_eligible_at: string | null;
+  eligible_now: boolean;
+  retention: SourceRetention;
+}
+
+export interface SourceHealthList {
+  items: SourceHealth[];
+  now: string;
 }
