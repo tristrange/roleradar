@@ -8,6 +8,14 @@ operator rejections (match_rejections); match_edges store the typed minimal
 evidence behind current groups. Absorbed handles stay resolvable through
 vacancy_aliases; a group whose lawful content is fully erased leaves a
 content-free handle.
+
+Availability (ADR 0005, M03B) keeps typed LATEST facts per occurrence (direct
+listing status with separate local receipt / provider response / effective
+evidence times, attempt health, validated complete-board omission and
+unlisting facts with their proving run) plus a trusted board coverage
+baseline, explicit vacancy-level closure facts, and a durable per-source
+policy store so retention survives configuration changes. Listing-level
+status is never canonical closure of the underlying vacancy.
 """
 
 from __future__ import annotations
@@ -74,6 +82,18 @@ class AliasState(enum.StrEnum):
     RESOLVABLE = "resolvable"
     REVIEW_NEEDED = "review_needed"
     CONTENT_FREE = "content_free"
+
+
+class ListingStatus(enum.StrEnum):
+    """Latest direct listing-status result (ADR 0005, M03B).
+
+    This is a LISTING-level fact about one provider listing (e.g. Jobicy's
+    batch status), never a confirmed closure of the underlying vacancy.
+    """
+
+    ACTIVE = "active"
+    CLOSED = "closed"
+    UNKNOWN = "unknown"
 
 
 # Timestamp precision is kept separately so a provider date without a time is
@@ -152,6 +172,8 @@ class SourceOccurrence(Base):
         # Lookup indexes for deterministic cross-source matching.
         Index("ix_source_occurrence_listing_url", "listing_url"),
         Index("ix_source_occurrence_upstream", "upstream_source", "upstream_external_id"),
+        # M03B: oldest-attempt-first status recheck selection per source.
+        Index("ix_source_occurrence_status_attempt", "source_key", "last_status_attempt_at"),
         CheckConstraint(
             "published_at_precision IN ('second', 'day') OR published_at_precision IS NULL",
             name="ck_occurrence_published_precision",
@@ -214,6 +236,35 @@ class SourceOccurrence(Base):
     first_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- M03B occurrence-level availability evidence (ADR 0005) ---
+    # Latest direct listing-status result for THIS occurrence, kept separate
+    # from ordinary feed sightings. `last_status_at` is the local receipt time;
+    # `status_response_at` is the provider-stated response time (e.g. Jobicy
+    # `checkedAt`); `status_evidence_at` is the effective evidence time (the
+    # earlier of a valid provider response time and local receipt minus the
+    # reported HTTP cache age). Older facts for the same ID are ignored on
+    # write; equally current conflicting statuses become `unknown` (recheck).
+    last_status: Mapped[ListingStatus | None] = mapped_column(
+        str_enum(ListingStatus, "listing_status")
+    )
+    last_status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_response_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_evidence_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Attempt health only: a failed request never changes `last_status`.
+    last_status_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_status_attempt_outcome: Mapped[str | None] = mapped_column(String(50))
+    # Validated complete-board omission (with the run that proved it) and
+    # present-but-unlisted facts. A newer authoritative board presence clears
+    # them at write time. Neither is canonical closure.
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    missing_run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("ingestion_runs.id", ondelete="SET NULL")
+    )
+    unlisted_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unlisted_run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("ingestion_runs.id", ondelete="SET NULL")
+    )
 
     vacancy: Mapped[Vacancy] = relationship(back_populates="occurrences", foreign_keys=[vacancy_id])
 
@@ -356,6 +407,12 @@ class IngestionRun(Base):
     # Provider-content removals performed by retention enforcement at the end
     # of this run (see roleradar.catalog.retention).
     retention_removed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # M03B lifecycle counters, kept SEPARATE from discovery-run denominators:
+    # status verification batches committed in this run, IDs checked, and
+    # failed batch attempts (a status failure never fails the feed pages).
+    status_batches: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status_ids_checked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Sanitized failure summary: error kind and safe reason only, never payloads.
     failure_summary: Mapped[str | None] = mapped_column(Text)
 
@@ -371,11 +428,22 @@ class ProviderRequest(Base):
     """
 
     __tablename__ = "provider_requests"
-    __table_args__ = (Index("ix_provider_request_source_time", "source_key", "requested_at"),)
+    __table_args__ = (
+        Index("ix_provider_request_source_time", "source_key", "requested_at"),
+        # M03B: shared provider/host request-limit groups share one rolling
+        # window across every member source and endpoint (e.g. Jobicy feed +
+        # status, or multiple Ashby tenants on one posting API host).
+        Index("ix_provider_request_group_time", "group_key", "requested_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     source_key: Mapped[str] = mapped_column(String(50), nullable=False)
     host: Mapped[str | None] = mapped_column(Text)
+    # Configured request-group scope of this request, when the called host
+    # belongs to a `[[request_groups]]` entry. NULL keeps the source-level
+    # scope only. Migration 0005 backfills pre-upgrade rows by host so they
+    # are charged to their group while still inside an active window.
+    group_key: Mapped[str | None] = mapped_column(String(50))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
@@ -401,3 +469,87 @@ class OccurrenceRemoval(Base):
     match_edges_removed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rejections_scrubbed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BoardCoverage(Base):
+    """Trusted coverage baseline for one complete-board source (ADR 0005, M03B).
+
+    A snapshot negative (a previously known posting absent from a validated
+    complete board) is only accepted against the LAST TRUSTED raw membership
+    (listed + present-but-unlisted IDs). Suspicious snapshots — an empty
+    response for a formerly populated board, a nonempty snapshot losing more
+    than half of the trusted raw count, schema drift or wrong-tenant evidence —
+    are QUARANTINED: they update no baseline, apply no omission/unlisting
+    facts and ingest no rows; their counts stay visible here for review.
+    Coverage updates and their negative transitions commit atomically with the
+    page write that proved them.
+    """
+
+    __tablename__ = "board_coverage"
+
+    source_key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    # Last trusted raw membership (sorted usable IDs, listed + unlisted).
+    trusted_raw_ids: Mapped[list[str] | None] = mapped_column(JSONB)
+    trusted_raw_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    trusted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trusted_run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("ingestion_runs.id", ondelete="SET NULL")
+    )
+    # Latest snapshot attempt, validated or quarantined (counts stay visible).
+    last_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_snapshot_run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("ingestion_runs.id", ondelete="SET NULL")
+    )
+    last_snapshot_raw_count: Mapped[int | None] = mapped_column(Integer)
+    last_snapshot_listed_count: Mapped[int | None] = mapped_column(Integer)
+    last_snapshot_unlisted_count: Mapped[int | None] = mapped_column(Integer)
+    last_snapshot_rejected_count: Mapped[int | None] = mapped_column(Integer)
+    # "validated" | "quarantined_empty" | "quarantined_shrink" | "quarantined_drift"
+    last_snapshot_outcome: Mapped[str | None] = mapped_column(String(50))
+    quarantine_reason: Mapped[str | None] = mapped_column(String(100))
+    quarantined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class VacancyClosureFact(Base):
+    """Typed explicit closure signal about the UNDERLYING vacancy (ADR 0005).
+
+    Reserved for authoritative vacancy-level closure: a fresh fact with no
+    conflicting fresh active evidence confirms canonical closure; a conflict
+    projects recheck. The M03 production adapters supply no such signal, so
+    this path is exercised with synthetic verified evidence only. Listing-
+    level closed/expired statuses never write here.
+    """
+
+    __tablename__ = "vacancy_closure_facts"
+    __table_args__ = (Index("ix_vacancy_closure_fact_vacancy", "vacancy_id", "received_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    vacancy_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("vacancies.id", ondelete="CASCADE"), nullable=False
+    )
+    # Attesting source namespace and evidence rule (typed, minimal).
+    source_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    rule: Mapped[str] = mapped_column(String(50), nullable=False)
+    # Provider-stated time of the closure signal and the local receipt time,
+    # kept separate (ADR 0005).
+    attested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SourcePolicy(Base):
+    """Durable per-source policy store (M03B follow-up, ADR 0004).
+
+    Retention obligations must remain enforceable for already-stored
+    occurrences even when a source is DISABLED or REMOVED from the current
+    configuration, so the active policy is persisted here on every writer pass
+    and read back by retention enforcement and the read-time visibility
+    constraint. Never carries provider content — policy flags only.
+    """
+
+    __tablename__ = "source_policies"
+
+    source_key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    # Allowlisted policy payload, e.g. {"remove_expired": true}.
+    policy: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

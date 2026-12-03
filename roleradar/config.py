@@ -133,6 +133,70 @@ class MatchingSettings(BaseModel):
     ]
 
 
+# --- M03B availability defaults (ADR 0005) ---------------------------------
+# Freshness limits are configurable per source under
+# [sources.<key>.availability]; these are the global defaults. Observation age
+# limit starts at seven days; the direct-status verification age limit at 24
+# hours; a status response clearly older than the freshness budget at receipt
+# (initially one hour) is rejected as stale evidence.
+DEFAULT_OBSERVATION_MAX_AGE_SECONDS = 7 * 86400.0
+DEFAULT_VERIFICATION_MAX_AGE_SECONDS = 86400.0
+DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS = 3600.0
+DEFAULT_CLOSURE_MAX_AGE_SECONDS = 86400.0
+
+
+class AvailabilityDefaults(BaseModel):
+    """Global availability defaults (ADR 0005); per-source tables override."""
+
+    observation_max_age_seconds: float = DEFAULT_OBSERVATION_MAX_AGE_SECONDS
+    verification_max_age_seconds: float = DEFAULT_VERIFICATION_MAX_AGE_SECONDS
+    status_freshness_budget_seconds: float = DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS
+    # A fresh explicit vacancy-level closure fact only confirms canonical
+    # closure while it is within this age.
+    closure_max_age_seconds: float = DEFAULT_CLOSURE_MAX_AGE_SECONDS
+
+
+@dataclass(frozen=True)
+class AvailabilitySettings:
+    """Per-source availability/lifecycle settings (merged over the defaults)."""
+
+    observation_max_age_seconds: float = DEFAULT_OBSERVATION_MAX_AGE_SECONDS
+    verification_max_age_seconds: float = DEFAULT_VERIFICATION_MAX_AGE_SECONDS
+    status_freshness_budget_seconds: float = DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS
+    # Whether this source has an applicable direct-status recheck route (e.g.
+    # Jobicy's batch status API). Status checks only ever run inside the
+    # source's own eligible pass — never a separate poller.
+    has_status_route: bool = False
+    # Batch shape for the status route: at most this many IDs per request and
+    # at most this many batches per run (0 disables the status phase).
+    status_batch_size: int = 100
+    status_max_batches_per_run: int = 0
+
+
+class RequestGroup(BaseModel):
+    """One shared provider/host request-limit group (M03B operations).
+
+    Every outgoing request to a member host is recorded in the request ledger
+    under this group IN ADDITION to its source scope, so a shared quota (e.g.
+    Jobicy's feed + status endpoints, or several Ashby tenants on one posting
+    API host) is enforced across sources and invocations. Hosts must be
+    disjoint across groups. Source run cadence stays independent.
+    """
+
+    name: str
+    hosts: list[str]
+    max_requests_in_window: int = 0
+    request_window_seconds: float = 60.0
+    min_request_interval_seconds: float = 0.0
+
+
+# Provider kinds whose documented fair use allows at most one automated pass
+# per hour across ALL configured instances (Jobicy). Configuring more than
+# one ENABLED instance of such a kind is rejected; use named scopes on the
+# single instance instead.
+PASS_LIMITED_KINDS = frozenset({"jobicy"})
+
+
 @dataclass(frozen=True)
 class RetentionPolicy:
     """Per-source retention/removal rules (docs/SOURCES.md register).
@@ -193,6 +257,12 @@ class SourceConfig:
     # (0 disables the window cap). Source level, never per scope.
     max_requests_in_window: int = 0
     request_window_seconds: float = 60.0
+    # M03B: per-source availability/lifecycle settings ([sources.<key>.availability]).
+    availability: AvailabilitySettings = field(default_factory=AvailabilitySettings)
+    # M03B: wall-clock minute to avoid for this source's runs where a
+    # wall-clock schedule is configured (e.g. Jobicy asks for passes away from
+    # minute 00). A run starting in that minute is skipped with zero requests.
+    avoid_minute: int | None = None
 
     @property
     def provider_kind(self) -> str:
@@ -226,12 +296,42 @@ class Config:
     area: AreaSettings
     matching: MatchingSettings
     sources: dict[str, SourceConfig]
+    # M03B: global availability defaults + shared provider/host request groups.
+    availability: AvailabilityDefaults = field(default_factory=AvailabilityDefaults)
+    request_groups: tuple[RequestGroup, ...] = ()
 
     def source(self, source_key: str) -> SourceConfig:
         try:
             return self.sources[source_key]
         except KeyError:
             raise KeyError(f"unknown source: {source_key!r}") from None
+
+    def groups_for_host(self, host: str | None) -> tuple[RequestGroup, ...]:
+        """Request groups whose member hosts include `host` (normalized)."""
+        if not host:
+            return ()
+        wanted = host.lower()
+        return tuple(g for g in self.request_groups if wanted in {h.lower() for h in g.hosts})
+
+    def availability_for(self, source_key: str) -> AvailabilitySettings:
+        """Merged availability settings for one source (per-source over defaults)."""
+        base = self.availability
+        src = self.sources.get(source_key)
+        if src is None:
+            return AvailabilitySettings(
+                observation_max_age_seconds=base.observation_max_age_seconds,
+                verification_max_age_seconds=base.verification_max_age_seconds,
+                status_freshness_budget_seconds=base.status_freshness_budget_seconds,
+            )
+        av = src.availability
+        return AvailabilitySettings(
+            observation_max_age_seconds=av.observation_max_age_seconds,
+            verification_max_age_seconds=av.verification_max_age_seconds,
+            status_freshness_budget_seconds=av.status_freshness_budget_seconds,
+            has_status_route=av.has_status_route,
+            status_batch_size=av.status_batch_size,
+            status_max_batches_per_run=av.status_max_batches_per_run,
+        )
 
 
 def _get_str(table: dict[str, object], key: str, default: str) -> str:
@@ -268,6 +368,43 @@ def _str_table(raw: object, what: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items()}
 
 
+def _availability_settings(table: dict[str, object], what: str) -> AvailabilitySettings:
+    def _num(key: str, default: float) -> float:
+        value = table.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{what}.{key} must be a number")
+        if float(value) <= 0:
+            raise ValueError(f"{what}.{key} must be > 0")
+        return float(value)
+
+    def _int(key: str, default: int, minimum: int) -> int:
+        value = table.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{what}.{key} must be an integer")
+        if value < minimum:
+            raise ValueError(f"{what}.{key} must be >= {minimum}")
+        return value
+
+    batch_size = _int("status_batch_size", 100, 1)
+    if batch_size > 100:
+        # Jobicy's batch status route accepts at most 100 IDs per request.
+        raise ValueError(f"{what}.status_batch_size must be <= 100")
+    return AvailabilitySettings(
+        observation_max_age_seconds=_num(
+            "observation_max_age_seconds", DEFAULT_OBSERVATION_MAX_AGE_SECONDS
+        ),
+        verification_max_age_seconds=_num(
+            "verification_max_age_seconds", DEFAULT_VERIFICATION_MAX_AGE_SECONDS
+        ),
+        status_freshness_budget_seconds=_num(
+            "status_freshness_budget_seconds", DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS
+        ),
+        has_status_route=_get_bool(table, "has_status_route", False),
+        status_batch_size=batch_size,
+        status_max_batches_per_run=_int("status_max_batches_per_run", 0, 0),
+    )
+
+
 def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"[sources.{source_key}] must be a table")
@@ -284,6 +421,18 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     if not isinstance(retention_raw, dict):
         raise ValueError(f"sources.{source_key}.retention must be a table")
     retention = RetentionPolicy(remove_expired=_get_bool(retention_raw, "remove_expired", False))
+    availability_raw = raw.get("availability", {})
+    if not isinstance(availability_raw, dict):
+        raise ValueError(f"sources.{source_key}.availability must be a table")
+    availability = _availability_settings(availability_raw, f"sources.{source_key}.availability")
+    avoid_minute_raw = raw.get("avoid_minute")
+    avoid_minute: int | None = None
+    if avoid_minute_raw is not None:
+        if isinstance(avoid_minute_raw, bool) or not isinstance(avoid_minute_raw, int):
+            raise ValueError(f"sources.{source_key}.avoid_minute must be an integer 0-59")
+        if not 0 <= avoid_minute_raw <= 59:
+            raise ValueError(f"sources.{source_key}.avoid_minute must be an integer 0-59")
+        avoid_minute = avoid_minute_raw
     kind_raw = raw.get("kind")
     if kind_raw is not None and not isinstance(kind_raw, str):
         raise ValueError(f"sources.{source_key}.kind must be a string")
@@ -319,6 +468,8 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         auto_match=_get_bool(raw, "auto_match", True),
         max_requests_in_window=max_requests_in_window,
         request_window_seconds=request_window_seconds,
+        availability=availability,
+        avoid_minute=avoid_minute,
     )
 
 
@@ -394,6 +545,76 @@ def matching_config(config: Config) -> MatchingConfig:
     )
 
 
+def request_groups_for_host(config: Config, host: str | None) -> tuple[RequestGroup, ...]:
+    """The configured request groups a host belongs to (usually 0 or 1)."""
+    return config.groups_for_host(host)
+
+
+def _parse_request_groups(raw: object) -> tuple[RequestGroup, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(g, dict) for g in raw):
+        raise ValueError("request_groups must be a list of tables ([[request_groups]])")
+    groups: list[RequestGroup] = []
+    seen_hosts: dict[str, str] = {}
+    seen_names: set[str] = set()
+    for entry in raw:
+        name = entry.get("name")
+        hosts_raw = entry.get("hosts")
+        if not isinstance(name, str) or not name:
+            raise ValueError("each request_groups entry needs a non-empty 'name'")
+        if name in seen_names:
+            raise ValueError(f"duplicate request_groups name {name!r}")
+        seen_names.add(name)
+        if (
+            not isinstance(hosts_raw, list)
+            or not hosts_raw
+            or not all(isinstance(h, str) and h for h in hosts_raw)
+        ):
+            raise ValueError(f"request_groups {name!r} needs a non-empty 'hosts' list of strings")
+        hosts = [h.lower() for h in hosts_raw]
+        for host in hosts:
+            if host in seen_hosts:
+                raise ValueError(
+                    f"host {host!r} belongs to both request groups {seen_hosts[host]!r} and "
+                    f"{name!r}; request-group hosts must be disjoint"
+                )
+            seen_hosts[host] = name
+        group = RequestGroup(
+            name=name,
+            hosts=hosts,
+            max_requests_in_window=_get_int(entry, "max_requests_in_window", 0),
+            request_window_seconds=_get_float(entry, "request_window_seconds", 60.0),
+            min_request_interval_seconds=_get_float(entry, "min_request_interval_seconds", 0.0),
+        )
+        if group.max_requests_in_window < 0:
+            raise ValueError(f"request_groups {name!r}: max_requests_in_window must be >= 0")
+        if group.request_window_seconds <= 0:
+            raise ValueError(f"request_groups {name!r}: request_window_seconds must be > 0")
+        groups.append(group)
+    return tuple(groups)
+
+
+def _check_pass_limited_kinds(sources: dict[str, SourceConfig]) -> None:
+    """Reject duplicate ACTIVE instances of pass-limited provider kinds.
+
+    Jobicy's fair use allows at most one automated pass per hour across all
+    configured instances; the supported shape is one instance with named
+    scopes (the shared request group still shares the request quota).
+    """
+    by_kind: dict[str, list[str]] = {}
+    for key, source in sources.items():
+        if source.enabled and source.provider_kind in PASS_LIMITED_KINDS:
+            by_kind.setdefault(source.provider_kind, []).append(key)
+    for kind, keys in by_kind.items():
+        if len(keys) > 1:
+            raise ValueError(
+                f"provider kind {kind!r} allows at most one enabled instance (pass limit is "
+                f"shared across instances); got {sorted(keys)} — use named scopes on a single "
+                f"instance instead"
+            )
+
+
 def load_config(path: Path | None = None) -> Config:
     if path is None:
         env_path = os.environ.get(ENV_CONFIG)
@@ -467,12 +688,43 @@ def load_config(path: Path | None = None) -> Config:
     matching = MatchingSettings(
         canonical_url_patterns=list(patterns_raw), ats_posting_rules=ats_rules
     )
+    availability_table = _table(raw, "availability")
+    availability = AvailabilityDefaults(
+        observation_max_age_seconds=_get_float(
+            availability_table,
+            "observation_max_age_seconds",
+            DEFAULT_OBSERVATION_MAX_AGE_SECONDS,
+        ),
+        verification_max_age_seconds=_get_float(
+            availability_table,
+            "verification_max_age_seconds",
+            DEFAULT_VERIFICATION_MAX_AGE_SECONDS,
+        ),
+        status_freshness_budget_seconds=_get_float(
+            availability_table,
+            "status_freshness_budget_seconds",
+            DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS,
+        ),
+        closure_max_age_seconds=_get_float(
+            availability_table, "closure_max_age_seconds", DEFAULT_CLOSURE_MAX_AGE_SECONDS
+        ),
+    )
+    for key, value in (
+        ("observation_max_age_seconds", availability.observation_max_age_seconds),
+        ("verification_max_age_seconds", availability.verification_max_age_seconds),
+        ("status_freshness_budget_seconds", availability.status_freshness_budget_seconds),
+        ("closure_max_age_seconds", availability.closure_max_age_seconds),
+    ):
+        if value <= 0:
+            raise ValueError(f"availability.{key} must be > 0")
+    request_groups = _parse_request_groups(raw.get("request_groups"))
     sources_raw = raw.get("sources", {})
     if not isinstance(sources_raw, dict):
         raise ValueError("[sources] must be a table")
     sources = {key: _source_config(key, value) for key, value in sources_raw.items()}
     if not sources:
         raise ValueError("config must define at least one source under [sources.*]")
+    _check_pass_limited_kinds(sources)
     return Config(
         database=database,
         api=api,
@@ -480,6 +732,8 @@ def load_config(path: Path | None = None) -> Config:
         area=area,
         matching=matching,
         sources=sources,
+        availability=availability,
+        request_groups=request_groups,
     )
 
 
