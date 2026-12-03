@@ -37,7 +37,8 @@ export interface Occurrence {
 
 export interface Job {
   id: number;
-  title: string;
+  // Null only on a content-free handle (no lawful content survives).
+  title: string | null;
   employer_label: string | null;
   location_text: string | null;
   work_mode: WorkMode;
@@ -51,6 +52,15 @@ export interface Job {
   published_at_precision: "second" | "day" | null;
   expires_at: string | null;
   provider_expiry_elapsed: boolean | null;
+  // Handle state (ADR 0004): "active", or "content_free" when no lawful
+  // source content survives (explicit unavailable result, no invented title).
+  state: string;
+  // Canonical first discovery, separate from handle creation time.
+  first_discovered_at: string | null;
+  // Per-field provenance: which permitted occurrence won each resolved field.
+  field_provenance: Record<string, unknown> | null;
+  // Set when served through a resolvable absorbed-handle alias.
+  resolved_from: number | null;
   created_at: string;
   occurrences: Occurrence[];
 }

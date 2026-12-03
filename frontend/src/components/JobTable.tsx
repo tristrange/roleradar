@@ -36,7 +36,7 @@ export function JobTable({
           <tr key={job.id}>
             <td data-label="Title">
               <button type="button" className="job-title" onClick={() => onSelect(job.id)}>
-                {job.title}
+                {job.title ?? "(content removed)"}
               </button>
               {job.work_mode === "remote" && (
                 <span className={eligibilityClass(job.denmark_eligibility)}>
