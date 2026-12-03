@@ -87,6 +87,8 @@ class IngestionService:
         monotonic: MonotonicFn = time.monotonic,
         now: NowFn = lambda: datetime.now(UTC),
         client_factory: Callable[..., httpx.Client] = httpx.Client,
+        provider_hosts: frozenset[str] = frozenset(),
+        source_tiers: dict[str, int] | None = None,
     ) -> None:
         self._engine = engine
         self._http = http
@@ -94,6 +96,8 @@ class IngestionService:
         self._monotonic = monotonic
         self._now = now
         self._client_factory = client_factory
+        self._provider_hosts = provider_hosts
+        self._source_tiers = source_tiers or {}
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 
     def run(
@@ -206,55 +210,62 @@ class IngestionService:
         position: str | None = None
         seen_positions: set[str] = set()
 
-        with self._client_factory(timeout=timeout) as client:
-            while True:
-                if pages_committed >= max_pages:
-                    stop_reason = "max_pages"
-                    break
-                if self._monotonic() - start >= budget:
-                    stop_reason = "run_budget_exceeded"
-                    failure = failure or "run_budget_exceeded"
-                    break
-                if position is not None:
-                    if position in seen_positions:
-                        stop_reason = "repeated_cursor"
-                        failure = "repeated_cursor"
+        try:
+            with self._client_factory(timeout=timeout) as client:
+                while True:
+                    if pages_committed >= max_pages:
+                        stop_reason = "max_pages"
                         break
-                    seen_positions.add(position)
+                    if self._monotonic() - start >= budget:
+                        stop_reason = "run_budget_exceeded"
+                        failure = failure or "run_budget_exceeded"
+                        break
+                    if position is not None:
+                        if position in seen_positions:
+                            stop_reason = "repeated_cursor"
+                            failure = "repeated_cursor"
+                            break
+                        seen_positions.add(position)
 
-                page, fetch_failure, retries = self._fetch_with_retries(
-                    provider, client, scope, position, page_size, start, budget
-                )
-                retry_count += retries
-                if fetch_failure is not None:
-                    stop_reason = fetch_failure
-                    failure = fetch_failure
-                    break
-                assert page is not None
+                    page, fetch_failure, retries = self._fetch_with_retries(
+                        provider, client, scope, position, page_size, start, budget
+                    )
+                    retry_count += retries
+                    if fetch_failure is not None:
+                        stop_reason = fetch_failure
+                        failure = fetch_failure
+                        break
+                    assert page is not None
 
-                try:
-                    counters = self._commit_page(source_config.source_key, run_id, page)
-                except Exception:
-                    # The page rolled back; earlier committed pages stay usable.
-                    # Finalize the run below with the counters already committed.
-                    stop_reason = "page_write_failed"
-                    failure = "page_write_failed"
-                    break
-                pages_committed += 1
-                rows_seen += counters.rows_seen
-                rows_rejected += counters.rows_rejected
-                rows_inserted += counters.rows_inserted
-                rows_updated += counters.rows_updated
+                    try:
+                        counters = self._commit_page(source_config.source_key, run_id, page)
+                    except Exception:
+                        # The page rolled back; earlier committed pages stay usable.
+                        # Finalize the run below with the counters already committed.
+                        stop_reason = "page_write_failed"
+                        failure = "page_write_failed"
+                        break
+                    pages_committed += 1
+                    rows_seen += counters.rows_seen
+                    rows_rejected += counters.rows_rejected
+                    rows_inserted += counters.rows_inserted
+                    rows_updated += counters.rows_updated
 
-                if not page.observations and not page.rejected:
-                    # A well-formed empty response is a valid observation of
-                    # zero matches for this scope.
-                    stop_reason = "empty_result"
-                    break
-                position = page.next_position
-                if position is None:
-                    stop_reason = "exhausted"
-                    break
+                    if not page.observations and not page.rejected:
+                        # A well-formed empty response is a valid observation of
+                        # zero matches for this scope.
+                        stop_reason = "empty_result"
+                        break
+                    position = page.next_position
+                    if position is None:
+                        stop_reason = "exhausted"
+                        break
+        finally:
+            # Provider-owned resources (e.g. a run-scoped MCP client session)
+            # are released when the run ends, even on failure.
+            close = getattr(provider, "close", None)
+            if callable(close):
+                close()
 
         elapsed_ms = int((self._monotonic() - start) * 1000)
         if failure is not None:
@@ -344,7 +355,14 @@ class IngestionService:
     def _commit_page(self, source_key: str, run_id: int, page: ObservationPage) -> PageCounters:
         session = self._session_factory()
         try:
-            counters = apply_page(session, source_key, page, self._now())
+            counters = apply_page(
+                session,
+                source_key,
+                page,
+                self._now(),
+                source_tier=self._source_tiers.get(source_key, 1),
+                provider_hosts=self._provider_hosts,
+            )
             session.execute(
                 text(
                     "UPDATE ingestion_runs SET pages_committed = pages_committed + 1, "

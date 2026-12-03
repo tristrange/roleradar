@@ -42,6 +42,18 @@ function OccurrenceCard({ occurrence }: { occurrence: Occurrence }) {
         <dd>{occurrence.location_text ?? "unresolved"}</dd>
         <dt>Geography evidence (raw)</dt>
         <dd className="raw">{occurrence.geography_text ?? "none recorded"}</dd>
+        {occurrence.candidate_locations && (
+          <>
+            <dt>Candidate locations (as listed)</dt>
+            <dd>{occurrence.candidate_locations.join(", ")}</dd>
+          </>
+        )}
+        {occurrence.timezone_restrictions && (
+          <>
+            <dt>Timezone restrictions (as listed)</dt>
+            <dd>{occurrence.timezone_restrictions.join(", ")}</dd>
+          </>
+        )}
         {occurrence.upstream_source && (
           <>
             <dt>Upstream board</dt>
@@ -111,6 +123,12 @@ export function JobDetail({
               </dd>
               <dt>Geography evidence (raw)</dt>
               <dd className="raw">{job.geography_text ?? "none recorded"}</dd>
+              <dt>Eligibility evidence</dt>
+              <dd className="raw">
+                {job.eligibility_evidence
+                  ? `basis: ${String(job.eligibility_evidence.basis ?? "none")} · decision: ${String(job.eligibility_evidence.decision ?? "unknown")}`
+                  : "none recorded"}
+              </dd>
               <dt>Published</dt>
               <dd>{formatPublished(job.published_at, null)}</dd>
               <dt>Provider expiry</dt>

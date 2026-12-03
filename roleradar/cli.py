@@ -3,9 +3,12 @@
 Commands:
   roleradar ingest --source KEY [--scope NAME] [--max-pages N] [--page-size M]
   roleradar serve [--host H] [--port P] [--static-dir DIR]
+  roleradar reconcile-matches
 
 `serve` also serves the built inspection dashboard at / when --static-dir
 (default frontend/dist) exists; the JSON API routes always take precedence.
+`reconcile-matches` runs one deterministic, reversible cross-source matching
+pass over the whole catalog (no network).
 
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
@@ -19,7 +22,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from roleradar.config import Config, load_config
+from roleradar.config import Config, load_config, provider_hosts, source_tiers
 from roleradar.db import make_engine
 from roleradar.ingestion.service import (
     IngestionService,
@@ -67,6 +70,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Built frontend directory to serve at / (default: frontend/dist; "
         "skipped when missing, API only)",
     )
+
+    reconcile = sub.add_parser(
+        "reconcile-matches",
+        help="One deterministic, reversible cross-source matching pass over the "
+        "whole catalog (no network requests)",
+    )
+    reconcile.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report the matches that would be applied without writing",
+    )
     return parser
 
 
@@ -96,7 +110,12 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
             # Unregistered provider kind: a configuration error, not a crash.
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        service = IngestionService(engine, config.http)
+        service = IngestionService(
+            engine,
+            config.http,
+            provider_hosts=provider_hosts(config),
+            source_tiers=source_tiers(config),
+        )
         try:
             result = service.run(
                 provider,
@@ -156,6 +175,41 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
+    """Deterministic cross-source matching pass over the existing catalog.
+
+    No network requests. Matches are recorded with their evidence and stay
+    reversible (see roleradar.catalog.matching.reverse_match).
+    """
+    from datetime import UTC, datetime
+
+    from roleradar.catalog.matching import reconcile_matches
+    from roleradar.db import make_session_factory
+
+    engine = make_engine(config.database.url)
+    try:
+        factory = make_session_factory(engine)
+        with factory() as session:
+            matches = reconcile_matches(
+                session, provider_hosts=provider_hosts(config), now=datetime.now(UTC)
+            )
+            if args.dry_run:
+                session.rollback()
+            else:
+                session.commit()
+    finally:
+        engine.dispose()
+    for match in matches:
+        ev = match.evidence
+        print(
+            f"match {match.id}: occurrence {match.occurrence_id} -> vacancy "
+            f"{match.target_vacancy_id} rule={match.evidence_kind} detail={ev.get('rule')}"
+        )
+    status = "(dry-run, not written)" if args.dry_run else "applied"
+    print(f"reconcile-matches: {len(matches)} match(es) {status}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     config = load_config(args.config)
@@ -163,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_ingest(config, args)
     if args.command == "serve":
         return _cmd_serve(config, args)
+    if args.command == "reconcile-matches":
+        return _cmd_reconcile_matches(config, args)
     return 2
 
 

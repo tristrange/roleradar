@@ -5,15 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { jobsPath } from "./api";
 import { ALL_JOBS, RUNS, SUMMARY, jsonResponse, queryJobs } from "./test/fixtures";
+import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
-function installMockApi(options: { failJobsOnce?: boolean } = {}) {
+function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSummary } = {}) {
   const calls: string[] = [];
   let jobsFailed = false;
+  const summary = options.summary ?? SUMMARY;
   const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     const url = String(input);
     calls.push(url);
-    if (url.startsWith("/catalog/summary")) return jsonResponse(SUMMARY);
+    if (url.startsWith("/catalog/summary")) return jsonResponse(summary);
     if (url.startsWith("/ingestion-runs")) return jsonResponse(RUNS);
     if (url.startsWith("/jobs/")) {
       const id = Number(url.slice("/jobs/".length));
@@ -216,6 +218,21 @@ describe("App", () => {
     const lastQ = new URLSearchParams(jobsCalls(calls).at(-1)!.split("?")[1]).get("q") ?? "";
     expect(lastQ.length).toBeLessThanOrEqual(100);
     expect(lastQ).toBe("x".repeat(100));
+  });
+
+  it("notes in the Remote view how many vacancies explicit restrictions exclude", async () => {
+    const summary: CatalogSummary = {
+      ...SUMMARY,
+      by_eligibility: { eligible: 2, ineligible: 3, unknown: 20 },
+    };
+    installMockApi({ summary });
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
+    await waitFor(() => expect(window.location.search).toContain("view=remote"));
+    expect(
+      await screen.findByText(/3 vacancies classified not Denmark-eligible .* All view/),
+    ).toBeInTheDocument();
   });
 
   it("pushes exactly one history entry per update even under StrictMode", async () => {

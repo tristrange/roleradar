@@ -78,6 +78,12 @@ export default function App() {
         `(${summary.data.local_unresolved_area - summary.data.local_outside_area} with no location evidence at all) — inspect them in the All view.`
       : null;
 
+  const ineligible = summary.data?.by_eligibility.ineligible ?? 0;
+  const remoteNote =
+    view === "remote" && ineligible > 0
+      ? `${ineligible} vacancies classified not Denmark-eligible (explicit source restrictions) are excluded from this view — inspect them in the All view.`
+      : null;
+
   return (
     <div className="app">
       <header className="header">
@@ -108,6 +114,7 @@ export default function App() {
         summary={summary.data}
       />
       {areaNote && <p className="area-note">{areaNote}</p>}
+      {remoteNote && <p className="area-note">{remoteNote}</p>}
 
       <main className="content">
         {jobs.loading && <Loading label="Loading vacancies…" />}
