@@ -1,6 +1,6 @@
 # ADR 0005. Availability derived from scoped evidence
 
-Status: accepted design for M03; implemented in M03B (2026-12-03), pending review.
+Status: accepted and merged in M03B (`ea185bb`) with follow-ups in M03C (`03f6839`).
 
 Date: 2026-12-03.
 
@@ -15,3 +15,5 @@ A valid direct status refers to the target it actually checks. Jobicy status is 
 Normal discovery surfaces fresh observed and verified-active vacancies that have an eligible source link. Inspection can show stale, missing, expired, conflicting, provider-closed, and canonical-closed cases with a reason and evidence time, where retention permits. Source removal and statuses that suppress discovery must be effective before pagination and apply links must respect the contributing occurrence's state.
 
 The [M03 brief](../milestones/03-identity-and-lifecycle.md#availability-and-discovery) defines precedence, provider coverage checks, and operational limits. The [source register](../SOURCES.md#m03-lifecycle-and-retention-evidence) records the source evidence.
+
+M04 starts each new employer board with positive-only discovery. Certifying omissions requires independently reviewed full-snapshot evidence for that board and its endpoint profile. See [ADR 0006](0006-employer-board-identity.md).
