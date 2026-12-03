@@ -184,8 +184,13 @@ def _posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> tuple[frozenset[
                             keys.add(PostingKey("ats_posting", f"{vendor}:{tenant}", posting_id))
             # Generic canonical URL allowlist (ADR 0003): posting-level shape
             # AND host not owned by a configured provider (aggregator and
-            # redirect hosts never merge).
-            patterns = mc.canonical_url_patterns or _DEFAULT_URL_PATTERNS
+            # redirect hosts never merge). An explicitly EMPTY pattern list
+            # disables URL-based matching entirely.
+            patterns = (
+                _DEFAULT_URL_PATTERNS
+                if mc.canonical_url_patterns is None
+                else mc.canonical_url_patterns
+            )
             if host not in mc.provider_hosts and any(p.match(url) for p in patterns):
                 keys.add(PostingKey("canonical_url", "", url))
     strong = {(k.domain, k.scope, k.ident) for k in keys if k.domain != "canonical_url"}
@@ -338,18 +343,51 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
         for v in {occ_rows[m].vacancy_id for m in group.members if m in occ_rows}:
             groups_by_vac.setdefault(v, []).append(group)
 
-    # Phase 1: assign each plan group a target handle.
+    # Phase 1: assign each plan group a target handle. Split-keeper handles are
+    # reserved first so a vacancy can never be the target of two plan groups.
     group_target: dict[int, int] = {}
     absorbed: dict[int, int] = {}  # old vacancy id -> survivor
     content_free: list[int] = []
     affected: set[int] = set()
+    split_vacs: set[int] = set()
+    keeper_of: dict[int, Group] = {}  # split vacancy id -> keeper plan group
+    for v, groups_v in groups_by_vac.items():
+        if len(groups_v) > 1:
+            split_vacs.add(v)
+            affected.add(v)
+            anchor_key = id_to_key.get(vac_rows[v].anchor_occurrence_id or -1)
+            keeper = next(
+                (g for g in groups_v if anchor_key is not None and anchor_key in set(g.members)),
+                None,
+            )
+            if keeper is not None:
+                keeper_of[v] = keeper
+            elif v not in content_free:
+                # Lost anchor: the old handle stays as a content-free
+                # unresolved reference; no plan group keeps it.
+                content_free.append(v)
     for group in sorted(plan.groups, key=lambda g: g.members[0]):
         members = set(group.members)
-        existing = sorted({occ_rows[m].vacancy_id for m in group.members if m in occ_rows})
+        # Vacancies reserved as ANOTHER group's split keeper are not available
+        # to this group (a vacancy can never be the target of two plan groups).
+        existing = sorted(
+            {
+                occ_rows[m].vacancy_id
+                for m in group.members
+                if m in occ_rows and keeper_of.get(occ_rows[m].vacancy_id, group) is group
+            }
+        )
         if not existing:
+            # Every current handle of this group is reserved elsewhere (or the
+            # group has no rows yet): allocate a fresh handle.
+            handle, restored = _allocate_handle(session, group, occ_rows, now, restore_from=members)
+            if restored:
+                stats.handles_restored += 1
+            group_target[id(group)] = handle
+            affected.add(handle)
             continue
         if len(existing) == 1 and current_members[existing[0]] == members:
-            group_target[id(group)] = existing[0]
+            # Unchanged group: no membership, handle or edge writes.
             stats.unchanged += 1
             continue
         if len(existing) > 1:
@@ -363,31 +401,21 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
             affected.update(existing)
             continue
         v = existing[0]
+        if keeper_of.get(v) is group:
+            # Split keeper: the component holding the anchor keeps the handle.
+            group_target[id(group)] = v
+            continue
         groups_v = groups_by_vac[v]
         if len(groups_v) == 1:
             group_target[id(group)] = v
             continue
-        # Split of one existing vacancy across several plan groups: the
-        # component holding the anchor keeps the active handle; other
-        # components restore an eligible absorbed handle or get a new one.
-        # If the anchor was erased and cannot disambiguate, the old handle
-        # stays as a content-free unresolved reference.
-        stats.splits += 1
-        affected.add(v)
-        anchor_key = id_to_key.get(vac_rows[v].anchor_occurrence_id or -1)
-        keeper = next(
-            (g for g in groups_v if anchor_key is not None and anchor_key in set(g.members)), None
-        )
-        if group is keeper:
-            group_target[id(group)] = v
-        else:
-            if anchor_key is None and v not in content_free:
-                content_free.append(v)
-            handle, restored = _allocate_handle(session, group, occ_rows, now, restore_from=members)
-            if restored:
-                stats.handles_restored += 1
-            group_target[id(group)] = handle
-            affected.add(handle)
+        # Non-keeper component of a split: restore an eligible absorbed
+        # handle whose anchor survives here, or allocate a new one.
+        handle, restored = _allocate_handle(session, group, occ_rows, now, restore_from=members)
+        if restored:
+            stats.handles_restored += 1
+        group_target[id(group)] = handle
+        affected.add(handle)
 
     # Phase 2: move members and rewrite evidence edges per changed group.
     for group in plan.groups:
@@ -434,6 +462,7 @@ def apply_plan(session: Session, plan: Plan, mc: MatchingConfig, now: datetime) 
         stats.handles_content_free += 1
     session.flush()
 
+    stats.splits = len(split_vacs)
     stats.abstains = sum(1 for g in plan.groups if g.abstained)
     for vac_id in sorted(affected | set(absorbed) | set(content_free)):
         vacancy = session.get(Vacancy, vac_id)
@@ -530,6 +559,10 @@ def _write_edges(
     stats.edges_removed += len(removed)
     for edge in removed:
         session.delete(edge)
+    # Flush deletes before inserts: SQLAlchemy's unit of work would otherwise
+    # flush the new edge rows before the deleted ones and trip the unique
+    # constraint within the same transaction.
+    session.flush()
     for e in group.edges:
         (a_source, a_external), (b_source, b_external) = canonical_pair(
             e.a.source, e.a.external_id, e.b.source, e.b.external_id

@@ -131,7 +131,11 @@ class Vacancy(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     occurrences: Mapped[list[SourceOccurrence]] = relationship(
-        back_populates="vacancy", cascade="all, delete-orphan"
+        back_populates="vacancy",
+        cascade="all, delete-orphan",
+        # anchor_occurrence_id is a second FK path to source_occurrences; the
+        # membership relationship is explicitly the vacancy_id one.
+        foreign_keys="SourceOccurrence.vacancy_id",
     )
     edges: Mapped[list[MatchEdge]] = relationship(
         back_populates="vacancy", cascade="all, delete-orphan"
@@ -211,7 +215,7 @@ class SourceOccurrence(Base):
     last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    vacancy: Mapped[Vacancy] = relationship(back_populates="occurrences")
+    vacancy: Mapped[Vacancy] = relationship(back_populates="occurrences", foreign_keys=[vacancy_id])
 
 
 def canonical_pair(

@@ -97,14 +97,28 @@ def create_app(
             url=cfg.site_url if cfg else "",
         )
 
+    # Sources whose approved expiry is a read-time visibility constraint.
+    restricted_sources = frozenset(
+        key for key, cfg in sources.items() if cfg.retention.remove_expired
+    )
+
     def visible_occurrence(occ: SourceOccurrence, current: datetime) -> bool:
         """Read-time visibility constraint (ADR 0004): approved expiry must not
         show restricted content even when cleanup is delayed — an occurrence of
         a remove_expired source whose provider expiry has elapsed is hidden."""
-        cfg = sources.get(occ.source_key)
-        restricted = cfg is not None and cfg.retention.remove_expired
+        restricted = occ.source_key in restricted_sources
         expired = occ.expires_at is not None and occ.expires_at < current
         return not (restricted and expired)
+
+    def visible_occurrence_sql(current: datetime) -> ColumnElement[bool]:
+        """SQL form of the read-time constraint, used to keep vacancies whose
+        every occurrence is hidden-expired out of the feed entirely."""
+        restricted_expired = (
+            SourceOccurrence.source_key.in_(sorted(restricted_sources))
+            & SourceOccurrence.expires_at.is_not(None)
+            & (SourceOccurrence.expires_at < current)
+        )
+        return ~restricted_expired
 
     def to_job(vacancy: Vacancy, *, resolved_from: int | None = None) -> Job:
         current = now()
@@ -226,8 +240,20 @@ def create_app(
             # limit/offset, so a source filter over multi-occurrence vacancies
             # pages distinct vacancies, never duplicate rows of one vacancy.
             # Content-free handles carry no lawful content and stay out of the
-            # feed; they resolve explicitly via GET /jobs/{id}.
-            id_stmt = select(Vacancy.id).distinct().where(Vacancy.state == VacancyState.ACTIVE)
+            # feed; they resolve explicitly via GET /jobs/{id}. A vacancy whose
+            # every occurrence is hidden by the read-time expiry constraint is
+            # likewise out of the feed (delayed cleanup must not show expired
+            # restricted content).
+            id_stmt = (
+                select(Vacancy.id)
+                .distinct()
+                .where(Vacancy.state == VacancyState.ACTIVE)
+                .where(
+                    Vacancy.id.in_(
+                        select(SourceOccurrence.vacancy_id).where(visible_occurrence_sql(now()))
+                    )
+                )
+            )
             if source is not None:
                 id_stmt = id_stmt.join(Vacancy.occurrences).where(
                     SourceOccurrence.source_key == source
