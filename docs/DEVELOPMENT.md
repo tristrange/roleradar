@@ -132,7 +132,10 @@ same Python 3.13 and PostgreSQL 17 as local.
    (disabled-pending-approval / lookup-only per
    [SOURCES.md](SOURCES.md)): a disabled source makes zero requests in
    `ingest --source` (exit 2) and is skipped with zero requests by
-   `ingest --all` / `schedule`.
+   `ingest --all` / `schedule`. M03C: exit 5 = an infrastructure failure
+   (database, migration/schema, ledger or catalog invariant) stopped the run —
+   the pass stops and remaining sources are not started; such failures are
+   never reported as ordinary source failures (`infrastructure_error:<category>`).
    Migration `0002_identity_and_geo` adds the `vacancy_matches` table,
    structured geography-evidence columns and the per-source `authority_tier`
    column; migration `0003_operational_state` (M02D) adds the
@@ -188,6 +191,10 @@ the configured `[area]` municipality list, `remote` = remote AND not
 classified ineligible by explicit source restrictions, `all`), plus
 `source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
+M03C: the normal discovery feed requires an eligible source link (absolute
+HTTP(S) listing/apply URL) on a qualifying occurrence — linkless vacancies
+leave the default feed and stay inspectable via `availability=inspect` and
+the detail route, labelled `no_link` (ADR 0005: the feed stays actionable).
 `GET /catalog/summary` returns catalog and per-source counts, eligibility
 counts, the configured area list, and the outside-area vs unresolved split
 (`local_outside_area` / `local_unresolved_area`). `GET /sources` and

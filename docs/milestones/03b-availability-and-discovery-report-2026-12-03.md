@@ -81,3 +81,7 @@ Fixture-based provider verification remains the reproducible gate (35 new tests)
 ## Handoff
 
 Branch `feat/m03b-availability-and-discovery` (6 focused commits on `1ddb418`) pushed; PR opened for Codex review; **not merged**; M03C not started. All checks green locally (§1: ruff format 93 files, ruff/mypy clean, 309 backend tests, frontend npm ci + typecheck + 19 tests + build); live catalog upgraded to `0005` with the scheduler verified stopped, live bounded smoke recorded (§3), and the seven-day evaluation restarted as a single persistent process (§5). Awaiting Codex review.
+
+## Addendum — final test counts after PR #8 review fixes (recorded in M03C, 2026-12-03)
+
+The "309 passed" in §1 predates the final PR #8 review fixes. The exact count on merged main `ea185bb` is **312 backend tests** (collected on `ea185bb`: 312; full suite green with exit 0). On this dev machine one of them intermittently errored at setup (`test_m03b_groups.py::test_group_window_shared_across_sources_and_endpoints`, lock timeout on the fixture TRUNCATE) because `test_m03b_api.py` leaked an unclosed session holding a lock on `source_policies`; the leak was fixed in M03C (`dc977a0`), after which the full suite is green: 312 passed on main, **329 passed** on the M03C branch (312 + 17 new M03C tests). Frontend unchanged at 19 tests.
