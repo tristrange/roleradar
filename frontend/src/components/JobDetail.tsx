@@ -130,7 +130,7 @@ export function JobDetail({
                   : "none recorded"}
               </dd>
               <dt>Published</dt>
-              <dd>{formatPublished(job.published_at, null)}</dd>
+              <dd>{formatPublished(job.published_at, job.published_at_precision)}</dd>
               <dt>Provider expiry</dt>
               <dd>
                 {job.expires_at ? formatDateTime(job.expires_at) : "none recorded"}

@@ -1,4 +1,4 @@
-import type { CatalogSummary, IngestionRunList, Job, JobList, View, WorkMode } from "./types";
+import type { CatalogSummary, IngestionRunList, Job, JobList, SourceHealthList, View, WorkMode } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -54,3 +54,4 @@ export const fetchJob = (id: number): Promise<Job> => getJson<Job>(`/jobs/${id}`
 export const fetchSummary = (): Promise<CatalogSummary> => getJson<CatalogSummary>("/catalog/summary");
 export const fetchRuns = (limit = 10): Promise<IngestionRunList> =>
   getJson<IngestionRunList>(`/ingestion-runs?limit=${limit}`);
+export const fetchSources = (): Promise<SourceHealthList> => getJson<SourceHealthList>("/sources");

@@ -180,14 +180,16 @@ body {
 }
 
 table.jobs,
-table.runs-table {
+table.runs-table,
+table.sources-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 14px;
 }
 
 table.jobs th,
-table.runs-table th {
+table.runs-table th,
+table.sources-table th {
   text-align: left;
   color: var(--muted);
   font-weight: 600;
@@ -200,13 +202,16 @@ table.runs-table th {
 }
 
 table.jobs td,
-table.runs-table td {
+table.runs-table td,
+table.sources-table td {
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
 
-table.jobs tbody tr:hover {
+table.jobs tbody tr:hover,
+table.runs-table tbody tr:hover,
+table.sources-table tbody tr:hover {
   background: #f7fafd;
 }
 
@@ -328,7 +333,8 @@ table.jobs tbody tr:hover {
   font-size: 13px;
 }
 
-.runs {
+.runs,
+.sources {
   margin-top: 14px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -336,13 +342,15 @@ table.jobs tbody tr:hover {
   padding: 10px 12px;
 }
 
-.runs summary {
+.runs summary,
+.sources summary {
   cursor: pointer;
   font-weight: 600;
   font-size: 14px;
 }
 
-.runs-table {
+.runs-table,
+.sources-table {
   margin-top: 10px;
   font-size: 13px;
 }
@@ -476,32 +484,38 @@ table.jobs tbody tr:hover {
   table.jobs tr,
   table.jobs td,
   table.runs-table,
+  table.sources-table,
   table.runs-table tbody,
   table.runs-table tr,
-  table.runs-table td {
+  table.runs-table td,
+  table.sources-table td {
     display: block;
     width: 100%;
   }
 
   table.jobs thead,
-  table.runs-table thead {
+  table.runs-table thead,
+  table.sources-table thead {
     display: none;
   }
 
   table.jobs tr,
-  table.runs-table tr {
+  table.runs-table tr,
+  table.sources-table tr {
     border-bottom: 2px solid var(--border);
     padding: 6px 0;
   }
 
   table.jobs td,
-  table.runs-table td {
+  table.runs-table td,
+  table.sources-table td {
     border: none;
     padding: 3px 12px;
   }
 
   table.jobs td::before,
-  table.runs-table td::before {
+  table.runs-table td::before,
+  table.sources-table td::before {
     content: attr(data-label) ": ";
     color: var(--muted);
     font-size: 12px;
@@ -531,4 +545,9 @@ table.jobs tbody tr:hover {
     border-radius: 0;
     border: none;
   }
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 12px;
 }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchJob, fetchJobs, fetchRuns, fetchSummary } from "./api";
+import { fetchJob, fetchJobs, fetchRuns, fetchSources, fetchSummary } from "./api";
 import { FilterBar, MAX_Q_LENGTH } from "./components/FilterBar";
 import { JobDetail } from "./components/JobDetail";
 import { JobTable } from "./components/JobTable";
 import { Pagination } from "./components/Pagination";
 import { RunsPanel } from "./components/RunsPanel";
+import { SourcesPanel } from "./components/SourcesPanel";
 import { EmptyState, ErrorBox, Loading } from "./components/Status";
 import { SummaryBar } from "./components/SummaryBar";
 import { ViewTabs } from "./components/ViewTabs";
@@ -61,6 +62,7 @@ export default function App() {
   const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
   const summary = useFetch(fetchSummary, []);
   const runs = useFetch(() => fetchRuns(10), []);
+  const sources = useFetch(fetchSources, []);
   const detail = useFetch(
     () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId)),
     [jobId],
@@ -146,6 +148,7 @@ export default function App() {
       </main>
 
       <RunsPanel state={runs} />
+      <SourcesPanel state={sources} />
 
       <footer className="footer">
         RoleRadar reads the local catalog only; no data leaves this machine. Provider links open the
