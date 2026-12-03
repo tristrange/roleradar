@@ -142,3 +142,14 @@ Per batch, on a focused branch from the accepted base: code + synthetic fixtures
 ## Handoff
 
 Implement one batch at a time (M02A now), committing workstream by workstream so each is reviewable independently. Run the automated checks and the bounded live verification, document results, push the branch, open a PR, and hand back to Codex for review. The owner authorizes merging; do not merge yourself, and do not start M02B–D before M02A is accepted.
+
+## Findings carried forward from M02B (2026-12-02)
+
+Recorded in the [M02B completion report](02b-early-inspection-dashboard-report-2026-12-02.md#4-findings-carried-forward-to-later-milestones-documented-for-review); relevant to the batches below:
+
+1. **Shared provider request pacing (M02D):** request pacing (`MinIntervalGate`) resets between ingestion invocations. When scheduling lands, enforce per-source request limits across invocations, not only within one run.
+2. **Timeouts vs pacing (M02C/M02D):** request timeouts do not account for elapsed provider pacing waits; add a regression test and fix if straightforward.
+3. **Ashby secondary locations (M02C adapter work / M04):** the Ashby adapter maps only the primary location; secondary addresses on multi-location postings are omitted.
+4. **No last-write-wins field resolution (M02C/M03):** `apply_page` currently overwrites canonical claim fields on re-observation. Once cross-source matching links multiple occurrences to one canonical vacancy, field resolution must use field-specific evidence and recency per ADR 0002 — never last-write-wins.
+5. **Source-filtered pagination under multi-occurrence vacancies (M02C/M03):** keep `count(distinct vacancy.id)` + join + `unique()` semantics correct (and tested) when canonical vacancies acquire several occurrences.
+6. **Relationship loading efficiency (M05):** the API builds full occurrence lists per list row (N+1 lazy loads); fine at ~100 rows — evaluate joined/selectin loading as the catalog grows.
