@@ -284,8 +284,10 @@ def select_recheck_due_ids(
             SourceOccurrence.source_key == source_key,
             SourceOccurrence.external_id.op("~")(r"^[0-9]+$"),
             or_(
-                # Never attempted.
-                SourceOccurrence.last_status_attempt_at.is_(None),
+                # No usable status result yet (never attempted, or the attempt
+                # failed): due, oldest attempt first so failing batches and
+                # capped budgets cannot starve the same IDs.
+                SourceOccurrence.last_status.is_(None),
                 # Explicit unknown / equally-current conflict means recheck.
                 SourceOccurrence.last_status == ListingStatus.UNKNOWN,
                 # Active fact older than the verification age limit with no
@@ -293,11 +295,6 @@ def select_recheck_due_ids(
                 and_(
                     SourceOccurrence.last_status == ListingStatus.ACTIVE,
                     SourceOccurrence.status_evidence_at < verification_cutoff,
-                    SourceOccurrence.last_observed_at < observation_cutoff,
-                ),
-                # No usable status yet and the ordinary sighting is stale.
-                and_(
-                    SourceOccurrence.last_status.is_(None),
                     SourceOccurrence.last_observed_at < observation_cutoff,
                 ),
             ),
@@ -324,15 +321,11 @@ def count_recheck_due(
         SourceOccurrence.source_key == source_key,
         SourceOccurrence.external_id.op("~")(r"^[0-9]+$"),
         or_(
-            SourceOccurrence.last_status_attempt_at.is_(None),
+            SourceOccurrence.last_status.is_(None),
             SourceOccurrence.last_status == ListingStatus.UNKNOWN,
             and_(
                 SourceOccurrence.last_status == ListingStatus.ACTIVE,
                 SourceOccurrence.status_evidence_at < verification_cutoff,
-                SourceOccurrence.last_observed_at < observation_cutoff,
-            ),
-            and_(
-                SourceOccurrence.last_status.is_(None),
                 SourceOccurrence.last_observed_at < observation_cutoff,
             ),
         ),
