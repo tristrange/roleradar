@@ -86,11 +86,47 @@ DEFAULT_CANONICAL_URL_PATTERNS: tuple[str, ...] = (
     r"^https://jobs\.lever\.co/[^/]+/[0-9a-fA-F-]{36}",
 )
 
+# Typed, allowlisted ATS posting-host rules (ADR 0004): a configured ATS
+# posting host may identify a posting through a typed vendor/tenant/ID parser.
+# Unlike the generic URL allowlist above, these rules are verified per ATS
+# vendor: the host is the vendor's public posting host (not an aggregator or
+# redirect host), and the pattern must extract named `tenant` and `id` groups.
+# Board-scoped ATS vendors normalize to the same posting key as the
+# `<vendor>-<tenant>` occurrence namespace, so distinct supported
+# representations of a known ATS posting corroborate one another.
+DEFAULT_ATS_POSTING_RULES: tuple[dict[str, str], ...] = (
+    {
+        "vendor": "ashby",
+        "host": "jobs.ashbyhq.com",
+        "pattern": r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$",
+    },
+)
+
+
+class AtsPostingRule(BaseModel):
+    """One typed ATS posting-host rule: vendor + host + tenant/id pattern."""
+
+    vendor: str
+    host: str
+    pattern: str
+
+    def compile(self) -> re.Pattern[str]:
+        compiled = re.compile(self.pattern)
+        if "tenant" not in compiled.groupindex or "id" not in compiled.groupindex:
+            raise ValueError(
+                f"ats_posting_rules pattern for {self.vendor!r} must define named "
+                "groups 'tenant' and 'id'"
+            )
+        return compiled
+
 
 class MatchingSettings(BaseModel):
-    """Deterministic cross-source identity evidence settings (ADR 0002/0003)."""
+    """Deterministic cross-source identity evidence settings (ADR 0002/0003/0004)."""
 
     canonical_url_patterns: list[str] = list(DEFAULT_CANONICAL_URL_PATTERNS)
+    ats_posting_rules: list[AtsPostingRule] = [
+        AtsPostingRule(**rule) for rule in DEFAULT_ATS_POSTING_RULES
+    ]
 
 
 @dataclass(frozen=True)
@@ -141,6 +177,12 @@ class SourceConfig:
     authority_tier: int = 1
     # Per-source retention/removal policy: [sources.<key>.retention] table.
     retention: RetentionPolicy = field(default_factory=RetentionPolicy)
+    # Whether this source's occurrences may join AUTOMATIC cross-source
+    # matching (ADR 0004). Required-erasure sources without a permitted durable
+    # matching key (e.g. Himalayas, whose external ID is a URL that must be
+    # erased) set auto_match = false: ordinary acquisition, same-source
+    # deduplication and retention are unaffected.
+    auto_match: bool = True
     # Cross-invocation request limit: at most `max_requests_in_window` requests
     # per `request_window_seconds` rolling window for this source, enforced
     # across separate ingestion invocations via the persistent request ledger
@@ -270,6 +312,7 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         adapter=adapter,
         authority_tier=authority_tier,
         retention=retention,
+        auto_match=_get_bool(raw, "auto_match", True),
         max_requests_in_window=max_requests_in_window,
         request_window_seconds=request_window_seconds,
     )
@@ -316,6 +359,21 @@ def canonical_url_patterns(config: Config) -> tuple[re.Pattern[str], ...]:
         except re.error as exc:
             raise ValueError(f"invalid canonical_url_patterns entry {raw!r}: {exc}") from exc
     return tuple(patterns)
+
+
+def ats_posting_rules(config: Config) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
+    """Compiled typed ATS posting-host rules: (vendor, host, pattern).
+
+    A listing URL on one of these verified hosts identifies a posting through
+    the typed vendor/tenant/ID parser (ADR 0004). Aggregator and redirect
+    hosts are never allowlisted here.
+    """
+    return tuple((rule.vendor, rule.host, rule.compile()) for rule in config.matching.ats_posting_rules)
+
+
+def matchable_sources(config: Config) -> frozenset[str]:
+    """Source keys whose occurrences may join automatic cross-source matching."""
+    return frozenset(key for key, source in config.sources.items() if source.auto_match)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -370,7 +428,27 @@ def load_config(path: Path | None = None) -> Config:
         isinstance(p, str) and p for p in patterns_raw
     ):
         raise ValueError("matching.canonical_url_patterns must be a list of non-empty strings")
-    matching = MatchingSettings(canonical_url_patterns=list(patterns_raw))
+    ats_rules_raw = matching_table.get("ats_posting_rules", list(DEFAULT_ATS_POSTING_RULES))
+    if not isinstance(ats_rules_raw, list) or not all(isinstance(r, dict) for r in ats_rules_raw):
+        raise ValueError("matching.ats_posting_rules must be a list of tables")
+    ats_rules: list[AtsPostingRule] = []
+    for raw_rule in ats_rules_raw:
+        vendor = raw_rule.get("vendor")
+        host = raw_rule.get("host")
+        pattern = raw_rule.get("pattern")
+        if not all(isinstance(v, str) and v for v in (vendor, host, pattern)):
+            raise ValueError(
+                "each matching.ats_posting_rules entry needs non-empty 'vendor', 'host', 'pattern'"
+            )
+        try:
+            rule = AtsPostingRule(vendor=vendor, host=host, pattern=pattern)
+            rule.compile()
+        except re.error as exc:
+            raise ValueError(f"invalid ats_posting_rules pattern {pattern!r}: {exc}") from exc
+        ats_rules.append(rule)
+    matching = MatchingSettings(
+        canonical_url_patterns=list(patterns_raw), ats_posting_rules=ats_rules
+    )
     sources_raw = raw.get("sources", {})
     if not isinstance(sources_raw, dict):
         raise ValueError("[sources] must be a table")

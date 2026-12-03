@@ -18,11 +18,19 @@ attempts_per_page = 3
 run_budget_seconds = 90
 
 # ---------------------------------------------------------------------------
-# Deterministic cross-source identity (ADR 0002/0003). A listing URL may drive
-# an automatic merge ONLY when it matches one of these host-anchored,
+# Deterministic cross-source identity (ADR 0002/0003/0004). A listing URL may
+# drive an automatic merge ONLY when it matches one of these host-anchored,
 # posting-id-bearing patterns AND its host is not a configured provider's own
 # host. Generic careers pages and shared application landing pages never merge.
 # Invalid patterns are a config error; an empty list disables URL matching.
+#
+# Typed ATS posting-host rules (ADR 0004): a VERIFIED ATS public posting host
+# may identify a posting through a typed vendor/tenant/ID parser even though an
+# enabled board credits the same host. The pattern must extract named `tenant`
+# and `id` groups; aggregator and redirect hosts must never be listed here.
+# Board-scoped vendors (ashby) normalize to the same posting key as the
+# `ashby-<tenant>` occurrence namespace, so distinct supported representations
+# of one ATS posting corroborate each other.
 # ---------------------------------------------------------------------------
 [matching]
 canonical_url_patterns = [
@@ -30,6 +38,11 @@ canonical_url_patterns = [
   "^https://boards\\.greenhouse\\.io/[^/]+/jobs/\\d+",
   "^https://jobs\\.lever\\.co/[^/]+/[0-9a-fA-F-]{36}",
 ]
+
+[[matching.ats_posting_rules]]
+vendor = "ashby"
+host = "jobs.ashbyhq.com"
+pattern = "^https://jobs\\.ashbyhq\\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
 
 # ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
@@ -217,6 +230,12 @@ min_request_interval_seconds = 1.0
 min_run_interval_seconds = 3600
 display_name = "Himalayas"
 site_url = "https://himalayas.app"
+# Himalayas' terms require erasing expired listings and its external ID is the
+# job URL, so no permitted durable matching key survives erasure (ADR 0004):
+# exclude it from AUTOMATIC cross-source matching until a permitted durable
+# rejection mechanism exists. Acquisition, same-source dedup and retention
+# are unaffected.
+auto_match = false
 [sources.himalayas.scopes.default]
 country = "DK"
 sort = "recent"
