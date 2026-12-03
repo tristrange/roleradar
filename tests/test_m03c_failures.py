@@ -56,7 +56,7 @@ from roleradar.domain import (
 from roleradar.ingestion.lock import IngestionLock
 from roleradar.ingestion.scheduler import run_all_pass
 from roleradar.ingestion.service import InfrastructureError, IngestionService
-from roleradar.models import IngestionRun, RunOutcome, RunStatus, SourceOccurrence
+from roleradar.models import IngestionRun, ListingStatus, RunOutcome, RunStatus, SourceOccurrence
 from roleradar.providers.base import register_provider
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
@@ -417,3 +417,54 @@ def test_status_provider_failure_still_preserves_feed_pages(
         ).scalar_one()
         assert occ.last_status is None
         assert occ.last_status_attempt_outcome == "status_failed:permanent_request"
+
+
+def test_infrastructure_finalization_preserves_committed_status_counters(
+    engine: Engine,
+    http_budgets: HttpBudgets,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #9 review: if one status batch commits and a later batch hits an
+    infrastructure failure, finalizing the run must not overwrite the durable
+    status counters already committed by the successful batch (the stored
+    verification facts survive and must stay counted in eval-report)."""
+    import roleradar.ingestion.service as svc
+
+    seed_numeric_occurrence(session_factory, "9001")
+    seed_numeric_occurrence(session_factory, "9002")
+    base = flaky_cfg("jobicy", status=True)
+    cfg = SourceConfig(
+        **{
+            **base.__dict__,
+            "source_key": "jobicy",
+            "kind": "flaky",
+            # One ID per batch so the phase runs two batches.
+            "availability": AvailabilitySettings(
+                has_status_route=True, status_batch_size=1, status_max_batches_per_run=2
+            ),
+        }
+    )
+    real_apply = svc.apply_status_batch
+    calls = {"n": 0}
+
+    def apply_then_fail(session, source_key, batch, receipt, now):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise IntegrityError("UPDATE source_occurrences …", {}, Exception("secret"))
+        return real_apply(session, source_key, batch, receipt, now)
+
+    monkeypatch.setattr(svc, "apply_status_batch", apply_then_fail)
+    service = IngestionService(engine, http_budgets, client_factory=client_factory, matching=MC)
+    with pytest.raises(InfrastructureError):
+        service.run(FlakyProvider(cfg, sleep=lambda s: None, monotonic=lambda: 0.0), cfg, 1, 5)
+    with session_factory() as session:
+        run = session.execute(select(IngestionRun)).scalar_one()
+        assert run.stop_reason == "infrastructure_error"
+        assert run.outcome == RunOutcome.FAILED
+        # The first batch's durable counters survive the failure finalization.
+        assert run.status_batches == 1
+        assert run.status_ids_checked == 1
+        occs = {o.external_id: o for o in session.execute(select(SourceOccurrence)).scalars()}
+        assert occs["9001"].last_status == ListingStatus.ACTIVE  # fact stored
+        assert occs["9002"].last_status is None  # failed batch applied nothing

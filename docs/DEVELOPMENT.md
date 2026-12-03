@@ -219,33 +219,27 @@ unchanged: the scheduler runs only the local CLI (PostgreSQL on 127.0.0.1,
 configured provider APIs); the read API stays loopback-only.
 
 ```sh
-# install registers the job but does NOT start it (RunAtLoad=false) — no
+# install registers the job but does NOT start it and does NOT arm a restart
+# condition (RunAtLoad=false AND KeepAlive=false at install) — no
 # automatically starting service without owner approval:
 ops/scheduler.sh install        # renders ~/Library/LaunchAgents/com.roleradar.scheduler.plist
-ops/scheduler.sh start          # explicit start; refuses a duplicate instance
-ops/scheduler.sh status         # launchd state, pid, duplicate check, log tail
+ops/scheduler.sh start          # explicit owner-approved start: re-renders KeepAlive=true,
+                                # bootstraps (starts now), refuses a duplicate instance
+ops/scheduler.sh status         # launchd state, pid, KeepAlive state, duplicate check, log tail
 ops/scheduler.sh logs [N]       # persistent log tail
-ops/scheduler.sh stop           # SIGTERM → clean shutdown after the current source
-ops/scheduler.sh remove         # unregister + delete the rendered plist (logs kept)
+ops/scheduler.sh stop           # unregisters the job (launchctl bootout sends SIGTERM —
+                                # clean shutdown after the current source — and removes the
+                                # KeepAlive restart condition) and re-renders KeepAlive=false,
+                                # so ingestion cannot resume during a stop
+ops/scheduler.sh render [true|false] [out]   # render the plist for review without installing
+ops/scheduler.sh remove         # stop + unregister + delete the rendered plist (logs kept)
 
-# BEFORE migrations or live catalog writes, verify the scheduler is stopped
-# (the DB advisory lock also rejects duplicate writers, but migrations do not
-# take it):
-ops/scheduler.sh ensure-stopped   # exit 1 if any scheduler process is running
+# BEFORE migrations or live catalog writes, verify the scheduler is stopped —
+# ensure-stopped fails if any scheduler process is running, the launchd job is
+# loaded with a PID, or the rendered plist still has KeepAlive=true (the DB
+# advisory lock also rejects duplicate writers, but migrations do not take it):
+ops/scheduler.sh ensure-stopped
 # equivalent manual check: pgrep -f "roleradar schedule"
-
-# metrics at any time (no network; reads the local database)
-uv run roleradar eval-report --days 7
-# per-source: runs actually attempted, completed/partial/failed, unfinished/
-# interrupted runs, completion rate WITH denominator, retries, freshness
-# (newest observation age), longest observed run gap (no cause attributed),
-# scope coverage, ledger request volume, separate listing-verification
-# counters (status_batches/status_ids/status_failures), retention removals and
-# the current source configuration; plus per-request-group request counts.
-# Expected/missed-run estimates are omitted (M03C): historical enablement,
-# cadence and scheduler coverage are not recorded, so they are not measurable.
-# Disabled and newly configured sources report n/a, not a penalizing 0%.
-# The same data is queryable via GET /ingestion-runs and GET /sources.
 ```
 
 A plain in-process loop also remains supported for ad-hoc runs:

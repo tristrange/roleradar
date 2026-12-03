@@ -38,17 +38,22 @@
     <string>__LOG_DIR__/scheduler.log</string>
 
     <!-- Explicit start only: RunAtLoad=false means installation registers the
-         job but never starts it automatically. No automatically starting
-         service is installed without owner approval; start it deliberately
-         with `ops/scheduler.sh start` (launchctl start). -->
+         job but never starts it automatically, and KeepAlive is rendered
+         FALSE at install time, so a registered job neither starts nor
+         restarts on its own. No automatically starting service is installed
+         without owner approval. The owner starts the scheduler deliberately
+         with `ops/scheduler.sh start`, which re-renders KeepAlive=true
+         (crash keep-alive active only from that explicit start onward);
+         `stop`/`remove` re-render it false and unregister the job so no
+         restart condition survives a stop. -->
     <key>RunAtLoad</key>
     <false/>
 
-    <!-- If the process exits unexpectedly, launchd restarts it. `stop` sends
-         SIGTERM, which the scheduler handles with a clean shutdown after the
-         current source. -->
+    <!-- Rendered by ops/scheduler.sh: false at install, true only after an
+         explicit `start`. launchd's KeepAlive "unconditionally keeps the job
+         alive", so it must never be active from mere installation. -->
     <key>KeepAlive</key>
-    <true/>
+    <__KEEP_ALIVE__/>
 
     <key>ProcessType</key>
     <string>Background</string>

@@ -578,6 +578,24 @@ class IngestionService:
 
         elapsed_ms = int((self._monotonic() - start) * 1000)
         if infra is not None:
+            # Recover the durable status counters already committed by earlier
+            # successful batches: _finalize_run writes them absolutely, so the
+            # in-memory values (still zero when the status phase raised) must
+            # not overwrite them — the stored verification facts survive and
+            # eval-report must keep counting them (PR #9 review).
+            with suppress(Exception):
+                with self._session_factory() as session:
+                    row = session.execute(
+                        select(
+                            IngestionRun.status_batches,
+                            IngestionRun.status_ids_checked,
+                            IngestionRun.status_failures,
+                        ).where(IngestionRun.id == run_id)
+                    ).one_or_none()
+                if row is not None:
+                    status_batches = max(status_batches, row[0] or 0)
+                    status_ids = max(status_ids, row[1] or 0)
+                    status_failures = max(status_failures, row[2] or 0)
             # Finalize distinctly (never as source success), best effort: a
             # broken database also breaks finalization, and the writer lock's
             # next acquisition reconciles the stale running run to
