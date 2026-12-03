@@ -119,12 +119,61 @@ def _canonical_url_candidate(
     )
 
 
+def _reverse_board_candidate(
+    session: Session, occurrence: SourceOccurrence
+) -> MatchCandidate | None:
+    """Reverse lookup: this occurrence IS a board row (source_key `<kind>-<board>`);
+    find existing aggregator claims pointing at the same board identity.
+
+    Matches must work in both ingestion orders: an aggregator row that arrived
+    before its board row carries the upstream claim, so when the board row
+    arrives later we look the claim up from this side.
+    """
+    source_key = occurrence.source_key
+    for kind in sorted(BOARD_ATS_KINDS):
+        prefix = f"{kind}-"
+        if not source_key.startswith(prefix):
+            continue
+        board = source_key[len(prefix) :]
+        if not board:
+            continue
+        claimed_id = f"{board}:{occurrence.external_id}"
+        foreign = session.execute(
+            select(SourceOccurrence)
+            .where(
+                SourceOccurrence.upstream_source == kind,
+                SourceOccurrence.upstream_external_id == claimed_id,
+                SourceOccurrence.id != occurrence.id,
+            )
+            .order_by(SourceOccurrence.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        if foreign is None or foreign.vacancy_id == occurrence.vacancy_id:
+            return None
+        return MatchCandidate(
+            foreign_occurrence_id=foreign.id,
+            evidence_kind="upstream_board_id",
+            evidence={
+                "rule": "upstream_board_id",
+                "lookup": "reverse",
+                "upstream_source": kind,
+                "board": board,
+                "board_external_id": occurrence.external_id,
+                "target_source_key": source_key,
+                "foreign_occurrence": f"{foreign.source_key}:{foreign.external_id}",
+            },
+        )
+    return None
+
+
 def find_match(
     session: Session, occurrence: SourceOccurrence, provider_hosts: frozenset[str]
 ) -> MatchCandidate | None:
     """Find strong identity evidence linking this occurrence to another one."""
-    return _upstream_board_candidate(session, occurrence) or _canonical_url_candidate(
-        session, occurrence, provider_hosts
+    return (
+        _upstream_board_candidate(session, occurrence)
+        or _reverse_board_candidate(session, occurrence)
+        or _canonical_url_candidate(session, occurrence, provider_hosts)
     )
 
 
@@ -187,15 +236,6 @@ def apply_match(
         return None
     if own_vacancy.id == foreign_vacancy.id:
         return None
-    # Already actively matched? Then the pair is already linked; nothing to do.
-    existing = session.execute(
-        select(VacancyMatch).where(
-            VacancyMatch.occurrence_id.in_([occurrence.id, foreign.id]),
-            VacancyMatch.reversed_at.is_(None),
-        )
-    ).scalar_one_or_none()
-    if existing is not None:
-        return None
 
     survivor, moved = (
         (own_vacancy, foreign)
@@ -203,6 +243,21 @@ def apply_match(
         <= (_min_tier(session, foreign_vacancy.id), foreign_vacancy.id)
         else (foreign_vacancy, occurrence)
     )
+    # An active match on the moved endpoint only blocks this move when it
+    # already links the moved occurrence into the survivor. A stale link to a
+    # DIFFERENT vacancy is superseded: it is reversed first (recorded, so the
+    # decision stays reversible) and the new evidence wins. This lets a third
+    # occurrence join an already-matched vacancy instead of being rejected.
+    existing = session.execute(
+        select(VacancyMatch).where(
+            VacancyMatch.occurrence_id == moved.id,
+            VacancyMatch.reversed_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if existing.target_vacancy_id == survivor.id:
+            return None  # the proposed move is already represented
+        reverse_match(session, existing, now)
     source_vacancy_id = moved.vacancy_id
     absorbed: dict[str, object] | None = None
     old_vacancy = session.get(Vacancy, source_vacancy_id)

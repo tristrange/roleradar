@@ -460,3 +460,125 @@ def test_source_filtered_pagination_uses_unique_vacancy_ids(
     assert ids == sorted(ids, reverse=True)  # stable id desc
     merged = [i for i in page1["items"] + page2["items"] if i["title"] == "Shared Role"]
     assert len(merged) == 1 and len(merged[0]["occurrences"]) == 2
+
+
+def test_reverse_board_lookup_matches_when_board_row_arrives_after_aggregator(
+    session_factory,
+) -> None:
+    """Finding (PR #5): ingestion order must not matter. The freehire row with
+    the upstream board claim arrives FIRST; the ashby board row arrives later
+    and has no upstream fields — the reverse lookup must still merge them."""
+    apply(
+        session_factory,
+        "freehire",
+        [
+            obs(
+                "fh-1",
+                "ML Engineer",
+                upstream_source="ashby",
+                upstream_external_id="teton:uuid-9",
+                apply_url="https://freehire.me/api/v1/go/fh-1",
+            )
+        ],
+    )
+    assert counts(session_factory) == (1, 1, 0)
+    # Board row arrives later: reverse lookup finds the freehire claim.
+    apply(
+        session_factory,
+        "ashby-teton",
+        [obs("uuid-9", "ML Engineer (board)", employer_label="Teton AI")],
+        tier=0,
+    )
+    v, o, m = counts(session_factory)
+    assert (v, o, m) == (1, 2, 1)
+    with session_factory() as session:
+        match = session.execute(select(VacancyMatch)).scalar_one()
+        assert match.evidence["lookup"] == "reverse"
+        assert match.evidence["board"] == "teton"
+        vacancy = session.execute(select(Vacancy)).scalar_one()
+        assert vacancy.title == "ML Engineer (board)"  # tier-0 authority wins
+
+
+def test_third_occurrence_joins_already_matched_vacancy(session_factory) -> None:
+    """Finding (PR #5): an active match on the foreign endpoint must not block
+    a NEW occurrence from joining the same vacancy via shared canonical URL."""
+    url = "https://ats.example.com/jobs/77"
+    apply(
+        session_factory,
+        "jobicy",
+        [obs("j-1", "Shared Role", work_mode=WorkMode.REMOTE, listing_url=url)],
+    )
+    apply(session_factory, "himalayas", [obs("h-1", "Shared Role", listing_url=url)])
+    assert counts(session_factory) == (1, 2, 1)  # first two merged
+    # A third source arrives with the same canonical URL: joins the vacancy.
+    apply(session_factory, "careersdenmark", [obs("c-1", "Shared Role", listing_url=url)])
+    v, o, m = counts(session_factory)
+    assert (v, o, m) == (1, 3, 2)  # one vacancy, three occurrences, two match rows
+    with session_factory() as session:
+        vacancy = session.execute(select(Vacancy)).scalar_one()
+        assert len(vacancy.occurrences) == 3
+        active = (
+            session.execute(select(VacancyMatch).where(VacancyMatch.reversed_at.is_(None)))
+            .scalars()
+            .all()
+        )
+        assert len(active) == 2  # one active match per moved occurrence
+
+
+def test_canonical_field_cleared_when_occurrence_withdraws_value(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    """Finding (PR #5): when a replay clears an optional claim (location ->
+    None) and no other occurrence supplies it, the canonical field must become
+    unknown, not keep the stale value."""
+    from roleradar.config import SourceConfig
+
+    with session_factory() as session:
+        apply_page(
+            session,
+            "jobicy",
+            ObservationPage(
+                observations=[
+                    obs("j-1", "Role", work_mode=WorkMode.ONSITE, location_text="Copenhagen")
+                ]
+            ),
+            NOW,
+        )
+        session.commit()
+    with session_factory() as session:
+        v = session.execute(select(Vacancy)).scalar_one()
+        assert v.location_text == "Copenhagen"
+    # Replay: same occurrence, location withdrawn.
+    with session_factory() as session:
+        apply_page(
+            session,
+            "jobicy",
+            ObservationPage(
+                observations=[obs("j-1", "Role", work_mode=WorkMode.ONSITE, location_text=None)]
+            ),
+            LATER,
+        )
+        session.commit()
+    with session_factory() as session:
+        v = session.execute(select(Vacancy)).scalar_one()
+        assert v.location_text is None  # cleared, not stale
+    sources = {
+        "jobicy": SourceConfig(
+            source_key="jobicy",
+            enabled=True,
+            base_url="https://jobicy.test/api",
+            page_size=5,
+            display_name="Jobicy",
+            site_url="https://jobicy.test",
+        )
+    }
+    from fastapi.testclient import TestClient
+
+    from roleradar.api.app import create_app
+
+    client = TestClient(
+        create_app(session_factory, sources, now=lambda: LATER, area_municipalities=["Copenhagen"])
+    )
+    # No location evidence -> out of the local view, still in all.
+    assert client.get("/jobs", params={"view": "local"}).json()["total"] == 0
+    assert client.get("/jobs", params={"view": "all"}).json()["total"] == 1

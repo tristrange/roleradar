@@ -149,12 +149,20 @@ def refresh_vacancy(vacancy: Vacancy) -> None:
         vacancy.occurrences,
         key=lambda o: (o.authority_tier, -o.last_observed_at.timestamp(), o.id),
     )
+    # Optional fields are cleared first: when no occurrence supplies a value
+    # (e.g. a replay withdraws a location), the canonical field must become
+    # unknown too instead of keeping a stale value. `title` is NOT NULL on
+    # every occurrence, so it is resolved directly without clearing.
     for field in _RESOLVED_TEXT_FIELDS:
+        if field == "title":
+            continue
+        setattr(vacancy, field, None)
         for occ in occurrences:
             value = getattr(occ, field)
             if value is not None:
                 setattr(vacancy, field, value)
                 break
+    vacancy.title = occurrences[0].title
     for occ in occurrences:
         if occ.work_mode is not WorkMode.UNKNOWN:
             vacancy.work_mode = occ.work_mode

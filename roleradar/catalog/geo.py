@@ -26,36 +26,93 @@ from roleradar.domain import DenmarkEligibility
 if TYPE_CHECKING:
     from roleradar.models import SourceOccurrence
 
-# Exact country tokens that mean Denmark.
-_DK_TOKENS = {"DK", "DENMARK"}
-# Phrases that, appearing in an uppercased restriction token, mean the
-# restriction covers Denmark (worldwide / Europe-wide models).
-_COVER_PHRASES = ("WORLDWIDE", "ANYWHERE", "GLOBAL", "EUROPE", "EMEA", "EEA")
-_EU_EXACT = re.compile(r"(?:^|[^A-Z])EU(?:[^A-Z]|$)")
+# Restriction strings are parsed into items (comma/semicolon/slash separated
+# alternatives) before evaluation, so "Denmark, Sweden" is not misread as one
+# opaque token.
+_ITEM_SPLIT = re.compile(r"[,;]|\s*/\s*")
+# An item naming Denmark permits work from Denmark.
+_DK_ITEM = re.compile(r"\b(DK|DENMARK)\b")
+# Word-boundary phrases whose presence means the restriction covers Denmark
+# (worldwide / Europe-wide models).
+_COVER_PHRASE = re.compile(r"\b(WORLDWIDE|ANYWHERE|GLOBAL|EUROPE|EMEA|EEA|EU)\b")
+# Qualifiers that narrow a cover phrase to a subset ("Anywhere in the US").
+_QUALIFIER = re.compile(r"\b(ONLY|EXCEPT|EXCLUDING|WITHIN|LIMITED\s+TO)\b")
+# Recognized non-Danish geographies: an item matching one of these (without
+# naming Denmark or a cover phrase) is an explicit exclusion of Denmark.
+# Anything else is UNRECOGNIZED and must not be treated as exclusion.
+_EXCLUSION_ITEM = re.compile(
+    r"\b(USA|U\.S\.|US|UK|GB|UNITED\s+KINGDOM|GREAT\s+BRITAIN|ENGLAND|SCOTLAND|WALES|CANADA|"
+    r"AUSTRALIA|NEW\s+ZEALAND|JAPAN|CHINA|INDIA|SINGAPORE|"
+    r"BRAZIL|AMERICAS|LATAM|APAC|ASIA|AFRICA|MIDDLE\s+EAST|MEA|UAE|ISRAEL|SWITZERLAND|"
+    r"NORWAY|ICELAND|TURKEY)\b"
+)
 
 # Denmark works in UTC+1 (CET) / UTC+2 (CEST).
 _DK_OFFSETS = (1.0, 2.0)
 _UTC_OFFSET = re.compile(r"UTC\s*([+-])\s*(\d{1,2}(?:\.\d+)?)")
 
 
-def token_covers_denmark(token: str) -> bool:
-    """True when one candidate-location token permits Denmark."""
-    upper = token.upper()
-    if upper in _DK_TOKENS:
-        return True
-    if any(phrase in upper for phrase in _COVER_PHRASES):
-        return True
-    return bool(_EU_EXACT.search(f" {upper} "))
+def parse_restriction_items(text: str) -> list[str]:
+    """Split a raw restriction string into alternative items."""
+    return [part.strip() for part in _ITEM_SPLIT.split(text) if part.strip()]
 
 
-def timezone_covers_denmark(token: str) -> bool:
-    """True when a UTC-offset restriction token or range includes UTC+1/+2."""
+def item_covers_denmark(item: str) -> bool | None:
+    """Classify ONE restriction item.
+
+    True: the item permits work from Denmark. False: the item is a recognized
+    restriction that explicitly excludes Denmark. None: the item cannot be
+    interpreted reliably and must not count as evidence either way.
+    """
+    upper = item.upper()
+    if _DK_ITEM.search(upper):
+        return True
+    cover = bool(_COVER_PHRASE.search(upper))
+    exclusion = bool(_EXCLUSION_ITEM.search(upper))
+    if cover and exclusion:
+        # A qualified worldwide phrase ("Anywhere in the US"): unreliable.
+        return None
+    if cover:
+        if _QUALIFIER.search(upper):
+            return None
+        return True
+    if exclusion:
+        return False
+    return None
+
+
+def location_vote(restrictions: list[str]) -> tuple[str, list[dict[str, object]]]:
+    """Vote from candidate-location restrictions: eligible/ineligible/unknown.
+
+    Items are alternatives (OR): any item permitting Denmark makes the vote
+    eligible; otherwise a recognized excluding item makes it ineligible;
+    otherwise the vote stays unknown (never inferred).
+    """
+    details: list[dict[str, object]] = []
+    decisions: list[bool | None] = []
+    for raw in restrictions:
+        for item in parse_restriction_items(raw):
+            decision = item_covers_denmark(item)
+            decisions.append(decision)
+            details.append({"item": item, "covers_denmark": decision})
+    if any(d is True for d in decisions):
+        vote = "eligible"
+    elif any(d is False for d in decisions):
+        vote = "ineligible"
+    else:
+        vote = "unknown"
+    return vote, details
+
+
+def timezone_covers_denmark(token: str) -> bool | None:
+    """True/False when a UTC-offset restriction includes/excludes UTC+1/+2;
+    None when the string carries no parseable offset (unreliable)."""
     offsets: list[float] = []
     for sign, hours in _UTC_OFFSET.findall(token.upper()):
         value = float(hours) * (1 if sign == "+" else -1)
         offsets.append(value)
     if not offsets:
-        return False
+        return None
     if any(o in _DK_OFFSETS for o in offsets):
         return True
     # A range "UTC-a to UTC-b" covers Denmark when it overlaps [+1, +2].
@@ -65,13 +122,18 @@ def timezone_covers_denmark(token: str) -> bool:
     return False
 
 
-def _vote(values: list[bool]) -> str | None:
-    """Combine per-occurrence votes: eligible / ineligible / conflict / None."""
-    if not values:
+def _vote(values: list[str]) -> str | None:
+    """Combine interpretable votes: eligible / ineligible / conflict / None.
+
+    `unknown` votes carry no evidence and are ignored here; if nothing
+    interpretable remains, there is no vote (None).
+    """
+    interpretable = [v for v in values if v != "unknown"]
+    if not interpretable:
         return None
-    if all(values):
+    if all(v == "eligible" for v in interpretable):
         return "eligible"
-    if not any(values):
+    if all(v == "ineligible" for v in interpretable):
         return "ineligible"
     return "conflict"
 
@@ -86,29 +148,36 @@ def classify_eligibility(
     conflict; `eligible` when at least one vote says eligible and none says
     ineligible; otherwise `unknown`.
     """
-    loc_votes: list[bool] = []
-    tz_votes: list[bool] = []
+    loc_votes: list[str] = []
+    tz_votes: list[str] = []
     loc_detail: list[dict[str, object]] = []
     tz_detail: list[dict[str, object]] = []
     for occ in occurrences:
         if occ.candidate_locations:
-            covers = any(token_covers_denmark(t) for t in occ.candidate_locations)
-            loc_votes.append(covers)
+            vote, items = location_vote(list(occ.candidate_locations))
+            loc_votes.append(vote)
             loc_detail.append(
                 {
                     "source_key": occ.source_key,
                     "restrictions": list(occ.candidate_locations),
-                    "covers_denmark": covers,
+                    "vote": vote,
+                    "items": items,
                 }
             )
         if occ.timezone_restrictions:
-            covers = any(timezone_covers_denmark(t) for t in occ.timezone_restrictions)
-            tz_votes.append(covers)
+            tz_results = [timezone_covers_denmark(t) for t in occ.timezone_restrictions]
+            if any(r is True for r in tz_results):
+                vote = "eligible"
+            elif any(r is False for r in tz_results):
+                vote = "ineligible"
+            else:
+                vote = "unknown"
+            tz_votes.append(vote)
             tz_detail.append(
                 {
                     "source_key": occ.source_key,
                     "restrictions": list(occ.timezone_restrictions),
-                    "covers_denmark": covers,
+                    "vote": vote,
                 }
             )
     loc = _vote(loc_votes)

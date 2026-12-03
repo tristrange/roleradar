@@ -96,3 +96,12 @@ Cross-source matching on the live catalog: `roleradar reconcile-matches` applied
 ## Handoff
 
 Branch `feat/m02c-broad-source-expansion` pushed with focused commits (corrections → identity/geo → remote providers → Danish providers → MCP → backlog fixes → docs/report). All checks green locally (§1). Not merged; M02D not started. Awaiting Codex review.
+
+## Addendum — PR #5 review fixes (2026-12-03, after Codex review of `433399f`)
+
+All four P2 findings fixed in `fix(m02c): address PR #5 review findings`; suite grew from 169 to 187 tests (ruff/mypy clean, frontend unchanged and green):
+
+1. **Board-identity matching now works in both ingestion orders** (`matching.py`): a reverse lookup matches an arriving board row (`<kind>-<board>` source key) against existing aggregator claims (`upstream_source`/`upstream_external_id` = `board:id`). Regression test: freehire claim first, ashby board row second → merged with `lookup=reverse` evidence.
+2. **New occurrences can join an already-matched vacancy** (`matching.py`): the active-match guard now only blocks when the existing match already links the moved occurrence into the survivor; a stale link to a different vacancy is reversed first (recorded, reversible). Regression test: third source sharing a canonical URL joins the matched vacancy (1 vacancy / 3 occurrences / 2 active matches).
+3. **Geo classifier no longer treats unrecognized restrictions as exclusion** (`geo.py`): restriction strings are split into items (comma/semicolon/slash); each item is classified True (permits DK) / False (recognized non-DK geography) / None (unreliable, e.g. "Anywhere in the US", city names); qualified cover phrases and mixed cover+exclusion items yield None; `unknown` votes carry no evidence. Effect on the live catalog after reclassification: ineligible 114 → 105 (9 roles with qualified phrases were falsely excluded and are now honestly `unknown`); eligible 134 unchanged. Regression tests for item parsing, three-state votes, and the vacancy-level outcomes.
+4. **Canonical optional fields are cleared when all occurrences withdraw them** (`service.py`): `refresh_vacancy` resets `employer_label`/`location_text`/`employment_type`/`geography_text` to None before re-resolving (title stays non-null). Regression test: replay with `location_text=None` clears the canonical location and removes the vacancy from `view=local` while keeping it in `all`.

@@ -17,8 +17,9 @@ from sqlalchemy.orm import sessionmaker
 from roleradar.api.app import create_app
 from roleradar.catalog.geo import (
     classify_eligibility,
+    item_covers_denmark,
+    location_vote,
     timezone_covers_denmark,
-    token_covers_denmark,
 )
 from roleradar.catalog.service import apply_page
 from roleradar.domain import DenmarkEligibility, ObservationPage, SourceObservation, WorkMode
@@ -42,7 +43,7 @@ class FakeOcc:
 
 
 @pytest.mark.parametrize(
-    ("token", "expected"),
+    ("item", "expected"),
     [
         ("Denmark", True),
         ("DK", True),
@@ -51,17 +52,43 @@ class FakeOcc:
         ("EEA", True),
         ("EU", True),
         ("Worldwide", True),
-        ("Anywhere", True),
+        ("Anywhere in the World", True),
         ("Global", True),
-        ("Europe, Middle East, Africa", True),
         ("US Only", False),
-        ("Canada, UK, USA", False),
+        ("USA", False),
+        ("Canada", False),
         ("Australia", False),
         ("United Kingdom", False),
+        # Qualified or unrecognized phrases must NOT count as evidence:
+        ("Anywhere in the US", None),  # cover phrase qualified by a non-DK place
+        ("Toronto", None),  # a city is not a reliable exclusion signal
+        ("Copenhagen", None),
+        ("Flexible", None),
     ],
 )
-def test_token_covers_denmark(token: str, expected: bool) -> None:
-    assert token_covers_denmark(token) is expected
+def test_item_covers_denmark_three_states(item: str, expected: bool | None) -> None:
+    assert item_covers_denmark(item) is expected
+
+
+@pytest.mark.parametrize(
+    ("restrictions", "expected_vote"),
+    [
+        (["Denmark, Sweden"], "eligible"),  # alternatives split; Denmark named
+        (["Copenhagen, Denmark"], "eligible"),
+        (["Canada, UK, USA"], "ineligible"),  # recognized exclusions only
+        (["Worldwide"], "eligible"),
+        (["Anywhere in the US"], "unknown"),  # unreliable -> unknown, not eligible
+        (["Toronto"], "unknown"),
+        (["US Only"], "ineligible"),
+        (["Europe", "US Only"], "eligible"),  # OR alternatives: Europe permits DK
+    ],
+)
+def test_location_vote_splits_items_and_keeps_unknown(
+    restrictions: list[str], expected_vote: str
+) -> None:
+    vote, details = location_vote(restrictions)
+    assert vote == expected_vote
+    assert details  # per-item evidence recorded
 
 
 @pytest.mark.parametrize(
@@ -73,10 +100,10 @@ def test_token_covers_denmark(token: str, expected: bool) -> None:
         ("UTC-8 to UTC+3", True),
         ("UTC-5", False),
         ("UTC-8 to UTC-2", False),
-        ("not a timezone", False),
+        ("not a timezone", None),
     ],
 )
-def test_timezone_covers_denmark(token: str, expected: bool) -> None:
+def test_timezone_covers_denmark(token: str, expected: bool | None) -> None:
     assert timezone_covers_denmark(token) is expected
 
 
@@ -102,6 +129,27 @@ def test_classifier_timezone_restriction_can_exclude_denmark() -> None:
         [FakeOcc("himalayas", timezone_restrictions=["UTC-8 to UTC-2"])]
     )
     assert decision is DenmarkEligibility.INELIGIBLE
+
+
+def test_classifier_qualified_worldwide_phrase_stays_unknown() -> None:
+    # "Anywhere in the US" must not be treated as Denmark-covering.
+    decision, evidence = classify_eligibility(
+        [FakeOcc("remoteok", candidate_locations=["Anywhere in the US"])]
+    )
+    assert decision is DenmarkEligibility.UNKNOWN
+    assert evidence["location_decision"] is None  # no interpretable vote
+
+
+def test_classifier_denmark_in_alternatives_is_eligible() -> None:
+    decision, _ = classify_eligibility(
+        [FakeOcc("remotive", candidate_locations=["Denmark, Sweden"])]
+    )
+    assert decision is DenmarkEligibility.ELIGIBLE
+
+
+def test_classifier_unrecognized_restriction_is_unknown_not_ineligible() -> None:
+    decision, _ = classify_eligibility([FakeOcc("remoteok", candidate_locations=["Toronto"])])
+    assert decision is DenmarkEligibility.UNKNOWN
 
 
 def test_classifier_conflicting_evidence_stays_unknown() -> None:
