@@ -3,12 +3,14 @@
 Commands:
   roleradar ingest --source KEY [--scope NAME] [--max-pages N] [--page-size M]
   roleradar serve [--host H] [--port P] [--static-dir DIR]
-  roleradar reconcile-matches
+  roleradar reconcile-matches [--dry-run]
+  roleradar probe-mcp --source KEY [--max-pages N]
 
 `serve` also serves the built inspection dashboard at / when --static-dir
 (default frontend/dist) exists; the JSON API routes always take precedence.
 `reconcile-matches` runs one deterministic, reversible cross-source matching
-pass over the whole catalog (no network).
+pass over the whole catalog (no network). `probe-mcp` performs a scripted
+no-LLM MCP lookup (initialize/tools/list/search_jobs) and persists nothing.
 
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
@@ -81,6 +83,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Report the matches that would be applied without writing",
     )
+
+    probe = sub.add_parser(
+        "probe-mcp",
+        help="Scripted no-LLM MCP lookup for a lookup-only MCP source "
+        "(initialize, tools/list, search_jobs); never persists anything",
+    )
+    probe.add_argument("--source", required=True, help="Source key of an MCP source")
+    probe.add_argument("--max-pages", type=int, default=1, help="Search pages to fetch (default 1)")
     return parser
 
 
@@ -210,6 +220,35 @@ def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
+    """Scripted no-LLM MCP probe: initialize, tools/list, search_jobs pages.
+
+    Lookup-only by design: nothing is persisted and no run is recorded.
+    """
+    try:
+        source_config = config.source(args.source)
+    except KeyError as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
+    if source_config.provider_kind != "careersdenmark":
+        print(
+            f"error: source {args.source!r} is not an MCP source "
+            f"(kind {source_config.provider_kind!r})",
+            file=sys.stderr,
+        )
+        return 2
+    from roleradar.providers.careersdenmark import probe_mcp
+
+    try:
+        report = probe_mcp(source_config, max_pages=max(1, args.max_pages))
+    except Exception as exc:  # CLI boundary reports cleanly, never a traceback
+        print(f"error: probe failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    for line in report:
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     config = load_config(args.config)
@@ -219,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(config, args)
     if args.command == "reconcile-matches":
         return _cmd_reconcile_matches(config, args)
+    if args.command == "probe-mcp":
+        return _cmd_probe_mcp(config, args)
     return 2
 
 

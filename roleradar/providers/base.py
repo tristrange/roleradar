@@ -193,6 +193,15 @@ def _jobbank_factory(
     return JobbankProvider(source_config, sleep=sleep, monotonic=monotonic)
 
 
+@register_provider("careersdenmark")
+def _careersdenmark_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.careersdenmark import CareersdenmarkProvider
+
+    return CareersdenmarkProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
 def build_provider(
     source_config: SourceConfig,
     *,
