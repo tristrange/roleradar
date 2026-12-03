@@ -29,10 +29,14 @@ from roleradar.api.schemas import (
     OccurrenceOut,
     ProviderCredit,
     SourceCount,
+    SourceHealth,
+    SourceHealthList,
+    SourceRetention,
 )
 from roleradar.config import DEFAULT_AREA_MUNICIPALITIES, SourceConfig
 from roleradar.domain import DenmarkEligibility, WorkMode
-from roleradar.models import IngestionRun, SourceOccurrence, Vacancy
+from roleradar.ingestion.service import source_eligibility
+from roleradar.models import IngestionRun, OccurrenceRemoval, RunOutcome, SourceOccurrence, Vacancy
 
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
@@ -114,6 +118,7 @@ def create_app(
                 )
             )
         expires_at = vacancy_expiry(vacancy)
+        published_at, published_precision = _earliest_published(vacancy)
         return Job(
             id=vacancy.id,
             title=vacancy.title,
@@ -124,7 +129,8 @@ def create_app(
             denmark_eligibility=vacancy.denmark_eligibility,
             eligibility_evidence=vacancy.eligibility_evidence,
             geography_text=vacancy.geography_text,
-            published_at=_earliest_published(vacancy),
+            published_at=published_at,
+            published_at_precision=published_precision,  # type: ignore[arg-type]
             expires_at=expires_at,
             provider_expiry_elapsed=(expires_at is not None and expires_at < current),
             created_at=vacancy.created_at,
@@ -135,9 +141,21 @@ def create_app(
         values = [o.expires_at for o in vacancy.occurrences if o.expires_at is not None]
         return min(values) if values else None
 
-    def _earliest_published(vacancy: Vacancy) -> datetime | None:
-        values = [o.published_at for o in vacancy.occurrences if o.published_at is not None]
-        return min(values) if values else None
+    def _earliest_published(vacancy: Vacancy) -> tuple[datetime | None, str | None]:
+        """(earliest published_at, its precision) across occurrences.
+
+        The precision travels with the value so a date-only source stamp is
+        never presented as a precise midnight UTC instant.
+        """
+        stamped = [
+            (o.published_at, o.published_at_precision)
+            for o in vacancy.occurrences
+            if o.published_at is not None
+        ]
+        if not stamped:
+            return None, None
+        earliest = min(stamped, key=lambda pair: pair[0])
+        return earliest[0], earliest[1]
 
     @app.get("/health", response_model=Health)
     def health() -> Health:
@@ -327,6 +345,104 @@ def create_app(
                 offset=offset,
                 total=total,
             )
+        finally:
+            session.close()
+
+    def _source_health(session: Session, key: str, cfg: SourceConfig) -> SourceHealth:
+        current = now()
+        runs = (
+            session.execute(
+                select(IngestionRun)
+                .where(IngestionRun.source_key == key)
+                .order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc())
+            )
+            .scalars()
+            .all()
+        )
+        last_run = runs[0] if runs else None
+        last_success = next((r for r in runs if r.outcome is RunOutcome.COMPLETED), None)
+        totals: dict[str, int] = {}
+        for run in runs:
+            if run.outcome is not None:
+                totals[run.outcome.value] = totals.get(run.outcome.value, 0) + 1
+        occurrence_count = session.execute(
+            select(func.count(SourceOccurrence.id)).where(SourceOccurrence.source_key == key)
+        ).scalar_one()
+        vacancy_count = session.execute(
+            select(func.count(func.distinct(SourceOccurrence.vacancy_id))).where(
+                SourceOccurrence.source_key == key
+            )
+        ).scalar_one()
+        newest_observed = session.execute(
+            select(func.max(SourceOccurrence.last_observed_at)).where(
+                SourceOccurrence.source_key == key
+            )
+        ).scalar_one()
+        removals = session.execute(
+            select(func.count(OccurrenceRemoval.id), func.max(OccurrenceRemoval.removed_at)).where(
+                OccurrenceRemoval.source_key == key
+            )
+        ).one()
+        eligible_now, next_eligible_at = source_eligibility(session_factory, cfg, current)
+        last_scope = None
+        if last_run is not None and isinstance(last_run.scope, dict):
+            scope_value = last_run.scope.get("scope", "default")
+            last_scope = str(scope_value)
+        return SourceHealth(
+            key=key,
+            kind=cfg.provider_kind,
+            display_name=cfg.display_name,
+            site_url=cfg.site_url,
+            enabled=cfg.enabled,
+            scopes=sorted(cfg.all_scopes()),
+            min_run_interval_seconds=cfg.min_run_interval_seconds,
+            min_request_interval_seconds=cfg.min_request_interval_seconds,
+            max_requests_in_window=cfg.max_requests_in_window,
+            request_window_seconds=cfg.request_window_seconds,
+            last_run=(
+                IngestionRunOut.model_validate(last_run, from_attributes=True)
+                if last_run is not None
+                else None
+            ),
+            last_success=(
+                IngestionRunOut.model_validate(last_success, from_attributes=True)
+                if last_success is not None
+                else None
+            ),
+            last_scope=last_scope,
+            run_totals=totals,
+            occurrences=occurrence_count,
+            vacancies=vacancy_count,
+            newest_observed_at=newest_observed,
+            freshness_seconds=(
+                (current - newest_observed).total_seconds() if newest_observed else None
+            ),
+            next_eligible_at=next_eligible_at,
+            eligible_now=eligible_now,
+            retention=SourceRetention(
+                remove_expired=cfg.retention.remove_expired,
+                removals=removals[0],
+                last_removal_at=removals[1],
+            ),
+        )
+
+    @app.get("/sources", response_model=SourceHealthList)
+    def list_sources() -> SourceHealthList:
+        session = session_factory()
+        try:
+            items = [_source_health(session, key, cfg) for key, cfg in sorted(sources.items())]
+            return SourceHealthList(items=items, now=now())
+        finally:
+            session.close()
+
+    @app.get("/sources/{source_key}", response_model=SourceHealth)
+    def get_source(source_key: str) -> SourceHealth:
+        cfg = sources.get(source_key)
+        if cfg is None:
+            raise HTTPException(status_code=404, detail=f"unknown source: {source_key}")
+        session = session_factory()
+        try:
+            return _source_health(session, source_key, cfg)
         finally:
             session.close()
 
