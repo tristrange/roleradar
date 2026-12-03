@@ -41,6 +41,41 @@ same Python 3.13 and PostgreSQL 17 as local.
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
 
+## Inspection dashboard (M02B)
+
+The `frontend/` directory is a minimal React + TypeScript + Vite app that
+browses the local catalog through the JSON API only (Local / Remote / All
+views, search, source and work-mode filters, pagination, job detail with
+attribution links, catalog/source counts, recent ingestion runs). It has no
+backend of its own and keeps the loopback-only boundary.
+
+```sh
+cd frontend
+npm ci            # install the locked dependencies (Node.js >= 22)
+npm run dev       # dev server on http://127.0.0.1:5173, proxies the API to
+                  # http://127.0.0.1:8000 (override with ROLERADAR_API_TARGET)
+npm test          # vitest + Testing Library interaction tests (synthetic data)
+npm run typecheck # tsc --noEmit
+npm run build     # production build into frontend/dist/
+```
+
+To serve the built dashboard from the API process (single loopback origin):
+
+```sh
+cd frontend && npm run build && cd ..
+uv run roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
+                          # (/jobs, /catalog/summary, /ingestion-runs, /docs)
+                          # keep precedence; without frontend/dist the API is
+                          # served alone (--static-dir DIR to override)
+```
+
+`GET /jobs` accepts bounded filters used by the dashboard: `q` (1-100 chars,
+case-insensitive literal substring over title, employer, location and
+geography), `work_mode` (enum), `view` (`local` = onsite/hybrid with location
+evidence in the configured `[area]` municipality list, `remote`, `all`),
+plus `source`, `limit` (1-100) and `offset`. `GET /catalog/summary` returns
+catalog and per-source counts and the configured area list.
+
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To
 remove sample data, drop and recreate the database
@@ -54,6 +89,7 @@ uv run ruff format --check
 uv run ruff check
 uv run mypy
 uv run pytest
+cd frontend && npm run typecheck && npm test && npm run build
 ```
 
 Tests run against a disposable PostgreSQL database configured with

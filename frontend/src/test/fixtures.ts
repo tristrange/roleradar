@@ -1,0 +1,215 @@
+// Synthetic fixtures only — no live provider content. Domains are example
+// domains; the shapes mirror the read API schemas.
+import type {
+  CatalogSummary,
+  IngestionRunList,
+  Job,
+  JobList,
+  Occurrence,
+  WorkMode,
+} from "../types";
+
+export const AREA = ["Copenhagen", "København"];
+
+function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occurrence {
+  return {
+    source: { key: "freehire", name: "Freehire", url: "https://freehire.example" },
+    title: "Role",
+    employer_label: "Example ApS",
+    location_text: null,
+    work_mode: "unknown",
+    employment_type: null,
+    geography_text: null,
+    upstream_source: null,
+    upstream_external_id: null,
+    listing_url: null,
+    apply_url: null,
+    published_at: null,
+    published_at_precision: null,
+    expires_at: null,
+    first_observed_at: "2026-12-02T10:00:00+00:00",
+    last_observed_at: "2026-12-02T11:00:00+00:00",
+    last_verified_at: null,
+    ...partial,
+  };
+}
+
+function job(partial: Partial<Job> & { id: number; title: string }): Job {
+  const occ = occurrence({ external_id: `fh-${partial.id}` });
+  return {
+    employer_label: "Example ApS",
+    location_text: null,
+    work_mode: "unknown" as WorkMode,
+    employment_type: null,
+    denmark_eligibility: "unknown",
+    geography_text: null,
+    published_at: null,
+    expires_at: null,
+    provider_expiry_elapsed: null,
+    created_at: "2026-12-02T10:00:00+00:00",
+    ...partial,
+    occurrences: partial.occurrences ?? [occ],
+  };
+}
+
+/** The one fully-populated job used by the detail test (id 1). */
+export const DETAIL_JOB: Job = job({
+  id: 1,
+  title: "Backend Engineer",
+  employer_label: "Example ApS",
+  location_text: "Copenhagen, Denmark",
+  work_mode: "hybrid",
+  employment_type: "Full-time",
+  geography_text: "Copenhagen, dk, eu",
+  published_at: "2026-12-01T10:00:00+00:00",
+  expires_at: null,
+  provider_expiry_elapsed: false,
+  occurrences: [
+    occurrence({
+      external_id: "fh-1",
+      title: "Backend Engineer",
+      employer_label: "Example ApS",
+      location_text: "Copenhagen, Denmark",
+      work_mode: "hybrid",
+      employment_type: "Full-time",
+      geography_text: "Copenhagen, dk, eu",
+      upstream_source: "comeet",
+      upstream_external_id: "exampleaps/001",
+      listing_url: "https://ats.example.com/jobs/001",
+      apply_url: "https://freehire.example/go/fh-1",
+      published_at: "2026-12-01T10:00:00+00:00",
+      published_at_precision: "second",
+      first_observed_at: "2026-12-01T12:00:00+00:00",
+      last_observed_at: "2026-12-02T11:00:00+00:00",
+    }),
+  ],
+});
+
+/**
+ * 25 synthetic jobs: a mix of modes and geographies so views, search and
+ * pagination are exercised. Id 1 is DETAIL_JOB; ids 2..25 are generated.
+ */
+export const ALL_JOBS: Job[] = [
+  DETAIL_JOB,
+  job({
+    id: 2,
+    title: "Platform Engineer",
+    location_text: "Berlin, Germany",
+    work_mode: "onsite",
+    geography_text: "Berlin, de",
+    published_at: "2026-12-01T09:00:00+00:00",
+  }),
+  job({
+    id: 3,
+    title: "Remote Python Developer",
+    employer_label: "DataWorks",
+    location_text: "Europe",
+    work_mode: "remote",
+    geography_text: "Europe (provider filter: Denmark — unverified)",
+    published_at: "2026-12-01T08:00:00+00:00",
+  }),
+  job({
+    id: 4,
+    title: "Data Engineer",
+    location_text: "København",
+    work_mode: "onsite",
+    published_at: "2026-11-30T08:00:00+00:00",
+  }),
+  job({
+    id: 5,
+    title: "Mystery Role",
+    location_text: null,
+    work_mode: "unknown",
+  }),
+];
+for (let i = 6; i <= 25; i++) {
+  ALL_JOBS.push(
+    job({
+      id: i,
+      title: `Engineer Role ${i}`,
+      location_text: i % 2 === 0 ? "Copenhagen" : "Remote, worldwide",
+      work_mode: i % 2 === 0 ? "hybrid" : "remote",
+      published_at: "2026-11-2" + String((i % 9) + 1) + "T08:00:00+00:00",
+    }),
+  );
+}
+
+export const SUMMARY: CatalogSummary = {
+  total_vacancies: ALL_JOBS.length,
+  total_occurrences: ALL_JOBS.length,
+  by_work_mode: ALL_JOBS.reduce<Record<string, number>>((acc, j) => {
+    acc[j.work_mode] = (acc[j.work_mode] ?? 0) + 1;
+    return acc;
+  }, {}),
+  by_source: [
+    { key: "freehire", name: "Freehire", url: "https://freehire.example", occurrences: ALL_JOBS.length },
+  ],
+  area_municipalities: AREA,
+  local_unresolved_area: 1, // the Berlin onsite row
+};
+
+export const RUNS: IngestionRunList = {
+  items: [
+    {
+      id: 10,
+      source_key: "freehire",
+      scope: { scope: "denmark", params: { countries: "DK" } },
+      status: "finished",
+      outcome: "completed",
+      stop_reason: "max_pages",
+      started_at: "2026-12-02T22:00:00+00:00",
+      finished_at: "2026-12-02T22:00:01+00:00",
+      elapsed_ms: 659,
+      max_pages: 2,
+      page_size: 10,
+      pages_committed: 2,
+      rows_seen: 20,
+      rows_rejected: 0,
+      rows_inserted: 20,
+      rows_updated: 0,
+      retry_count: 0,
+      failure_summary: null,
+    },
+  ],
+  limit: 10,
+  offset: 0,
+  total: 1,
+};
+
+function matchesArea(j: Job): boolean {
+  const text = `${j.location_text ?? ""} ${j.geography_text ?? ""}`.toLowerCase();
+  return AREA.some((m) => text.includes(m.toLowerCase()));
+}
+
+/** Miniature of the backend /jobs filter semantics, for the mock API. */
+export function queryJobs(search: URLSearchParams): JobList {
+  let items = [...ALL_JOBS];
+  const view = search.get("view");
+  if (view === "local") items = items.filter((j) => ["onsite", "hybrid"].includes(j.work_mode) && matchesArea(j));
+  if (view === "remote") items = items.filter((j) => j.work_mode === "remote");
+  const q = (search.get("q") ?? "").trim().toLowerCase();
+  if (q)
+    items = items.filter((j) =>
+      [j.title, j.employer_label, j.location_text, j.geography_text]
+        .filter((v): v is string => v !== null)
+        .some((v) => v.toLowerCase().includes(q)),
+    );
+  const source = search.get("source");
+  if (source) items = items.filter((j) => j.occurrences.some((o) => o.source.key === source));
+  const mode = search.get("work_mode");
+  if (mode) items = items.filter((j) => j.work_mode === mode);
+  const total = items.length;
+  const limit = Number(search.get("limit") ?? "20");
+  const offset = Number(search.get("offset") ?? "0");
+  items.sort((a, b) => b.id - a.id);
+  return { items: items.slice(offset, offset + limit), limit, offset, total };
+}
+
+export function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? "OK" : "Error",
+    json: async () => body,
+  } as unknown as Response;
+}
