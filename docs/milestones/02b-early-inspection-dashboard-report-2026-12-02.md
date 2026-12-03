@@ -1,6 +1,6 @@
 # M02B completion report — early inspection dashboard — 2026-12-02
 
-Implementer: Mistral. Reviewer: Codex (pending). Branch: `feat/m02b-early-inspection-dashboard` from `main` @ `96445c4`.
+Implementer: Mistral. Reviewer: Codex (pending). Branch: `feat/m02b-early-inspection-dashboard` from `main` @ `96445c4`; PR [#4](https://github.com/tristrange/roleradar/pull/4), head `a605919`, 3 commits, 36 files changed, not merged.
 
 ## 1. Branch, head, setup and verification commands, exact results
 
