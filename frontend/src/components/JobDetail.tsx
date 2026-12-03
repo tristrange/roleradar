@@ -98,7 +98,10 @@ export function JobDetail({
       <div className="detail">
         <header className="detail-header">
           <div>
-            <h2>{job?.title ?? `Vacancy #${jobId}`}</h2>
+            <h2>{job?.title ?? (job?.state === "content_free" ? "Content unavailable" : `Vacancy #${jobId}`)}</h2>
+            {job?.state === "content_free" && (
+              <div className="detail-sub">This handle's source content was removed; it resolves as an explicit unavailable result.</div>
+            )}
             {job && (
               <div className="detail-sub">
                 {job.employer_label ?? "Unknown employer"} · {workModeLabel(job.work_mode)} ·{" "}

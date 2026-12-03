@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
+from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention
 from roleradar.catalog.service import apply_page
 from roleradar.config import (
@@ -38,18 +39,20 @@ from roleradar.ingestion.service import (
 )
 from roleradar.models import (
     IngestionRun,
+    MatchEdge,
     OccurrenceRemoval,
     ProviderRequest,
     RunOutcome,
     SourceOccurrence,
     Vacancy,
-    VacancyMatch,
+    VacancyState,
 )
 from roleradar.providers.freehire import FreehireProvider
 from tests.conftest import FakeClock, load_fixture
 
 NOW0 = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.test", "slow.test", "jobicy.test"})
+MC = MatchingConfig(provider_hosts=HOSTS)
 
 
 def fh_config(
@@ -108,7 +111,7 @@ def make_service(
         monotonic=clock.monotonic,
         now=lambda: now[0],
         client_factory=lambda **kwargs: httpx.Client(transport=transport, **kwargs),
-        provider_hosts=HOSTS,
+        matching=MC,
     )
 
 
@@ -276,9 +279,8 @@ def test_run_all_pass_skips_disabled_and_cadence_sources(
         http_budgets,
         config,
         max_pages=1,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
         now=lambda: now[0],
@@ -303,9 +305,8 @@ def test_run_all_pass_skips_disabled_and_cadence_sources(
         http_budgets,
         config,
         max_pages=1,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
         now=lambda: now[0],
@@ -334,9 +335,8 @@ def test_run_all_pass_raises_lock_busy_when_lock_held(
             http_budgets,
             config,
             max_pages=1,
-            provider_hosts=HOSTS,
+            matching=MC,
             source_tiers={},
-            canonical_url_patterns=None,
             client_factory=lambda **kwargs: httpx.Client(
                 transport=httpx.MockTransport(lambda r: httpx.Response(200, text="{}"))
             ),
@@ -354,9 +354,8 @@ def test_run_all_pass_exit_1_on_partial_run(engine: Engine, http_budgets: HttpBu
         http_budgets,
         config,
         max_pages=1,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         client_factory=lambda **kwargs: httpx.Client(
             transport=httpx.MockTransport(handler), **kwargs
         ),
@@ -395,9 +394,8 @@ def test_source_eligibility_ignores_missed_ticks_no_backlog(
         http,
         make_config({"slow": cfg}, http),
         max_pages=1,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
         now=lambda: now[0],
@@ -437,9 +435,8 @@ def test_run_schedule_ticks_and_stops_cleanly(
         tick_seconds=10.0,
         max_pages=1,
         max_ticks=2,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
         now=lambda: now[0],
@@ -467,9 +464,8 @@ def test_run_schedule_stops_immediately_when_event_set(
         max_pages=1,
         max_ticks=0,
         stop_event=stop,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         client_factory=lambda **kwargs: httpx.Client(
             transport=two_host_transport(requests), **kwargs
         ),
@@ -549,7 +545,7 @@ def apply_obs(session_factory, source_key, observations, when=NOW0, tier=1):
             ObservationPage(observations=list(observations)),
             when,
             source_tier=tier,
-            provider_hosts=HOSTS,
+            matching=MC,
         )
         session.commit()
 
@@ -574,19 +570,28 @@ def test_retention_removes_expired_single_source_occurrence_and_vacancy(
         ],
     )
     with session_factory() as session:
-        report = enforce_retention(session, cfg, NOW0)
+        report = enforce_retention(session, cfg, NOW0, matching=MC)
         session.commit()
-    assert report.removed == 1 and report.vacancies_deleted == 1
+    # M03A: the emptied handle stays as a content-free vacancy (never deleted);
+    # the audit row is allowlisted counts only (no external_id/detail columns).
+    assert report.removed == 1 and report.vacancies_emptied == 1
     with session_factory() as session:
         occs = session.execute(select(SourceOccurrence)).scalars().all()
         assert [o.external_id for o in occs] == ["h-2"]  # non-expired stays
-        assert session.execute(select(func.count(Vacancy.id))).scalar_one() == 1
+        vacancies = session.execute(select(Vacancy)).scalars().all()
+        assert len(vacancies) == 2  # content-free handle is kept, not deleted
+        emptied = next(v for v in vacancies if not v.occurrences)
+        assert emptied.state == VacancyState.CONTENT_FREE
+        assert emptied.title is None  # no invented title
+        assert emptied.first_discovered_at is None
         removal = session.execute(select(OccurrenceRemoval)).scalar_one()
         assert removal.source_key == "himalayas"
-        assert removal.external_id == "h-1"
         assert removal.reason == "provider_expired"
-        assert removal.detail["vacancy_deleted"] is True
-        assert removal.vacancy_id is not None
+        assert removal.occurrences_removed == 1
+        assert removal.vacancies_emptied == 1
+        # Scrub proof: no identifier columns exist on the audit row at all.
+        assert not hasattr(removal, "external_id") and not hasattr(removal, "detail")
+        assert "h-1" not in repr(removal.__dict__)
 
 
 def test_retention_noop_without_policy(session_factory: sessionmaker) -> None:
@@ -604,7 +609,7 @@ def test_retention_noop_without_policy(session_factory: sessionmaker) -> None:
         ],
     )
     with session_factory() as session:
-        report = enforce_retention(session, cfg, NOW0)
+        report = enforce_retention(session, cfg, NOW0, matching=MC)
         session.commit()
     assert report.removed == 0
     with session_factory() as session:
@@ -615,8 +620,9 @@ def test_retention_multi_source_removal_preserves_vacancy_and_recomputes(
     session_factory: sessionmaker,
 ) -> None:
     """Removing one source's expired occurrence from a multi-source vacancy must
-    preserve the other occurrence, recompute canonical fields/eligibility, keep
-    the vacancy, and snapshot the match evidence into the removal audit row."""
+    preserve the other occurrence, recompute canonical fields/provenance/
+    eligibility, keep the vacancy active, and delete the match edge that
+    referenced the removed endpoint (counted in the allowlisted audit row)."""
     url = "https://boards.greenhouse.io/acme/jobs/9"
     apply_obs(
         session_factory,
@@ -641,30 +647,32 @@ def test_retention_multi_source_removal_preserves_vacancy_and_recomputes(
             )
         ],
     )
-    # The two merged on the canonical URL: one vacancy, two occurrences, one match.
+    # The two merged on the canonical URL: one vacancy, two occurrences, one edge.
     with session_factory() as session:
         assert session.execute(select(func.count(Vacancy.id))).scalar_one() == 1
-        assert session.execute(select(func.count(VacancyMatch.id))).scalar_one() == 1
+        assert session.execute(select(func.count(MatchEdge.id))).scalar_one() == 1
 
     cfg = himalayas_like_config()
     with session_factory() as session:
-        report = enforce_retention(session, cfg, NOW0)
+        report = enforce_retention(session, cfg, NOW0, matching=MC)
         session.commit()
     assert report.removed == 1
-    assert report.vacancies_deleted == 0  # vacancy preserved: jobicy occurrence remains
+    assert report.vacancies_emptied == 0  # vacancy preserved: jobicy occurrence remains
+    assert report.edges_removed == 1
     with session_factory() as session:
         vacancy = session.execute(select(Vacancy)).scalar_one()
+        assert vacancy.state == VacancyState.ACTIVE
         assert [o.source_key for o in vacancy.occurrences] == ["jobicy"]
         assert vacancy.title == "Shared Role"  # recomputed from the remaining occurrence
-        active = session.execute(
-            select(func.count(VacancyMatch.id)).where(VacancyMatch.reversed_at.is_(None))
-        ).scalar_one()
-        assert active == 0  # the removed occurrence's match went with it (evidence kept)
+        provenance = vacancy.field_provenance
+        assert provenance is not None and provenance["title"]["source_key"] == "jobicy"
+        assert session.execute(select(func.count(MatchEdge.id))).scalar_one() == 0
         removal = session.execute(select(OccurrenceRemoval)).scalar_one()
-        assert removal.detail["vacancy_deleted"] is False
-        assert removal.detail["remaining_occurrences"] == 1
-        assert removal.detail["matches"], "match evidence must be snapshotted, not lost"
-        assert removal.detail["matches"][0]["evidence_kind"] == "canonical_listing_url"
+        assert removal.reason == "provider_expired"
+        assert removal.occurrences_removed == 1
+        assert removal.vacancies_emptied == 0
+        assert removal.match_edges_removed == 1
+        assert "h-1" not in repr(removal.__dict__)  # no identifiers in the audit row
 
 
 def test_retention_runs_at_end_of_ingestion_run_and_counts_on_run(
@@ -817,9 +825,8 @@ def test_run_all_pass_stops_between_sources_when_stop_event_set(
         config,
         max_pages=1,
         stop_event=stop,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         client_factory=lambda **kwargs: httpx.Client(
             transport=httpx.MockTransport(handler), **kwargs
         ),
@@ -868,9 +875,8 @@ def test_run_all_pass_applies_retention_to_disabled_sources(
         http_budgets,
         config,
         max_pages=1,
-        provider_hosts=HOSTS,
+        matching=MC,
         source_tiers={},
-        canonical_url_patterns=None,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
         now=lambda: now[0],
@@ -887,5 +893,6 @@ def test_run_all_pass_applies_retention_to_disabled_sources(
         removal = session.execute(
             select(OccurrenceRemoval).where(OccurrenceRemoval.source_key == "himalayas")
         ).scalar_one()
-        assert removal.external_id == "h-old"
         assert removal.reason == "provider_expired"
+        assert removal.occurrences_removed == 1
+        assert "h-old" not in repr(removal.__dict__)

@@ -18,9 +18,8 @@ M02D operational additions:
 from __future__ import annotations
 
 import random
-import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -29,6 +28,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention
 from roleradar.catalog.service import PageCounters, apply_page
 from roleradar.config import HttpBudgets, SourceConfig
@@ -131,9 +131,8 @@ class IngestionService:
         monotonic: MonotonicFn = time.monotonic,
         now: NowFn = lambda: datetime.now(UTC),
         client_factory: Callable[..., httpx.Client] = httpx.Client,
-        provider_hosts: frozenset[str] = frozenset(),
         source_tiers: dict[str, int] | None = None,
-        canonical_url_patterns: Sequence[re.Pattern[str]] | None = None,
+        matching: MatchingConfig | None = None,
     ) -> None:
         self._engine = engine
         self._http = http
@@ -141,9 +140,8 @@ class IngestionService:
         self._monotonic = monotonic
         self._now = now
         self._client_factory = client_factory
-        self._provider_hosts = provider_hosts
         self._source_tiers = source_tiers or {}
-        self._canonical_url_patterns = canonical_url_patterns
+        self._matching = matching or MatchingConfig()
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
         self._ledger = RequestLedger(engine, now=now)
 
@@ -216,7 +214,7 @@ class IngestionService:
         # Retention enforcement for this source's policy, counted on the run.
         session = self._session_factory()
         try:
-            report = enforce_retention(session, source_config, self._now())
+            report = enforce_retention(session, source_config, self._now(), matching=self._matching)
             session.commit()
         finally:
             session.close()
@@ -511,8 +509,7 @@ class IngestionService:
                 page,
                 self._now(),
                 source_tier=self._source_tiers.get(source_key, 1),
-                provider_hosts=self._provider_hosts,
-                canonical_url_patterns=self._canonical_url_patterns,
+                matching=self._matching,
             )
             session.execute(
                 text(

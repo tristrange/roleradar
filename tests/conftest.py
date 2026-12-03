@@ -57,6 +57,7 @@ def session_factory(engine: Engine) -> sessionmaker:
         conn.execute(
             text(
                 "TRUNCATE ingestion_runs, provider_requests, occurrence_removals, "
+                "match_edges, match_rejections, vacancy_aliases, "
                 "source_occurrences, vacancies RESTART IDENTITY CASCADE"
             )
         )

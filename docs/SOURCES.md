@@ -89,12 +89,11 @@ persistent request ledger recorded every request):
   provider-content removal, never canonical closure: multi-source vacancies
   keep their other occurrences, canonical fields/eligibility are recomputed,
   and cascade-affected match evidence is snapshotted into `occurrence_removals`.
-  Live: `roleradar retention --all` removed the expired himalayas occurrences
-  present in the local catalog and recorded each removal; `retention --all
-  --dry-run` reported the same set without writing. No other enabled source has
-  a removal requirement today (Jobicy removes only on confirmed `closed` via its
-  status API — M03; the others keep metadata + links), so unattended acquisition
-  remains enabled only for sources whose retention is satisfied.
+  The [M02D completion report](milestones/02d-operational-ingestion-report-2026-12-03.md)
+  records zero eligible removals in its bounded live run and fixture coverage
+  for deletion. The M03 removal correction
+  replaces that audit and distinguishes Jobicy active-view suppression from
+  Himalayas content erasure. See the [M03 evidence](#m03-lifecycle-and-retention-evidence).
 - **Health:** `GET /sources` / `GET /sources/{key}` expose per-source state,
   cadence, last attempted run vs last success, freshness, last serviced scope,
   counts, next eligible run, sanitized failures, and retention counters; the
@@ -105,7 +104,9 @@ persistent request ledger recorded every request):
   posting URLs). Generic careers pages, shared application landing pages and
   distinct requisitions never auto-merge; the authoritative upstream-board-ID
   rule is unchanged. Persistent rejection of incorrect matches (blocklist that
-  prevents re-application of a reversed match) is an **M03 requirement**.
+  prevents re-application of a reversed match) is an **M03 requirement** —
+  implemented in M03A as durable `match_rejections` checked by the shared
+  partition planner (see ADR 0004).
 - **Geo classifier corrections:** "Worldwide except Denmark" / "Denmark not
   supported" are exclusions; mixed recognized-exclusion + unrecognized
   alternatives resolve to unknown; alternatives within a restriction are OR,
@@ -159,7 +160,7 @@ States use the [adoption-state definitions](#adoption-states-and-evidence-axes).
 | Source | State | Batch | Adapter shape | Cadence / limits to encode (source level, not per scope) | Purge / retention rule |
 | --- | --- | --- | --- | --- | --- |
 | Freehire (existing) | `enabled`, expand scopes | M02A | REST offset | guest 300 req/60 s/IP; ≤2 req/s when using `offset`; ledger enforces 280/60 s window + 0.5 s interval across invocations; hourly run cadence; check `meta.ignored_params` | keep metadata + apply redirect only; `closed_at`/`closed_reason` are lifecycle input (M03) |
-| Jobicy (existing) | `enabled`, expand scopes | M02A | REST cursor | 30 req/s shared; ≥1 s spacing (ledger, cross-invocation); ≤1 automated pass/hour across ALL scopes (run cadence 3660 s; scheduler rotates scopes hourly); 25 req/60 s window cap | credit + Jobicy `url`; remove only on confirmed `closed` (status endpoint, M03) |
+| Jobicy (existing) | `enabled`, expand scopes | M02A | REST cursor | 30 req/s shared; ≥1 s spacing (ledger, cross-invocation); ≤1 automated pass/hour across ALL scopes (run cadence 3660 s; scheduler rotates scopes hourly); 25 req/60 s window cap | credit + Jobicy `url`; suppress expired/confirmed-closed listings from active views (M03) |
 | Ashby boards `teton`, `pandektes` | `enabled` | M02A | one GET per board, whole board | no published limit → self-throttle ≤1 req/min/board | `isListed=false` = direct-link only, not ingested; absence from a complete snapshot ≠ closure (M03 id-diff) |
 | Himalayas | `enabled` (live-verified 2026-12-03) | M02C | REST page | keyless shared pool; ≤ hourly (3600 s cadence) | adapter drops already-expired rows AND M02D retention deletes stored expired occurrences (remove_expired=true, enforced per run/schedule/CLI); keep unchanged `applicationLink` + credit; 410 = closed (M03) |
 | Arbeitnow | `enabled` (live-verified 2026-12-03) | M02C | REST `?page=` | undocumented → ≤ hourly (3600 s cadence, 2 s pacing) | listings vanish ≤30 days/expiry; keep link-back |
@@ -172,11 +173,23 @@ States use the [adoption-state definitions](#adoption-states-and-evidence-axes).
 | Jobnet BFF, Jobindex RSS, JaJob, Matchjob MCP, Working Nomads | `lookup-only` | — | none in M02 | — | — |
 | The Hub, IT-Jobbank | `deferred` | — | — | — | — |
 
+## M03 lifecycle and retention evidence
+
+Documentation checked 2026-12-03. M03 changes are specified in the [milestone brief](milestones/03-identity-and-lifecycle.md). This review used documentation and existing bounded M02 evidence.
+
+| Source | Verified semantics and M03 use |
+| --- | --- |
+| Jobicy | Public `GET /api/jobs/status?ids=...` checks 1–100 positive integer IDs outside the seven-day discovery window. The envelope includes `checkedAt` and per-ID `active`, `closed` or `unknown`; the response time differs from the underlying status refresh (roughly ten minutes). `closed` refers to its listing, including expiry. A single-job lookup also distinguishes 410 closure from 404 unavailable. Batch status can use the existing keyless pass and shared quota, one automated pass per hour or less, sequentially and away from minute 00. Keep required attribution and free API links. The fair-use text permits storage, including saved work and application history, with closed and expired listings suppressed from the active feed. [Jobicy API and fair use](https://jobicy.com/jobs-rss-feed). |
+| Ashby | **M03A (implemented 2026-12-03):** the public posting host `jobs.ashbyhq.com` is allowlisted through a typed vendor/tenant/ID rule (`[[matching.ats_posting_rules]]` in config), so a posting URL `https://jobs.ashbyhq.com/<tenant>/<uuid>` identifies the `<ashby>-<tenant>` occurrence namespace even though enabled boards credit the same host; distinct supported representations of one ATS posting corroborate each other. Aggregator and redirect hosts stay excluded. The public board endpoint exposes the currently published board. `isListed=false` means direct-link-only, so keep its ID in completeness accounting without importing its content. A validated same-board absence establishes missing and recheck. The public endpoint documents no underlying vacancy close event. The prior M02A board samples supply tenant evidence. [Ashby posting API](https://developers.ashbyhq.com/docs/public-job-posting-api). |
+| Himalayas | API terms require removing expired jobs, retaining credit and using its unchanged Apply link while a listing is visible. The documented single-posting check returns 410 with expiry for a closed listing and 404 for an unknown path. If such a 410 is collected, erase the restricted occurrence and derivatives. Continue expiry-driven removal in M03 and defer routine point checks until their benefit fits the shared request budget. Keep operational removal counts without identifiers, and disable automatic matching for this source until identity correction can survive removal with permitted evidence. **M03A (implemented 2026-12-03):** `auto_match = false` in config — the source is excluded from automatic cross-source matching (its external ID is the job URL, which erasure must remove, so no permitted durable matching key exists); ordinary acquisition, same-source deduplication and expiry-driven retention are unaffected, and reconciliation detaches any pre-existing Himalayas membership that relied on automatic matching. The removal audit is rebuilt to the allowlist (source, time, reason, counts) with URL-shaped identifiers scrubbed. The documented point-check mapping stays a policy test only — no unattended per-listing calls. [API reference](https://himalayas.app/api), [API terms](https://himalayas.app/terms#terms-and-conditions-for-api-users). |
+| Freehire | M02C verified the Ashby upstream ID mapping on one observed mirror pair. Keep the scope of that mapping explicit. Freehire now documents a change feed and single-posting closed records with reasons covering age, source absence, taking down mirrors and employer action. M03 treats the discovery endpoint as positive-only. Any use of a closure reason needs a separate reviewed mapping and endpoint availability check. [M02C report](milestones/02c-broad-source-expansion-report-2026-12-03.md), [Freehire API](https://freehire.me/docs/api). |
+| Greenhouse and Lever | Greenhouse documents public board job posts with a post ID distinct from the internal job ID. Lever's public API exposes published postings and supports filters and pagination. In M04, verify tenant/region, post identity, full snapshot scope, termination and unlisted behavior for each adapter before enabling absence checks. A job post can disappear while the underlying vacancy still exists. [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html), [Lever Postings API](https://github.com/lever/postings-api). |
+
 ## Direct employer boards
 
 Start with reusable ATS adapters where an official public posting interface exists and the intended use is supported. Prefer two verified tenants on one ATS before adding a second ATS. The [ATS comparison repository](https://github.com/Mersetti/ats-job-board-apis) is a lead. Confirm documented scope, tenant identifiers, completeness, and provider and employer terms independently.
 
-**Ashby posting API verified 2026-12-02 (M02 research pass):** keyless `GET https://api.ashbyhq.com/posting-api/job-board/{boardName}?includeCompensation={true|false}` returns the whole board in one `{"jobs": [...]}` response — no auth, no pagination, no published rate limit (self-throttle). Docs explicitly invite programmatic reads of published postings to populate your own careers page; no attribution clause; postings remain employer content. Per-job fields: `id` (UUID), `title`, `location`, `secondaryLocations[]`, `department`, `team`, `employmentType`, `workplaceType` (`OnSite|Remote|Hybrid`), `isRemote`, `isListed` (false = direct-link only), `publishedAt`, `address.postalAddress.{addressLocality,addressRegion,addressCountry}`, `jobUrl`, `applyUrl`; no expiry field — closures are detected by diffing `id` sets (a complete-board snapshot can support missing-observation marking per ADR 0002). Live board checks 2026-12-02: `teton` → 4 jobs, 3 with `addressCountry:"Denmark"`, `addressLocality:"Copenhagen"`; `pandektes` → 3 jobs incl. "Business Development Representative - Denmark" (Copenhagen, OnSite). Board namespace must be part of the occurrence source key (e.g. `ashby/teton`), since Ashby IDs are only unique per board. Greenhouse (`GET boards-api.greenhouse.io/v1/boards/{token}/jobs`, keyless) and Lever (`GET api.lever.co/v0/postings/{site}?mode=json`, keyless) were surveyed 2026-12-02 as cheap later adapters with the same single-GET shape.
+**Ashby posting API verified 2026-12-02 (M02 research pass):** keyless `GET https://api.ashbyhq.com/posting-api/job-board/{boardName}?includeCompensation={true|false}` returns the whole board in one `{"jobs": [...]}` response — no auth, no pagination, no published rate limit (self-throttle). Docs explicitly invite programmatic reads of published postings to populate your own careers page; no attribution clause; postings remain employer content. Per-job fields: `id` (UUID), `title`, `location`, `secondaryLocations[]`, `department`, `team`, `employmentType`, `workplaceType` (`OnSite|Remote|Hybrid`), `isRemote`, `isListed` (false = direct-link only), `publishedAt`, `address.postalAddress.{addressLocality,addressRegion,addressCountry}`, `jobUrl`, `applyUrl`; no expiry field — diffing `id` sets on a validated complete board can establish missing/recheck only. Live board checks 2026-12-02: `teton` → 4 jobs, 3 with `addressCountry:"Denmark"`, `addressLocality:"Copenhagen"`; `pandektes` → 3 jobs incl. "Business Development Representative - Denmark" (Copenhagen, OnSite). Board namespace must be part of the occurrence source key (e.g. `ashby/teton`), since Ashby IDs are only unique per board. Greenhouse (`GET boards-api.greenhouse.io/v1/boards/{token}/jobs`, keyless) and Lever (`GET api.lever.co/v0/postings/{site}?mode=json`, keyless) were surveyed 2026-12-02 as cheap later adapters with the same single-GET shape.
 
 | Employer | Board evidence checked on 2026-12-02 UTC | Status |
 | --- | --- | --- |

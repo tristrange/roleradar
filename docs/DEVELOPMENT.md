@@ -36,12 +36,29 @@ same Python 3.13 and PostgreSQL 17 as local.
    ```sh
    uv run roleradar ingest --source himalayas --max-pages 2   # hourly cadence
    uv run roleradar ingest --source remotive --max-pages 1    # ≤4 req/day cadence
-   uv run roleradar reconcile-matches [--dry-run]   # deterministic, reversible
-                                                     # cross-source matching pass
-                                                     # over the whole catalog (no network)
+   uv run roleradar reconcile-matches [--dry-run]   # deterministic partition-planner
+                                                     # pass over the whole catalog under
+                                                     # the writer lock (no network)
    uv run roleradar probe-mcp --source careersdenmark --max-pages 2
                                                      # scripted no-LLM MCP lookup
                                                      # (lookup-only; persists nothing)
+   ```
+
+   M03A adds the local identity-correction surface (all under the same writer
+   lock, all with `--dry-run` previews; HTTP stays read-only):
+
+   ```sh
+   uv run roleradar matches inspect --vacancy ID
+                 # members, accepted edges (rule/version/endpoints), blocked
+                 # (rejected) candidate edges, alias/split outcomes
+   uv run roleradar matches reject SOURCE:EXT_A SOURCE:EXT_B [--dry-run]
+                 # persist a durable pair rejection and replan (idempotent)
+   uv run roleradar matches reverse MATCH_ID [--dry-run]
+                 # reverse a current match decision: records the durable
+                 # rejection and replans
+   uv run roleradar matches split --vacancy ID SIDE_A SIDE_B [--dry-run]
+                 # reviewed two-way partition (comma-separated source:external_id
+                 # lists); records every cross-pair as a durable rejection
    ```
 
    M02D adds operational ingestion (WS-7):
@@ -88,9 +105,16 @@ same Python 3.13 and PostgreSQL 17 as local.
    structured geography-evidence columns and the per-source `authority_tier`
    column; migration `0003_operational_state` (M02D) adds the
    `provider_requests` ledger, the `occurrence_removals` audit log and the
-   per-run `retention_removed` counter. Apply both to an existing catalog with
-   `uv run alembic upgrade head` (verified on the M02C catalog and on a clean
-   database, run twice).
+   per-run `retention_removed` counter; migration `0004_identity_and_erasure`
+   (M03A, ADR 0004) adds stable vacancy handles (`state`, `anchor_occurrence_id`,
+   `first_discovered_at`, `field_provenance`, nullable `title`), `match_edges`
+   (typed minimal evidence, explicit endpoints) replacing `vacancy_matches`,
+   `match_rejections` (durable pair rejections), `vacancy_aliases`, and rebuilds
+   `occurrence_removals` to the allowlist (source, time, reason, counts) while
+   scrubbing legacy content-bearing columns. Run upgrades with the scheduler
+   stopped; apply to an existing catalog with `uv run alembic upgrade head`
+   (verified on the M02D catalog via a disposable preview copy first, and on a
+   clean database, run twice).
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
@@ -158,17 +182,20 @@ nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 \
 # metrics at any time (no network; reads the local database)
 uv run roleradar eval-report --days 7
 # per-source: runs attempted, completed/partial/failed, completion rate,
-# retries, freshness (newest observation age), cadence-expected vs missed runs
-# (sleep/downtime), scope coverage, ledger request volume, retention removals.
+# retries, freshness (newest observation age), scope coverage,
+# ledger request volume and retention removals.
 # The same data is queryable via GET /ingestion-runs and GET /sources.
 
 # stop
 kill -TERM <pid>   # or: pkill -TERM -f "roleradar schedule"
 ```
 
-The report is delivered with the M03 review. Missed runs while the Mac sleeps
-appear as `miss` in the report; eligibility never accumulates a catch-up
-backlog (each source runs at most once per elapsed cadence window).
+Report the seven-day results when the observation window completes. In M02D,
+`exp` and `miss` are estimates based on today's cadence across the whole
+window. They do not measure scheduling gaps or attribute them to Mac sleep.
+The [M03 brief](milestones/03-identity-and-lifecycle.md#operations) specifies the
+report correction. Source cadence permits one eligible run on wake and does
+not accumulate a catch-up backlog.
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To

@@ -46,7 +46,9 @@ class OccurrenceOut(BaseModel):
 
 class Job(BaseModel):
     id: int
-    title: str
+    # None only on a content-free handle (no lawful content survives, e.g.
+    # after required erasure) — never an invented placeholder title.
+    title: str | None
     employer_label: str | None
     location_text: str | None
     work_mode: WorkMode
@@ -55,6 +57,8 @@ class Job(BaseModel):
     denmark_eligibility: DenmarkEligibility
     # Evidence behind the eligibility classification (deterministic classifier).
     eligibility_evidence: dict[str, object] | None
+    # Which permitted occurrence won each resolved field (ADR 0004 provenance).
+    field_provenance: dict[str, object] | None
     # Raw geographic evidence from the source, uninterpreted.
     geography_text: str | None
     published_at: datetime | None
@@ -66,6 +70,14 @@ class Job(BaseModel):
     # True when the provider expiry has elapsed. This says nothing about current
     # availability: an observed row has no implied current availability.
     provider_expiry_elapsed: bool | None
+    # Handle state (ADR 0004): "active", or "content_free" when no lawful
+    # source content survives (explicit unavailable result, no invented title).
+    state: str = "active"
+    # Canonical first discovery: earliest RoleRadar first observation among
+    # members; separate from handle creation time.
+    first_discovered_at: datetime | None = None
+    # Set when this response was served through a resolvable old handle alias.
+    resolved_from: int | None = None
     created_at: datetime
     occurrences: list[OccurrenceOut]
 
