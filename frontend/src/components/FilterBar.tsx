@@ -1,4 +1,4 @@
-import type { CatalogSummary, View, WorkMode } from "../types";
+import type { AvailabilityMode, CatalogSummary, View, WorkMode } from "../types";
 
 /** Mirrors the API's bounded q parameter (1-100 chars, 422 outside). */
 export const MAX_Q_LENGTH = 100;
@@ -19,6 +19,8 @@ export function FilterBar({
   onSource,
   mode,
   onMode,
+  availability,
+  onAvailability,
   summary,
 }: {
   view: View;
@@ -28,6 +30,8 @@ export function FilterBar({
   onSource: (value: string) => void;
   mode: WorkMode | "";
   onMode: (value: WorkMode | "") => void;
+  availability: AvailabilityMode;
+  onAvailability: (value: AvailabilityMode) => void;
   summary: CatalogSummary | null;
 }) {
   return (
@@ -58,6 +62,14 @@ export function FilterBar({
           </option>
         ))}
       </select>
+      <label className="filter-inspect" title="Show retained entries that are not in the normal discovery feed (closed, expired, missing, unlisted, stale, recheck), labelled with reason and evidence time. Independent of the geographic view.">
+        <input
+          type="checkbox"
+          checked={availability === "inspect"}
+          onChange={(e) => onAvailability(e.target.checked ? "inspect" : "discoverable")}
+        />
+        Inspect unavailable
+      </label>
       {view === "all" && (
         <select
           className="filter-select"

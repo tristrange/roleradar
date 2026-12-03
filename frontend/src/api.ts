@@ -1,4 +1,13 @@
-import type { CatalogSummary, IngestionRunList, Job, JobList, SourceHealthList, View, WorkMode } from "./types";
+import type {
+  AvailabilityMode,
+  CatalogSummary,
+  IngestionRunList,
+  Job,
+  JobList,
+  SourceHealthList,
+  View,
+  WorkMode,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -35,6 +44,7 @@ export interface JobsQuery {
   workMode: WorkMode | "";
   limit: number;
   offset: number;
+  availability: AvailabilityMode;
 }
 
 export function jobsPath(query: JobsQuery): string {
@@ -44,6 +54,7 @@ export function jobsPath(query: JobsQuery): string {
   if (q) p.set("q", q);
   if (query.source) p.set("source", query.source);
   if (query.workMode) p.set("work_mode", query.workMode);
+  if (query.availability === "inspect") p.set("availability", "inspect");
   p.set("limit", String(query.limit));
   p.set("offset", String(query.offset));
   return `/jobs?${p.toString()}`;

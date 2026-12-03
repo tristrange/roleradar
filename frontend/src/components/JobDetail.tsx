@@ -1,4 +1,6 @@
 import {
+  availabilityClass,
+  availabilityLabel,
   eligibilityClass,
   eligibilityLabel,
   formatDateTime,
@@ -73,6 +75,23 @@ function OccurrenceCard({ occurrence }: { occurrence: Occurrence }) {
         <dd>{formatDateTime(occurrence.last_observed_at)}</dd>
         <dt>Last verified</dt>
         <dd>{occurrence.last_verified_at ? formatDateTime(occurrence.last_verified_at) : "not verified"}</dd>
+        <dt>Availability</dt>
+        <dd>
+          <span
+            className={availabilityClass(occurrence.availability)}
+            title={
+              occurrence.availability
+                ? `${occurrence.availability.state} (${occurrence.availability.reason})` +
+                  (occurrence.availability.evidence_at ? ` · evidence ${occurrence.availability.evidence_at}` : "")
+                : undefined
+            }
+          >
+            {availabilityLabel(occurrence.availability)}
+          </span>
+          {occurrence.availability?.recheck_due === true && (
+            <span className="badge badge-unknown">recheck due</span>
+          )}
+        </dd>
         <dt>Links</dt>
         <dd className="links">
           <ExternalLink url={occurrence.listing_url} label="Original listing" />
@@ -143,6 +162,26 @@ export function JobDetail({
               </dd>
               <dt>In catalog since</dt>
               <dd>{formatDateTime(job.created_at)}</dd>
+              <dt>Availability</dt>
+              <dd>
+                <span
+                  className={availabilityClass(job.availability)}
+                  title={
+                    job.availability
+                      ? `${job.availability.state} (${job.availability.reason})` +
+                        (job.availability.evidence_at ? ` · evidence ${job.availability.evidence_at}` : "")
+                      : undefined
+                  }
+                >
+                  {availabilityLabel(job.availability)}
+                </span>
+                {job.availability?.recheck_due === true && (
+                  <span className="badge badge-unknown">recheck due</span>
+                )}
+                {job.availability && !job.availability.discoverable && (
+                  <span className="badge badge-unknown">outside the normal discovery feed</span>
+                )}
+              </dd>
             </dl>
             <h3>Source occurrences ({job.occurrences.length})</h3>
             {job.occurrences.map((o) => (
