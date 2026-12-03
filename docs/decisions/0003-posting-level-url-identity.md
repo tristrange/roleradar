@@ -1,6 +1,6 @@
 # ADR 0003. Posting-level evidence for URL-based identity
 
-Status: accepted for M02D.
+Status: accepted for M02D. [ADR 0004](0004-reconcilable-identity-and-removal.md) extends the host rule for verified ATS posting URLs in M03.
 
 Date: 2026-12-03.
 

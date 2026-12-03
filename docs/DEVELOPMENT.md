@@ -158,17 +158,20 @@ nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 \
 # metrics at any time (no network; reads the local database)
 uv run roleradar eval-report --days 7
 # per-source: runs attempted, completed/partial/failed, completion rate,
-# retries, freshness (newest observation age), cadence-expected vs missed runs
-# (sleep/downtime), scope coverage, ledger request volume, retention removals.
+# retries, freshness (newest observation age), scope coverage,
+# ledger request volume and retention removals.
 # The same data is queryable via GET /ingestion-runs and GET /sources.
 
 # stop
 kill -TERM <pid>   # or: pkill -TERM -f "roleradar schedule"
 ```
 
-The report is delivered with the M03 review. Missed runs while the Mac sleeps
-appear as `miss` in the report; eligibility never accumulates a catch-up
-backlog (each source runs at most once per elapsed cadence window).
+Report the seven-day results when the observation window completes. In M02D,
+`exp` and `miss` are estimates based on today's cadence across the whole
+window. They do not measure scheduling gaps or attribute them to Mac sleep.
+The [M03 brief](milestones/03-identity-and-lifecycle.md#operations) specifies the
+report correction. Source cadence permits one eligible run on wake and does
+not accumulate a catch-up backlog.
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To
