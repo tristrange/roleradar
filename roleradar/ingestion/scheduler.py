@@ -10,6 +10,12 @@ cleanly after the current source finishes.
 Missed runs while the Mac sleeps never accumulate: eligibility derives from the
 latest run's start time (see `source_eligibility`), so downtime produces at most
 one run per source on wake, never a backlog of catch-up requests.
+
+M03C failure isolation: unexpected source-local adapter failures are contained
+inside the run (sanitized category, committed counters, provider resources
+closed) and the pass continues with the next enabled source; infrastructure
+failures (InfrastructureError) stop the whole pass and are surfaced distinctly
+(exit code 5), never as ordinary source failures.
 """
 
 from __future__ import annotations
@@ -22,12 +28,13 @@ from threading import Event
 
 import httpx
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention_for_all
 from roleradar.config import Config, HttpBudgets
-from roleradar.ingestion.lock import IngestionLock, LockBusyError
+from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.ingestion.service import (
     NEXT_SCOPE,
     IngestionService,
@@ -79,7 +86,10 @@ def run_all_pass(
     the pass stops after the current source instead of starting the remaining
     ones. Exit codes follow the single-source ingest: 0 all attempted runs
     completed, 1 any partial/failed, 2 config error (unregistered kind),
-    3 lock busy (raised as LockBusyError).
+    3 lock busy (raised as LockBusyError). M03C: an infrastructure failure
+    (database/migration/ledger/catalog invariant) is raised as
+    InfrastructureError and STOPS the pass — remaining sources are not
+    started and nothing is claimed as source success.
     """
     service = IngestionService(
         engine,
@@ -104,6 +114,10 @@ def run_all_pass(
 
             upsert_source_policies(session, config.sources, now())
             session.commit()
+        except SQLAlchemyError as exc:
+            raise InfrastructureError(
+                "db", f"database failure persisting source policies: {type(exc).__name__}"
+            ) from exc
         finally:
             session.close()
         enabled = sorted(k for k, s in config.sources.items() if s.enabled)
@@ -140,6 +154,16 @@ def run_all_pass(
                 passes.append(SourcePass(key, "cadence-skip", str(exc)))
                 log(f"skip {key}: {exc}")
                 continue
+            except InfrastructureError as exc:
+                # Infrastructure failure (database/migration/ledger/catalog
+                # invariant): surface it distinctly and STOP the pass — do not
+                # start the remaining sources or claim source success.
+                passes.append(SourcePass(key, "error", f"infrastructure_error:{exc.category}"))
+                log(
+                    f"infrastructure_error {key}: category={exc.category}; "
+                    "stopping the pass — remaining sources not started"
+                )
+                raise
             passes.append(
                 SourcePass(
                     key,
@@ -178,6 +202,10 @@ def run_all_pass(
         try:
             enforce_retention_for_all(session, config.sources, now(), matching=matching)
             session.commit()
+        except SQLAlchemyError as exc:
+            raise InfrastructureError(
+                "db", f"database failure during pass-wide retention: {type(exc).__name__}"
+            ) from exc
         finally:
             session.close()
     if any(p.status == "error" for p in passes):
@@ -242,6 +270,12 @@ def run_schedule(
         except LockBusyError as exc:
             log(f"schedule: tick {ticks} skipped: {exc}")
             code = 3
+        except InfrastructureError as exc:
+            # The pass stopped on an infrastructure failure; surface it
+            # distinctly. The loop itself continues (the next tick re-acquires
+            # the lock and re-checks), it never continues blindly in-pass.
+            log(f"schedule: tick {ticks} stopped on infrastructure error ({exc.category})")
+            code = 5
         log(f"schedule: tick {ticks} finished (exit {code})")
         if stop.is_set() or (max_ticks > 0 and ticks >= max_ticks):
             break

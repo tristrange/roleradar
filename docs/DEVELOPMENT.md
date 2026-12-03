@@ -132,7 +132,10 @@ same Python 3.13 and PostgreSQL 17 as local.
    (disabled-pending-approval / lookup-only per
    [SOURCES.md](SOURCES.md)): a disabled source makes zero requests in
    `ingest --source` (exit 2) and is skipped with zero requests by
-   `ingest --all` / `schedule`.
+   `ingest --all` / `schedule`. M03C: exit 5 = an infrastructure failure
+   (database, migration/schema, ledger or catalog invariant) stopped the run —
+   the pass stops and remaining sources are not started; such failures are
+   never reported as ordinary source failures (`infrastructure_error:<category>`).
    Migration `0002_identity_and_geo` adds the `vacancy_matches` table,
    structured geography-evidence columns and the per-source `authority_tier`
    column; migration `0003_operational_state` (M02D) adds the
@@ -188,6 +191,10 @@ the configured `[area]` municipality list, `remote` = remote AND not
 classified ineligible by explicit source restrictions, `all`), plus
 `source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
+M03C: the normal discovery feed requires an eligible source link (absolute
+HTTP(S) listing/apply URL) on a qualifying occurrence — linkless vacancies
+leave the default feed and stay inspectable via `availability=inspect` and
+the detail route, labelled `no_link` (ADR 0005: the feed stays actionable).
 `GET /catalog/summary` returns catalog and per-source counts, eligibility
 counts, the configured area list, and the outside-area vs unresolved split
 (`local_outside_area` / `local_unresolved_area`). `GET /sources` and
@@ -199,36 +206,53 @@ next eligible run time, sanitized failure summaries, and retention state.
 Job responses carry `published_at_precision` so date-only source publication
 is never displayed as a precise midnight UTC instant.
 
-## Seven-day operational evaluation (M02D, non-blocking)
+## Seven-day operational evaluation (M02D, non-blocking; scheduler via launchd in M03C)
 
 After the batch checks pass, start the schedule on the dev Mac and let it run
-for seven days alongside later milestones — it never gates M03 or other work:
+alongside later milestones — it never gates M03 or other work. M03C provides a
+minimal macOS-native launchd wrapper (`ops/scheduler.sh` + rendered
+`ops/com.roleradar.scheduler.plist`) because a shell `nohup … &` scheduler did
+not survive coding-session restarts; launchd keeps exactly one detached
+`roleradar schedule` process alive (KeepAlive), with persistent unbuffered
+logs in `~/Library/Logs/roleradar/scheduler.log`. The privacy boundary is
+unchanged: the scheduler runs only the local CLI (PostgreSQL on 127.0.0.1,
+configured provider APIs); the read API stays loopback-only.
 
 ```sh
-# start (logs to a file; SIGINT/SIGTERM stops cleanly after the current source)
-nohup uv run roleradar schedule --tick-seconds 300 --max-pages 2 \
-  > /tmp/roleradar-schedule.log 2>&1 &
+# install registers the job but does NOT start it and does NOT arm a restart
+# condition (RunAtLoad=false AND KeepAlive=false at install) — no
+# automatically starting service without owner approval:
+ops/scheduler.sh install        # renders ~/Library/LaunchAgents/com.roleradar.scheduler.plist
+ops/scheduler.sh start          # explicit owner-approved start: re-renders KeepAlive=true,
+                                # bootstraps (starts now), refuses a duplicate instance
+ops/scheduler.sh status         # launchd state, pid, KeepAlive state, duplicate check, log tail
+ops/scheduler.sh logs [N]       # persistent log tail
+ops/scheduler.sh stop           # unregisters the job (launchctl bootout sends SIGTERM —
+                                # clean shutdown after the current source — and removes the
+                                # KeepAlive restart condition) and re-renders KeepAlive=false,
+                                # so ingestion cannot resume during a stop
+ops/scheduler.sh render [true|false] [out]   # render the plist for review without installing
+ops/scheduler.sh remove         # stop + unregister + delete the rendered plist (logs kept)
 
-# alternative: OS-level schedule invoking the bounded CLI hourly
-#   launchd/cron:  7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2
-
-# metrics at any time (no network; reads the local database)
-uv run roleradar eval-report --days 7
-# per-source: runs attempted, completed/partial/failed, completion rate,
-# retries, freshness (newest observation age), scope coverage,
-# ledger request volume and retention removals.
-# The same data is queryable via GET /ingestion-runs and GET /sources.
-
-# stop
-kill -TERM <pid>   # or: pkill -TERM -f "roleradar schedule"
+# BEFORE migrations or live catalog writes, verify the scheduler is stopped —
+# ensure-stopped fails if any scheduler process is running, the launchd job is
+# loaded with a PID, or the rendered plist still has KeepAlive=true (the DB
+# advisory lock also rejects duplicate writers, but migrations do not take it):
+ops/scheduler.sh ensure-stopped
+# equivalent manual check: pgrep -f "roleradar schedule"
 ```
 
-Report the seven-day results when the observation window completes. In M02D,
-`exp` and `miss` are estimates based on today's cadence across the whole
-window. They do not measure scheduling gaps or attribute them to Mac sleep.
-The [M03 brief](milestones/03-identity-and-lifecycle.md#operations) specifies the
-report correction. Source cadence permits one eligible run on wake and does
-not accumulate a catch-up backlog.
+A plain in-process loop also remains supported for ad-hoc runs:
+`uv run roleradar schedule --tick-seconds 300 --max-pages 2 --max-ticks N`
+(SIGINT/SIGTERM stops cleanly after the current source), or an OS-level
+schedule invoking the bounded CLI hourly
+(`7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2`).
+
+Report the evaluation results when the ACTUAL observation window completes —
+state the real window and any documented interruptions; do not imply seven
+uninterrupted days. A reported gap has no attributed cause without independent
+evidence (never label it Mac sleep without corroboration). Source cadence
+permits one eligible run on wake and does not accumulate a catch-up backlog.
 
 Keep account credentials and local settings out of version control. Bind the
 database and API to loopback. Keep live sample data in the local database. To

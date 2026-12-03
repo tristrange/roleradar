@@ -26,7 +26,7 @@ from roleradar.catalog.lifecycle import decide_snapshot
 from roleradar.config import AvailabilitySettings, SourceConfig
 from roleradar.domain import BoardSnapshot
 from roleradar.ingestion.service import IngestionService
-from roleradar.models import BoardCoverage, RunOutcome, SourceOccurrence
+from roleradar.models import BoardCoverage, IngestionRun, RunOutcome, SourceOccurrence
 from roleradar.providers.ashby import AshbyProvider
 from tests.conftest import FakeClock, HttpBudgets
 
@@ -355,8 +355,20 @@ def test_page_write_rollback_leaves_no_coverage_transition(
 
     monkeypatch.setattr(svc, "apply_page", boom)
     now[0] = NOW + timedelta(hours=1)
-    result = run_board(engine, http_budgets, board_payload(job_row(UUID1), job_row(UUID2)), now)
-    assert result.stop_reason == "page_write_failed"
+    # M03C: a write-path failure is infrastructure — the run is finalized
+    # distinctly and the error propagates (the pass stops) instead of being
+    # recorded as an ordinary page_write_failed partial run.
+    from roleradar.ingestion.lock import InfrastructureError
+
+    with pytest.raises(InfrastructureError):
+        run_board(engine, http_budgets, board_payload(job_row(UUID1), job_row(UUID2)), now)
+    with session_factory() as session:
+        run = (
+            session.execute(select(IngestionRun).order_by(IngestionRun.id.desc())).scalars().first()
+        )
+        assert run.stop_reason == "infrastructure_error"
+        assert run.failure_summary == "infrastructure_error:catalog"
+        assert run.outcome == RunOutcome.FAILED
     cov = coverage_of(session_factory)
     # The rolled-back page committed no coverage transition.
     assert cov is not None and cov.trusted_raw_count == 1

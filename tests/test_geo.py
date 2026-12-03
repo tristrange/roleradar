@@ -30,7 +30,13 @@ NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 
 def occ(**kwargs) -> SourceObservation:
     kwargs.setdefault("title", "Role")
-    return SourceObservation(external_id=kwargs.pop("external_id", "x"), **kwargs)
+    external_id = kwargs.pop("external_id", "x")
+    # Default eligible link per occurrence (M03C: linkless vacancies leave the
+    # normal discovery feed); unique per external_id so no accidental matches.
+    link = f"https://ats.example.com/jobs/{external_id}"
+    kwargs.setdefault("listing_url", link)
+    kwargs.setdefault("apply_url", link)
+    return SourceObservation(external_id=external_id, **kwargs)
 
 
 class FakeOcc:

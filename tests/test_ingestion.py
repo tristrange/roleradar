@@ -418,12 +418,16 @@ def test_max_pages_bound_is_reported(engine, http_budgets, session_factory) -> N
     assert result.pages_committed == 2
 
 
-def test_page_write_failure_finalizes_run_as_partial(
+def test_page_write_failure_is_infrastructure_and_finalizes_run(
     engine, http_budgets, session_factory, monkeypatch
 ) -> None:
-    # A database error while committing page two must not leave the run
-    # 'running': the run is finalized as partial with page one preserved.
+    # M03C: a failure in the catalog write path (catalog + database only, no
+    # provider code) is infrastructure, never an ordinary partial source run.
+    # The page rolls back, the run is finalized distinctly with the already
+    # committed counters (page one preserved, not left 'running'), and the
+    # error propagates as InfrastructureError so the pass stops.
     import roleradar.ingestion.service as service_module
+    from roleradar.ingestion.lock import InfrastructureError
 
     pages = freehire_pages()
     calls = {"n": 0}
@@ -432,24 +436,23 @@ def test_page_write_failure_finalizes_run_as_partial(
     def flaky_apply_page(session, source_key, page, observed_at, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
-            raise RuntimeError("simulated database failure")
+            raise RuntimeError("simulated catalog failure")
         return real_apply_page(session, source_key, page, observed_at, **kwargs)
 
     monkeypatch.setattr(service_module, "apply_page", flaky_apply_page)
-    result = run_freehire(engine, http_budgets, paged_transport(pages), max_pages=2)
-    assert result.outcome is RunOutcome.PARTIAL
-    assert result.stop_reason == "page_write_failed"
-    assert result.failure_summary == "page_write_failed"
-    assert result.pages_committed == 1
-    assert result.rows_inserted == 3
+    service = make_service(engine, http_budgets, paged_transport(pages))
+    with pytest.raises(InfrastructureError) as excinfo:
+        service.run(freehire_provider(), make_source_config("freehire"), 2, 3)
+    assert excinfo.value.category == "catalog"
     assert counts(session_factory) == (3, 3)  # first page preserved
     with session_factory() as session:
-        run = session.execute(
-            select(IngestionRun).where(IngestionRun.id == result.run_id)
-        ).scalar_one()
+        run = session.execute(select(IngestionRun)).scalar_one()
         assert run.status is RunStatus.FINISHED  # not left 'running'
-        assert run.outcome.value == "partial"
-        assert run.failure_summary == "page_write_failed"
+        assert run.outcome is RunOutcome.FAILED  # never claimed as success/partial
+        assert run.stop_reason == "infrastructure_error"
+        assert run.failure_summary == "infrastructure_error:catalog"
+        assert run.pages_committed == 1
+        assert run.rows_inserted == 3
 
 
 def test_each_request_is_bounded_by_remaining_run_budget(engine, session_factory) -> None:

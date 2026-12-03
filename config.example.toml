@@ -49,15 +49,15 @@ pattern = "^https://jobs\\.ashbyhq\\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{3
 # source under [sources.<key>.availability]; these are the global defaults:
 # observation age limit 7 days, direct-status verification age limit 24 h, and
 # a status response clearly older than the freshness budget at receipt
-# (initially one hour) is rejected as stale evidence. `closure_max_age_seconds`
-# bounds how long an explicit vacancy-level closure fact can confirm canonical
-# closure (M03 production adapters supply no such signal; synthetic tests do).
+# (initially one hour) is rejected as stale evidence. M03C: a confirmed
+# canonical closure no longer ages out (ADR 0005), so there is no
+# closure_max_age_seconds setting; the key is ignored if present in older
+# config files.
 # ---------------------------------------------------------------------------
 [availability]
 observation_max_age_seconds = 604800
 verification_max_age_seconds = 86400
 status_freshness_budget_seconds = 3600
-closure_max_age_seconds = 86400
 
 # ---------------------------------------------------------------------------
 # M03B shared provider/host request-limit groups. Every outgoing request to a

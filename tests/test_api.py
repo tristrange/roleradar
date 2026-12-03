@@ -319,6 +319,8 @@ def test_job_published_at_precision_is_exposed(
                         "Day-precision Role",
                         published_at=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
                         published_at_precision="day",
+                        listing_url="https://ats.example.com/jobs/day",
+                        apply_url="https://ats.example.com/jobs/day",
                     )
                 ]
             ),

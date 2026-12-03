@@ -384,17 +384,46 @@ def test_canonical_closure_synthetic_evidence(
     assert client.get("/jobs").json()["total"] == 0
     assert inspect["items"][0]["availability"]["discoverable"] is False
 
-    # A STALE closure fact (older than closure_max_age) confirms nothing.
+    # M03C correction: a confirmed canonical closure does NOT age out. Even a
+    # closure fact far older than any former freshness limit keeps the vacancy
+    # canonically closed while no newer applicable authority conflicts.
     with session_factory() as session:
         occ = session.execute(select(SourceOccurrence)).scalar_one()
         occ.last_observed_at = NOW - timedelta(days=8)
         from roleradar.models import VacancyClosureFact
 
         fact = session.execute(select(VacancyClosureFact)).scalar_one()
-        fact.received_at = NOW - timedelta(hours=48)
+        fact.received_at = NOW - timedelta(days=30)
         session.commit()
     inspect = client.get("/jobs", params={"availability": "inspect"}).json()
-    assert inspect["items"][0]["availability"]["state"] == "stale"
+    assert inspect["items"][0]["availability"]["state"] == "canonical_closed"
+
+    # A FRESH verification older than the closure fact is superseded by the
+    # newer closure authority: the vacancy stays canonically closed.
+    with session_factory() as session:
+        occ = session.execute(select(SourceOccurrence)).scalar_one()
+        occ.last_observed_at = NOW - timedelta(hours=2)
+        occ.last_status = ListingStatus.ACTIVE
+        occ.last_status_at = NOW - timedelta(hours=2)
+        occ.status_evidence_at = NOW - timedelta(hours=2)
+        fact = session.execute(select(VacancyClosureFact)).scalar_one()
+        fact.received_at = NOW - timedelta(hours=1)  # newer than the verification
+        session.commit()
+    inspect = client.get("/jobs", params={"availability": "inspect"}).json()
+    assert inspect["items"][0]["availability"]["state"] == "canonical_closed"
+
+    # Fresh active evidence NEWER than the closure fact is an explicit conflict
+    # that requires recheck.
+    with session_factory() as session:
+        occ = session.execute(select(SourceOccurrence)).scalar_one()
+        occ.last_observed_at = NOW - timedelta(minutes=30)
+        occ.last_status = ListingStatus.ACTIVE
+        occ.last_status_at = NOW - timedelta(minutes=30)
+        occ.status_evidence_at = NOW - timedelta(minutes=30)  # newer than closure (NOW-1h)
+        session.commit()
+    inspect = client.get("/jobs", params={"availability": "inspect"}).json()
+    assert inspect["items"][0]["availability"]["state"] == "recheck"
+    assert inspect["items"][0]["availability"]["reason"] == "closure_conflicts_with_fresh_active"
 
 
 def test_pagination_and_summary_are_availability_aware(
@@ -404,9 +433,29 @@ def test_pagination_and_summary_are_availability_aware(
     seed(
         session_factory,
         "freehire",
-        [obs("fh-1", "Fresh One", work_mode=WorkMode.REMOTE)],
+        [
+            obs(
+                "fh-1",
+                "Fresh One",
+                work_mode=WorkMode.REMOTE,
+                listing_url="https://ats.example.com/jobs/1",
+                apply_url="https://ats.example.com/jobs/1",
+            )
+        ],
     )
-    seed(session_factory, "freehire", [obs("fh-2", "Fresh Two", work_mode=WorkMode.REMOTE)])
+    seed(
+        session_factory,
+        "freehire",
+        [
+            obs(
+                "fh-2",
+                "Fresh Two",
+                work_mode=WorkMode.REMOTE,
+                listing_url="https://ats.example.com/jobs/2",
+                apply_url="https://ats.example.com/jobs/2",
+            )
+        ],
+    )
     seed(
         session_factory,
         "jobicy",
@@ -471,7 +520,8 @@ def test_restricted_erasure_read_time_and_retention_survive_config_removal(
     # The source is REMOVED from configuration: the durable policy store must
     # still hide the expired restricted occurrence at read time.
     client = make_client(session_factory, {})
-    assert restricted_sources(session_factory(), {}) == frozenset({"himalayas"})
+    with session_factory() as session:
+        assert restricted_sources(session, {}) == frozenset({"himalayas"})
     inspect = client.get("/jobs", params={"availability": "inspect"}).json()
     assert inspect["total"] == 0
     assert secret_url not in str(inspect)

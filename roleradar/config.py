@@ -138,11 +138,11 @@ class MatchingSettings(BaseModel):
 # [sources.<key>.availability]; these are the global defaults. Observation age
 # limit starts at seven days; the direct-status verification age limit at 24
 # hours; a status response clearly older than the freshness budget at receipt
-# (initially one hour) is rejected as stale evidence.
+# (initially one hour) is rejected as stale evidence. M03C: confirmed
+# canonical closure no longer ages out, so there is no closure_max_age setting.
 DEFAULT_OBSERVATION_MAX_AGE_SECONDS = 7 * 86400.0
 DEFAULT_VERIFICATION_MAX_AGE_SECONDS = 86400.0
 DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS = 3600.0
-DEFAULT_CLOSURE_MAX_AGE_SECONDS = 86400.0
 
 
 class AvailabilityDefaults(BaseModel):
@@ -151,9 +151,6 @@ class AvailabilityDefaults(BaseModel):
     observation_max_age_seconds: float = DEFAULT_OBSERVATION_MAX_AGE_SECONDS
     verification_max_age_seconds: float = DEFAULT_VERIFICATION_MAX_AGE_SECONDS
     status_freshness_budget_seconds: float = DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS
-    # A fresh explicit vacancy-level closure fact only confirms canonical
-    # closure while it is within this age.
-    closure_max_age_seconds: float = DEFAULT_CLOSURE_MAX_AGE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -715,15 +712,11 @@ def load_config(path: Path | None = None) -> Config:
             "status_freshness_budget_seconds",
             DEFAULT_STATUS_FRESHNESS_BUDGET_SECONDS,
         ),
-        closure_max_age_seconds=_get_float(
-            availability_table, "closure_max_age_seconds", DEFAULT_CLOSURE_MAX_AGE_SECONDS
-        ),
     )
     for key, value in (
         ("observation_max_age_seconds", availability.observation_max_age_seconds),
         ("verification_max_age_seconds", availability.verification_max_age_seconds),
         ("status_freshness_budget_seconds", availability.status_freshness_budget_seconds),
-        ("closure_max_age_seconds", availability.closure_max_age_seconds),
     ):
         if value <= 0:
             raise ValueError(f"availability.{key} must be > 0")

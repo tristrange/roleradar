@@ -17,8 +17,10 @@ Precedence per occurrence (evaluated at read time against ONE clock):
    which rewrites `expires_at` on sighting). A date-only application deadline
    does not prove closure.
 3. A fresh direct active result (within the verification age limit) is
-   verified active. An older active fact falls back to observed when a newer
-   ordinary sighting remains fresh; otherwise it is stale and due for recheck.
+   verified active. An older active fact falls back to observed ONLY when an
+   ordinary sighting at least as new as the verification evidence (evidence
+   ordering) remains fresh within the observation age limit; otherwise it is
+   stale and due for recheck.
 4. A validated complete-board omission is missing with recheck due; a
    positively present but unlisted posting is direct-link-only. A newer
    authoritative board presence clears these facts at write time.
@@ -28,18 +30,23 @@ Precedence per occurrence (evaluated at read time against ONE clock):
    limit, else stale. Clock ageing alone can make availability stale; it can
    never turn unknown into closed.
 
-Canonical (vacancy-level) projection: a fresh explicit authoritative closure
-about the UNDERLYING vacancy confirms canonical closure only with no
-conflicting fresh active evidence applicable to that vacancy (a conflict
-projects recheck). Board omission or unlisting suppresses discovery when the
-only alternative is mirror/aggregator availability; fresh independently
-sourced employer evidence (authority tier 0) keeps it discoverable.
-Provider-scoped closed or expired listings alone never confirm canonical
-closure or suppress a still-eligible independent occurrence. Normal
-discovery surfaces only vacancies with a fresh observed or verified-active
-occurrence; listing-level closed/expired/missing/unlisted/stale occurrences
-never supply the advertised apply link, a qualifying source filter, or their
-only qualifying presentation fields.
+Canonical (vacancy-level) projection: an explicit authoritative closure about
+the UNDERLYING vacancy confirms canonical closure with no conflicting fresh
+active evidence applicable to that vacancy. A confirmed closure does NOT age
+out (M03C, ADR 0005): it stands until newer applicable authority — fresh
+active evidence NEWER than the closure fact — supplies reopening or an
+explicit conflict, which projects recheck. Board omission or unlisting
+suppresses discovery when the only alternative is mirror/aggregator
+availability; fresh independently sourced employer evidence (authority tier
+0) keeps it discoverable. Provider-scoped closed or expired listings alone
+never confirm canonical closure or suppress a still-eligible independent
+occurrence. Normal discovery surfaces only vacancies with a fresh observed or
+verified-active occurrence that has an ELIGIBLE SOURCE LINK (M03C decision:
+the normal feed stays actionable; linkless vacancies remain inspectable via
+`availability=inspect` and detail, labelled `no_link`). Listing-level
+closed/expired/missing/unlisted/stale occurrences never supply the advertised
+apply link, a qualifying source filter, or their only qualifying presentation
+fields.
 """
 
 from __future__ import annotations
@@ -73,7 +80,18 @@ class VacancyAvailabilityState(enum.StrEnum):
     UNLISTED = "unlisted"
     STALE = "stale"
     CANONICAL_CLOSED = "canonical_closed"
+    NO_LINK = "no_link"  # fresh but linkless: inspect-only, never in normal discovery
     UNKNOWN = "unknown"
+
+
+def _is_absolute_http_url(value: str | None) -> bool:
+    return isinstance(value, str) and value.startswith(("http://", "https://"))
+
+
+def has_eligible_link(occ: SourceOccurrence) -> bool:
+    """Whether an occurrence carries an eligible source link for normal
+    discovery: an absolute HTTP(S) listing or apply URL (ADR 0005)."""
+    return _is_absolute_http_url(occ.listing_url) or _is_absolute_http_url(occ.apply_url)
 
 
 # Only these occurrence states qualify for normal discovery.
@@ -137,9 +155,14 @@ def occurrence_availability(
                 discoverable=True,
             )
         observed_age = (now - occ.last_observed_at).total_seconds()
-        if observed_age <= settings.observation_max_age_seconds:
+        if (
+            observed_age <= settings.observation_max_age_seconds
+            and occ.last_observed_at >= status_evidence
+        ):
             # Active fact older than the verification limit falls back to
-            # observed while a newer ordinary sighting remains fresh.
+            # observed ONLY when the applicable ordinary sighting is at least
+            # as new as the verification evidence (evidence ordering) and
+            # still fresh.
             return OccurrenceAvailability(
                 state=OccurrenceAvailabilityState.OBSERVED,
                 reason="active_status_aged_fallback_observed",
@@ -236,14 +259,16 @@ def vacancy_availability(
     *,
     now: datetime,
     closure_facts: list[VacancyClosureFact],
-    closure_max_age_seconds: float,
 ) -> VacancyAvailability:
     """Canonical availability projection for one vacancy.
 
     `pairs` are the vacancy's retention-visible occurrences with their
-    projected availability. Canonical confirmed closure requires a fresh
-    explicit authoritative closure fact about the underlying vacancy with no
-    conflicting fresh active evidence; a conflict projects recheck.
+    projected availability. Canonical confirmed closure requires an explicit
+    authoritative closure fact about the underlying vacancy with no
+    conflicting fresh active evidence; a conflict projects recheck. A
+    CONFIRMED closure does not age out (ADR 0005 / M03C): it stands until
+    newer applicable authority — fresh active evidence newer than the closure
+    fact — supplies reopening or an explicit conflict.
     """
     qualifying = [p for p in pairs if p[1].discoverable]
     # Board omission/unlisting suppresses discovery when the only alternative
@@ -257,19 +282,26 @@ def vacancy_availability(
     if board_suppressed:
         qualifying = [p for p in qualifying if p[0].authority_tier == 0]
 
-    fresh_closure = [
-        f for f in closure_facts if (now - f.received_at).total_seconds() <= closure_max_age_seconds
-    ]
-    if fresh_closure:
-        closure_evidence = max(f.received_at for f in fresh_closure)
-        if qualifying:
-            active_evidence = [p[1].evidence_at for p in qualifying if p[1].evidence_at is not None]
+    if closure_facts:
+        closure_evidence = max(f.received_at for f in closure_facts)
+        # Conflict requires fresh active evidence NEWER than the closure fact;
+        # older active evidence is superseded by the newer closure authority.
+        conflicting = [
+            p
+            for p in qualifying
+            if p[1].evidence_at is not None and p[1].evidence_at > closure_evidence
+        ]
+        if conflicting:
+            active_evidence = [
+                p[1].evidence_at for p in conflicting if p[1].evidence_at is not None
+            ]
             return VacancyAvailability(
                 state=VacancyAvailabilityState.RECHECK,
                 reason="closure_conflicts_with_fresh_active",
                 evidence_at=max([closure_evidence, *active_evidence]),
                 discoverable=False,
             )
+        # Confirmed canonical closure stands regardless of its age.
         return VacancyAvailability(
             state=VacancyAvailabilityState.CANONICAL_CLOSED,
             reason="authoritative_vacancy_closure",
@@ -277,13 +309,25 @@ def vacancy_availability(
             discoverable=False,
         )
 
-    if qualifying:
-        evidence_values = [p[1].evidence_at for p in qualifying if p[1].evidence_at is not None]
+    # Normal discovery requires an eligible source link on a qualifying
+    # occurrence (M03C decision: the feed stays actionable; linkless vacancies
+    # stay inspectable via availability=inspect and detail).
+    actionable = [p for p in qualifying if has_eligible_link(p[0])]
+    if actionable:
+        evidence_values = [p[1].evidence_at for p in actionable if p[1].evidence_at is not None]
         return VacancyAvailability(
             state=VacancyAvailabilityState.ACTIVE,
             reason="discoverable_occurrence",
             evidence_at=max(evidence_values) if evidence_values else None,
             discoverable=True,
+        )
+    if qualifying:
+        evidence_values = [p[1].evidence_at for p in qualifying if p[1].evidence_at is not None]
+        return VacancyAvailability(
+            state=VacancyAvailabilityState.NO_LINK,
+            reason="no_eligible_link",
+            evidence_at=max(evidence_values) if evidence_values else None,
+            discoverable=False,
         )
 
     # Nothing discoverable: project the most actionable underlying reason.
