@@ -1,0 +1,30 @@
+{
+  "currentPage": 1,
+  "totalItems": 3,
+  "itemsPrPage": 30,
+  "totalPages": 2,
+  "items": [
+    {
+      "title": "Softwareudvikler",
+      "companyName": "Example ApS",
+      "companyAddress": "Rosenørns Alle 1, 1970 Frederiksberg C",
+      "jobTypes": ["fuldtid"],
+      "publishedDate": "01-12-2026",
+      "applicationDeadline": "16-12-2026",
+      "url": "/job/softwareudvikler-example-aps-12345",
+      "companyLogo": "https://cdn.example/logo.png",
+      "description": "Synthetic body text that must never be persisted."
+    },
+    {
+      "title": "Backend Developer",
+      "companyName": "Globex ApS",
+      "companyAddress": "Berlin, Germany",
+      "jobTypes": ["fuldtid", "deltid"],
+      "publishedDate": "28-11-2026",
+      "url": "/job/backend-developer-globex-12346"
+    },
+    {
+      "companyName": "No title row"
+    }
+  ]
+}

@@ -175,6 +175,24 @@ def _wwr_factory(
     return WeWorkRemotelyProvider(source_config, sleep=sleep, monotonic=monotonic)
 
 
+@register_provider("jobdanmark")
+def _jobdanmark_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.jobdanmark import JobdanmarkProvider
+
+    return JobdanmarkProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
+@register_provider("jobbank")
+def _jobbank_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.jobbank import JobbankProvider
+
+    return JobbankProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
 def build_provider(
     source_config: SourceConfig,
     *,

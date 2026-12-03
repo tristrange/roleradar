@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Job fra Akademikernes Jobbank (synthetic fixture)</title>
+    <link>https://jobbank.example</link>
+    <description>Synthetic fixture feed; no live content.</description>
+    <item>
+      <title>Datamatikerpraktikant hos Example Styrelsen</title>
+      <description>Studiejob hos Example Styrelsen, Hovedstaden (Ansøgningsfrist: 07.12.2026). Synthetic body text that must never be persisted.</description>
+      <link>https://jobbank.example/job/3000001/example-styrelsen/datamatikerpraktikant</link>
+      <guid>https://jobbank.example/job/3000001/example-styrelsen/datamatikerpraktikant</guid>
+      <pubDate>Fri, 20 Nov 2026 00:00:00 +0100</pubDate>
+    </item>
+    <item>
+      <title>PhD position in ML</title>
+      <description>Synthetic body text that must never be persisted.</description>
+      <link>https://jobbank.example/job/3000002/globex-universitet/phd-position-in-ml</link>
+      <guid>https://jobbank.example/job/3000002/globex-universitet/phd-position-in-ml</guid>
+      <pubDate>Mon, 16 Nov 2026 00:00:00 +0100</pubDate>
+    </item>
+    <item>
+      <description>row without title or guid</description>
+    </item>
+  </channel>
+</rss>
