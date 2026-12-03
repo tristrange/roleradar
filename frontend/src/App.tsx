@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchJob, fetchJobs, fetchRuns, fetchSummary } from "./api";
-import { FilterBar } from "./components/FilterBar";
+import { FilterBar, MAX_Q_LENGTH } from "./components/FilterBar";
 import { JobDetail } from "./components/JobDetail";
 import { JobTable } from "./components/JobTable";
 import { Pagination } from "./components/Pagination";
@@ -39,8 +39,10 @@ export default function App() {
     setQInput(q);
   }, [q]);
   useEffect(() => {
-    if (qInput.trim() === q) return;
-    const timer = setTimeout(() => update({ q: qInput.trim() || null, page: null }), 300);
+    // The API bounds q at 1-100 chars (422 outside); never push a longer value.
+    const next = qInput.trim().slice(0, MAX_Q_LENGTH);
+    if (next === q) return;
+    const timer = setTimeout(() => update({ q: next || null, page: null }), 300);
     return () => clearTimeout(timer);
   }, [qInput, q, update, navNonce]);
 
@@ -72,7 +74,8 @@ export default function App() {
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
-        `${summary.data.local_unresolved_area} onsite/hybrid roles have unresolved locations — inspect them in the All view.`
+        `${summary.data.local_unresolved_area} onsite/hybrid roles are outside the area list or have no location evidence ` +
+        `(${summary.data.local_unresolved_area - summary.data.local_outside_area} with no location evidence at all) — inspect them in the All view.`
       : null;
 
   return (
@@ -120,7 +123,11 @@ export default function App() {
         )}
         {jobs.data && jobs.data.items.length > 0 && (
           <>
-            <JobTable jobs={jobs.data.items} onSelect={(id) => update({ job: String(id) })} />
+            <JobTable
+              jobs={jobs.data.items}
+              onSelect={(id) => update({ job: String(id) })}
+              areaMunicipalities={summary.data?.area_municipalities ?? []}
+            />
             <Pagination
               total={jobs.data.total}
               limit={jobs.data.limit}

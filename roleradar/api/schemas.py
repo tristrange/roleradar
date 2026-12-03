@@ -82,7 +82,10 @@ class CatalogSummary(BaseModel):
 
     `local_unresolved_area` counts onsite/hybrid vacancies whose raw location
     evidence does not match the configured area list: they are excluded from
-    the local view but stay inspectable in the all view.
+    the local view but stay inspectable in the all view. `local_outside_area`
+    is the subset of those that DO carry location/geography evidence (i.e.
+    genuinely outside the area); the remainder have no location evidence at
+    all and are labeled "unresolved" in the UI.
     """
 
     total_vacancies: int
@@ -91,6 +94,7 @@ class CatalogSummary(BaseModel):
     by_source: list[SourceCount]
     area_municipalities: list[str]
     local_unresolved_area: int
+    local_outside_area: int
 
 
 class IngestionRunOut(BaseModel):

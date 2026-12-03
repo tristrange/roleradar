@@ -70,6 +70,7 @@ export interface CatalogSummary {
   by_source: SourceCount[];
   area_municipalities: string[];
   local_unresolved_area: number;
+  local_outside_area: number;
 }
 
 export interface IngestionRun {

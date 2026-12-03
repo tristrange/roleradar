@@ -146,6 +146,7 @@ export const SUMMARY: CatalogSummary = {
   ],
   area_municipalities: AREA,
   local_unresolved_area: 1, // the Berlin onsite row
+  local_outside_area: 1, // the Berlin row carries location evidence
 };
 
 export const RUNS: IngestionRunList = {

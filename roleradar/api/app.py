@@ -240,6 +240,19 @@ def create_app(
                     ~area_match(area_municipalities),
                 )
             ).scalar_one()
+            # Of the non-area onsite/hybrid rows, those that carry any location
+            # or geography evidence are "outside area"; the rest are genuinely
+            # unresolved (no evidence). The two labels are reported separately.
+            outside = session.execute(
+                select(func.count(func.distinct(Vacancy.id))).where(
+                    Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
+                    ~area_match(area_municipalities),
+                    or_(
+                        Vacancy.location_text.is_not(None),
+                        Vacancy.geography_text.is_not(None),
+                    ),
+                )
+            ).scalar_one()
             return CatalogSummary(
                 total_vacancies=total_vacancies,
                 total_occurrences=total_occurrences,
@@ -247,6 +260,7 @@ def create_app(
                 by_source=by_source,
                 area_municipalities=list(area_municipalities),
                 local_unresolved_area=unresolved,
+                local_outside_area=outside,
             )
         finally:
             session.close()

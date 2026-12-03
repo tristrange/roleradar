@@ -26,16 +26,23 @@ export function useQueryState(): [
   }, []);
 
   const update = useCallback((updates: Record<string, string | null>) => {
-    setParams((prev) => {
-      const next = new URLSearchParams(prev);
-      for (const [key, value] of Object.entries(updates)) {
-        if (value === null || value === "") next.delete(key);
-        else next.set(key, value);
-      }
-      const qs = next.toString();
-      window.history.pushState(null, "", qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
-      return next;
-    });
+    // Compute the next params from the current URL (kept in sync by the
+    // popstate handler) and perform the history side effect OUTSIDE the state
+    // updater: updaters must stay pure because React may invoke them more than
+    // once (StrictMode double-invokes), which would push duplicate history
+    // entries.
+    const next = new URLSearchParams(window.location.search);
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null || value === "") next.delete(key);
+      else next.set(key, value);
+    }
+    const qs = next.toString();
+    window.history.pushState(
+      null,
+      "",
+      qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
+    );
+    setParams(next);
   }, []);
 
   return [params, update, navNonce];

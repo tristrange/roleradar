@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,8 +71,9 @@ describe("App", () => {
     expect(screen.getByText("Data Engineer")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
     expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument(); // remote
-    // The honest area note is shown, pointing at the unresolved-location rows.
-    expect(screen.getByText(/unresolved locations/)).toBeInTheDocument();
+    // The honest area note is shown, distinguishing outside-area rows from
+    // rows with no location evidence at all.
+    expect(screen.getByText(/outside the area list or have no location evidence/)).toBeInTheDocument();
   });
 
   it("switches to the Remote view and marks eligibility as unverified", async () => {
@@ -169,6 +171,67 @@ describe("App", () => {
     await screen.findByText("25 vacancies");
     await userEvent.type(screen.getByLabelText("Search text"), "zzz-no-match");
     expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+  });
+
+  it("shows the first discovery timestamp (not last observed) under Discovered", async () => {
+    installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ })); // page 2 has id 1
+    const title = await screen.findByRole("button", { name: "Backend Engineer" });
+    const row = title.closest("tr") as HTMLElement;
+    const discovered = within(row).getByText(/2026-12-01 12:00 UTC/); // first_observed_at
+    expect(discovered).toBeInTheDocument();
+    // last_observed_at (2026-12-02 11:00) must not be what the Discovered column shows.
+    const discoveredCell = row.querySelector('[data-label="Discovered"]') as HTMLElement;
+    expect(discoveredCell.textContent).toContain("2026-12-01 12:00 UTC");
+    expect(discoveredCell.textContent).not.toContain("2026-12-02 11:00 UTC");
+  });
+
+  it("labels out-of-area locations and genuinely unresolved locations distinctly", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    // Berlin onsite row: location evidence exists but is outside the area.
+    await userEvent.type(screen.getByLabelText("Search text"), "platform");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=platform"));
+    expect(await screen.findByText("Berlin, Germany")).toBeInTheDocument();
+    expect(screen.getByText("outside area")).toBeInTheDocument();
+    // Null-location row: honestly labeled "unresolved", no outside-area badge.
+    await userEvent.clear(screen.getByLabelText("Search text"));
+    await userEvent.type(screen.getByLabelText("Search text"), "mystery");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=mystery"));
+    expect(await screen.findByText("unresolved")).toBeInTheDocument();
+    expect(screen.queryByText("outside area")).not.toBeInTheDocument();
+  });
+
+  it("enforces the API search length limit in the input and the pushed q", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    const input = screen.getByLabelText("Search text") as HTMLInputElement;
+    await userEvent.type(input, "x".repeat(120));
+    expect(input.value.length).toBeLessThanOrEqual(100); // maxLength enforced
+    await waitFor(() => expect(jobsCalls(calls).length).toBeGreaterThan(1));
+    const lastQ = new URLSearchParams(jobsCalls(calls).at(-1)!.split("?")[1]).get("q") ?? "";
+    expect(lastQ.length).toBeLessThanOrEqual(100);
+    expect(lastQ).toBe("x".repeat(100));
+  });
+
+  it("pushes exactly one history entry per update even under StrictMode", async () => {
+    installMockApi();
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    await screen.findByText("25 vacancies");
+    const before = window.history.length;
+    await userEvent.click(screen.getByRole("button", { name: "Local" }));
+    await waitFor(() => expect(window.location.search).toContain("view=local"));
+    // A side effect inside a state updater would run twice in StrictMode and
+    // push two entries; it must push exactly one.
+    expect(window.history.length).toBe(before + 1);
   });
 
   it("renders the recent ingestion runs panel", async () => {
