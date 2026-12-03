@@ -55,7 +55,10 @@ def engine() -> Engine:
 def session_factory(engine: Engine) -> sessionmaker:
     with engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE ingestion_runs, source_occurrences, vacancies RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE ingestion_runs, provider_requests, occurrence_removals, "
+                "source_occurrences, vacancies RESTART IDENTITY CASCADE"
+            )
         )
     return sessionmaker(bind=engine, expire_on_commit=False)
 

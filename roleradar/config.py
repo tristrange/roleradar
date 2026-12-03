@@ -8,6 +8,7 @@ rate policy are data: they define a run, never an occurrence's identity.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +75,37 @@ class DatabaseSettings(BaseModel):
     url: str = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar"
 
 
+# Listing URLs may drive an automatic cross-source merge ONLY when they match
+# one of these host-anchored, posting-id-bearing patterns (ADR 0003): a generic
+# careers page or a shared application landing page does not uniquely identify
+# an employer requisition. Patterns are matched from the start of the URL
+# (`re.match`); keep them anchored to a host and a posting identifier segment.
+DEFAULT_CANONICAL_URL_PATTERNS: tuple[str, ...] = (
+    r"^https://jobs\.ashbyhq\.com/[^/]+/[0-9a-fA-F-]{36}",
+    r"^https://boards\.greenhouse\.io/[^/]+/jobs/\d+",
+    r"^https://jobs\.lever\.co/[^/]+/[0-9a-fA-F-]{36}",
+)
+
+
+class MatchingSettings(BaseModel):
+    """Deterministic cross-source identity evidence settings (ADR 0002/0003)."""
+
+    canonical_url_patterns: list[str] = list(DEFAULT_CANONICAL_URL_PATTERNS)
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    """Per-source retention/removal rules (docs/SOURCES.md register).
+
+    `remove_expired` deletes the source's stored occurrences whose
+    provider-stated expiry has elapsed (provider-content removal, never
+    canonical closure). Sources whose retention requirement is removal on
+    confirmed closure only keep their rows until that signal exists (M03).
+    """
+
+    remove_expired: bool = False
+
+
 @dataclass(frozen=True)
 class SourceConfig:
     """One provider source: access, policy, and the named discovery scopes.
@@ -107,6 +139,14 @@ class SourceConfig:
     # authoritative employer evidence; default 1 = aggregator). Employer ATS
     # boards (e.g. Ashby) should use 0.
     authority_tier: int = 1
+    # Per-source retention/removal policy: [sources.<key>.retention] table.
+    retention: RetentionPolicy = field(default_factory=RetentionPolicy)
+    # Cross-invocation request limit: at most `max_requests_in_window` requests
+    # per `request_window_seconds` rolling window for this source, enforced
+    # across separate ingestion invocations via the persistent request ledger
+    # (0 disables the window cap). Source level, never per scope.
+    max_requests_in_window: int = 0
+    request_window_seconds: float = 60.0
 
     @property
     def provider_kind(self) -> str:
@@ -138,6 +178,7 @@ class Config:
     api: ApiSettings
     http: HttpBudgets
     area: AreaSettings
+    matching: MatchingSettings
     sources: dict[str, SourceConfig]
 
     def source(self, source_key: str) -> SourceConfig:
@@ -193,6 +234,10 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         for name, table in scopes_raw.items()
     }
     adapter = _str_table(raw.get("adapter", {}), f"sources.{source_key}.adapter")
+    retention_raw = raw.get("retention", {})
+    if not isinstance(retention_raw, dict):
+        raise ValueError(f"sources.{source_key}.retention must be a table")
+    retention = RetentionPolicy(remove_expired=_get_bool(retention_raw, "remove_expired", False))
     kind_raw = raw.get("kind")
     if kind_raw is not None and not isinstance(kind_raw, str):
         raise ValueError(f"sources.{source_key}.kind must be a string")
@@ -202,6 +247,12 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
     authority_tier = _get_int(raw, "authority_tier", 1)
     if not 0 <= authority_tier <= 9:
         raise ValueError(f"sources.{source_key}.authority_tier must be between 0 and 9")
+    max_requests_in_window = _get_int(raw, "max_requests_in_window", 0)
+    if max_requests_in_window < 0:
+        raise ValueError(f"sources.{source_key}.max_requests_in_window must be >= 0")
+    request_window_seconds = _get_float(raw, "request_window_seconds", 60.0)
+    if request_window_seconds <= 0:
+        raise ValueError(f"sources.{source_key}.request_window_seconds must be > 0")
     if "base_url" not in raw:
         raise ValueError(f"sources.{source_key}.base_url is required")
     return SourceConfig(
@@ -218,6 +269,9 @@ def _source_config(source_key: str, raw: dict[str, object]) -> SourceConfig:
         scopes=scopes,
         adapter=adapter,
         authority_tier=authority_tier,
+        retention=retention,
+        max_requests_in_window=max_requests_in_window,
+        request_window_seconds=request_window_seconds,
     )
 
 
@@ -246,6 +300,22 @@ def provider_hosts(config: Config) -> frozenset[str]:
 def source_tiers(config: Config) -> dict[str, int]:
     """Per-source field-resolution authority tiers from configuration."""
     return {key: source.authority_tier for key, source in config.sources.items()}
+
+
+def canonical_url_patterns(config: Config) -> tuple[re.Pattern[str], ...]:
+    """Compiled posting-level URL patterns that may drive an automatic merge.
+
+    A listing URL is only canonical identity evidence when it matches one of
+    these host-anchored, id-bearing patterns (ADR 0003) AND its host is not
+    one of the configured providers' own hosts.
+    """
+    patterns: list[re.Pattern[str]] = []
+    for raw in config.matching.canonical_url_patterns:
+        try:
+            patterns.append(re.compile(raw))
+        except re.error as exc:
+            raise ValueError(f"invalid canonical_url_patterns entry {raw!r}: {exc}") from exc
+    return tuple(patterns)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -292,13 +362,29 @@ def load_config(path: Path | None = None) -> Config:
     ):
         raise ValueError("area.municipalities must be a list of strings")
     area = AreaSettings(municipalities=list(municipalities_raw))
+    matching_table = _table(raw, "matching")
+    patterns_raw = matching_table.get(
+        "canonical_url_patterns", list(DEFAULT_CANONICAL_URL_PATTERNS)
+    )
+    if not isinstance(patterns_raw, list) or not all(
+        isinstance(p, str) and p for p in patterns_raw
+    ):
+        raise ValueError("matching.canonical_url_patterns must be a list of non-empty strings")
+    matching = MatchingSettings(canonical_url_patterns=list(patterns_raw))
     sources_raw = raw.get("sources", {})
     if not isinstance(sources_raw, dict):
         raise ValueError("[sources] must be a table")
     sources = {key: _source_config(key, value) for key, value in sources_raw.items()}
     if not sources:
         raise ValueError("config must define at least one source under [sources.*]")
-    return Config(database=database, api=api, http=http, area=area, sources=sources)
+    return Config(
+        database=database,
+        api=api,
+        http=http,
+        area=area,
+        matching=matching,
+        sources=sources,
+    )
 
 
 def _table(raw: dict[str, object], key: str) -> dict[str, object]:
