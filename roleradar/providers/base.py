@@ -70,7 +70,7 @@ class MinIntervalGate:
         """Runner hook: seconds left in the run budget, or None if unknown."""
         self._remaining = remaining
 
-    def respect(self) -> None:
+    def respect(self, client: httpx.Client | None = None) -> None:
         now = self._monotonic()
         if self._last is not None and self._min > 0:
             wait = self._min - (now - self._last)
@@ -84,6 +84,17 @@ class MinIntervalGate:
                 # Recheck after the pacing wait: do not send a request once
                 # the run budget is exhausted.
                 raise RunBudgetExceededError("run budget exhausted during request pacing")
+            if client is not None and self._remaining is not None:
+                # The request timeout must account for time already spent in
+                # the pacing wait: shrink it to what is left of the run budget.
+                remaining = max(0.0, self._remaining())
+                current = client.timeout
+                client.timeout = httpx.Timeout(
+                    min(current.read if current.read is not None else remaining, remaining),
+                    connect=min(
+                        current.connect if current.connect is not None else remaining, remaining
+                    ),
+                )
         else:
             self._last = now
 

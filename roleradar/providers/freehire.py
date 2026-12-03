@@ -67,7 +67,7 @@ class FreehireProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
-        self._gate.respect()
+        self._gate.respect(client)
         offset = int(position) if position else 0
         params: dict[str, str] = dict(scope.params)
         params["limit"] = str(page_size)

@@ -68,7 +68,7 @@ class RemotiveProvider:
             from roleradar.domain import PermanentRequestError
 
             raise PermanentRequestError("remotive feed does not paginate")
-        self._gate.respect()
+        self._gate.respect(client)
         params: dict[str, str] = dict(scope.params)
         params.setdefault("limit", str(page_size))
         try:

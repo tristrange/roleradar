@@ -171,7 +171,10 @@ def test_ashby_board_run_persists_and_replays(
         assert {r.source_key for r in rows} == {"ashby-teton"}
         by_id = {r.external_id: r for r in rows}
         assert by_id["synthetic-uuid-1"].employer_label == "Teton AI"
-        assert by_id["synthetic-uuid-1"].geography_text == "Copenhagen, Capital region, Denmark"
+        assert (
+            by_id["synthetic-uuid-1"].geography_text
+            == "Copenhagen, Capital region, Denmark, Aarhus, Remote - Denmark"
+        )
         run = session.execute(
             select(IngestionRun).where(IngestionRun.id == first.run_id)
         ).scalar_one()

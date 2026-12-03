@@ -89,7 +89,7 @@ class WeWorkRemotelyProvider:
     ) -> ObservationPage:
         if position is not None:
             raise PermanentRequestError("wwr rss feeds do not paginate")
-        self._gate.respect()
+        self._gate.respect(client)
         feed = scope.params.get("feed", DEFAULT_FEED)
         url = f"{self._base_url}/{feed}"
         try:

@@ -82,7 +82,7 @@ class JobdanmarkProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
-        self._gate.respect()
+        self._gate.respect(client)
         page = int(position) if position else 1
         query = scope.params.get("q", "").strip()
         filters: list[dict[str, object]] = []

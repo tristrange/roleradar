@@ -72,7 +72,7 @@ class RemoteOkProvider:
     ) -> ObservationPage:
         if position is not None:
             raise PermanentRequestError("remote ok feed does not paginate")
-        self._gate.respect()
+        self._gate.respect(client)
         try:
             response = client.get(
                 self._base_url, params=dict(scope.params), headers={"User-Agent": BROWSER_UA}

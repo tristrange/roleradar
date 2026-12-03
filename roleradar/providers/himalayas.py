@@ -83,7 +83,7 @@ class HimalayasProvider:
         position: str | None,
         page_size: int,
     ) -> ObservationPage:
-        self._gate.respect()
+        self._gate.respect(client)
         params: dict[str, str] = dict(scope.params)
         page = int(position) if position else 1
         params["page"] = str(page)
