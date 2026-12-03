@@ -377,7 +377,12 @@ def test_canonical_closure_synthetic_evidence(
     inspect = client.get("/jobs", params={"availability": "inspect"}).json()
     assert inspect["items"][0]["availability"]["state"] == "recheck"
     assert inspect["items"][0]["availability"]["reason"] == "closure_conflicts_with_fresh_active"
-    assert client.get("/jobs").json()["total"] == 1  # fresh active is discoverable again
+    # The canonical projection is recheck (not discoverable), so the default
+    # feed must withhold the vacancy even though a fresh active occurrence
+    # exists — canonical discoverability gates the feed, not just occurrence
+    # qualification.
+    assert client.get("/jobs").json()["total"] == 0
+    assert inspect["items"][0]["availability"]["discoverable"] is False
 
     # A STALE closure fact (older than closure_max_age) confirms nothing.
     with session_factory() as session:

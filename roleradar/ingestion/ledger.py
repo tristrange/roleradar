@@ -75,10 +75,13 @@ class RequestLedger:
         """Seconds until a request slot frees in the rolling window (0 if available).
 
         With fewer than `cap` requests inside the last `window_seconds`, the
-        wait is 0; otherwise it is the time until the oldest in-window request
-        leaves the window. When a cap shrinks or a backfilled group starts
-        over-limit, this waits for enough entries to age out before admitting
-        another attempt.
+        wait is 0. Otherwise the window is over-limit and the wait is the
+        time until enough of the oldest in-window requests have aged out that
+        only `cap - 1` remain — i.e. until the (len - cap + 1)-th oldest
+        entry leaves the window — so the next admitted request keeps the
+        window at or under the cap. When a cap shrinks or a backfilled group
+        starts over-limit, this waits for enough entries to leave the window
+        before admitting another attempt.
         """
         if cap <= 0:
             return 0.0
@@ -102,8 +105,9 @@ class RequestLedger:
             session.close()
         if len(times) < cap:
             return 0.0
-        oldest = times[0]
-        return max(0.0, (oldest + timedelta(seconds=window_seconds) - now).total_seconds())
+        needed = len(times) - cap + 1
+        target = times[needed - 1]
+        return max(0.0, (target + timedelta(seconds=window_seconds) - now).total_seconds())
 
     def window_wait(self, source_key: str, cap: int, window_seconds: float) -> float:
         """Source-scope rolling window wait."""

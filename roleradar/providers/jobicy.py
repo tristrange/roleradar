@@ -127,7 +127,9 @@ class JobicyProvider:
         100 per request. The response must carry the exact requested ID set
         with valid enum values, no duplicate/extra rows, and a `checkedAt`
         inside the freshness budget at receipt (and not implausibly in the
-        future). Any violation fails the whole batch with nothing applied.
+        future), judged against the cache-adjusted evidence time when an
+        `Age` header is present. Any violation fails the whole batch with
+        nothing applied.
         """
         if not ids or len(ids) > 100:
             raise InvalidResponseError("status batch must contain 1-100 IDs")
@@ -157,7 +159,15 @@ class JobicyProvider:
             raise InvalidResponseError("status response must carry a valid 'checkedAt' instant")
         checked_at = checked[0]
         budget = self._freshness_budget
-        if checked_at < receipt_at - timedelta(seconds=budget):
+        # Freshness is judged against the cache-adjusted evidence time: when
+        # the response was served from a cache (`Age` header), the statuses
+        # were actually produced that many seconds before receipt, so a fresh
+        # `checkedAt` on a stale cached body is still stale evidence.
+        cache_age = _cache_age_seconds(headers)
+        evidence_at = checked_at
+        if cache_age is not None:
+            evidence_at = min(checked_at, receipt_at - timedelta(seconds=cache_age))
+        if evidence_at < receipt_at - timedelta(seconds=budget):
             raise InvalidResponseError("status response is outside the freshness budget at receipt")
         if checked_at > receipt_at + timedelta(seconds=_MAX_CLOCK_SKEW_SECONDS):
             raise InvalidResponseError("status response 'checkedAt' is implausibly in the future")
@@ -186,7 +196,7 @@ class JobicyProvider:
                     external_id=external_id,
                     status=status,  # type: ignore[arg-type]
                     response_at=checked_at,
-                    cache_age_seconds=_cache_age_seconds(headers),
+                    cache_age_seconds=cache_age,
                 )
             )
         if seen != requested:

@@ -381,8 +381,11 @@ def create_app(
             ] = []
             for vacancy, pairs, vac_avail in projected:
                 presented = qualifying_pairs(pairs) if availability == "discoverable" else pairs
-                if availability == "discoverable" and not presented:
-                    # Not discoverable: out of the normal feed entirely.
+                if availability == "discoverable" and (not presented or not vac_avail.discoverable):
+                    # Not discoverable (no qualifying occurrence, or the
+                    # canonical availability projection itself withholds the
+                    # vacancy, e.g. recheck after a closure conflict): out of
+                    # the normal feed entirely.
                     continue
                 projection = resolve_projection([o for o, _ in presented])
                 if source is not None and not any(o.source_key == source for o, _ in presented):

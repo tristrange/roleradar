@@ -46,11 +46,21 @@ OUTCOME_QUARANTINED_EMPTY = "quarantined_empty"
 OUTCOME_QUARANTINED_SHRINK = "quarantined_shrink"
 OUTCOME_QUARANTINED_DRIFT = "quarantined_drift"
 
+# Drift marker for rows present in the raw response but rejected during
+# mapping. Alone, it quarantines coverage but still allows the per-row
+# validated listed observations to be ingested.
+DRIFT_DROPPED_ROWS = "dropped_rows"
+
 
 @dataclass(frozen=True)
 class SnapshotDecision:
     outcome: str
     reason: str | None
+    # Whether the page's validated listed observations may still be ingested
+    # even when the snapshot itself is quarantined. True for VALIDATED and
+    # for a drift quarantine caused solely by dropped (unmappable) rows on an
+    # otherwise plausible board; False for every other quarantine.
+    ingest_positives: bool = False
 
     @property
     def validated(self) -> bool:
@@ -65,13 +75,32 @@ def decide_snapshot(
     Read-only: compares the raw membership (including present-but-unlisted
     IDs) against the last trusted baseline. An empty response for a formerly
     populated board and a nonempty snapshot losing more than half of the
-    trusted raw count are quarantined, as is any schema drift.
+    trusted raw count are quarantined, as is any schema drift. A drift of
+    solely "dropped_rows" (present-but-unmappable rows) still quarantines the
+    coverage baseline — the board may be incomplete — but, unless the
+    plausible-board checks above also fail, the validated listed rows may be
+    ingested on their own per-row merits.
     """
     coverage = session.get(BoardCoverage, source_key)
     previous = coverage.trusted_raw_count if coverage is not None else 0
     raw_count = len(set(snapshot.raw_ids))
-    if snapshot.drift:
-        return SnapshotDecision(OUTCOME_QUARANTINED_DRIFT, ",".join(sorted(set(snapshot.drift))))
+    drift = sorted(set(snapshot.drift))
+    if drift:
+        only_dropped = drift == [DRIFT_DROPPED_ROWS]
+        if only_dropped and previous > 0 and raw_count == 0:
+            return SnapshotDecision(
+                OUTCOME_QUARANTINED_EMPTY, "empty snapshot for a formerly populated board"
+            )
+        if only_dropped and previous > 0 and raw_count * 2 < previous:
+            return SnapshotDecision(
+                OUTCOME_QUARANTINED_SHRINK,
+                f"raw count {raw_count} lost more than half of trusted {previous}",
+            )
+        if not only_dropped:
+            return SnapshotDecision(OUTCOME_QUARANTINED_DRIFT, ",".join(drift))
+        return SnapshotDecision(
+            OUTCOME_QUARANTINED_DRIFT, DRIFT_DROPPED_ROWS, ingest_positives=True
+        )
     if previous > 0 and raw_count == 0:
         return SnapshotDecision(
             OUTCOME_QUARANTINED_EMPTY, "empty snapshot for a formerly populated board"
@@ -81,7 +110,7 @@ def decide_snapshot(
             OUTCOME_QUARANTINED_SHRINK,
             f"raw count {raw_count} lost more than half of trusted {previous}",
         )
-    return SnapshotDecision(OUTCOME_VALIDATED, None)
+    return SnapshotDecision(OUTCOME_VALIDATED, None, ingest_positives=True)
 
 
 def commit_snapshot(
@@ -115,7 +144,7 @@ def commit_snapshot(
     coverage.last_snapshot_raw_count = len(raw_ids)
     coverage.last_snapshot_listed_count = len(listed)
     coverage.last_snapshot_unlisted_count = len(unlisted)
-    coverage.last_snapshot_rejected_count = len(snapshot.drift)
+    coverage.last_snapshot_rejected_count = snapshot.rejected_count
     coverage.last_snapshot_outcome = decision.outcome
     if not decision.validated:
         coverage.quarantine_reason = decision.reason

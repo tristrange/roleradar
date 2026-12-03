@@ -232,6 +232,35 @@ def test_duplicate_ids_and_wrong_tenant_quarantine_as_drift(
     assert occurrences(session_factory) == []
 
 
+def test_dropped_rows_quarantine_coverage_but_ingest_validated_rows(
+    engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker
+) -> None:
+    now = [NOW]
+    # Trusted baseline: two listed postings.
+    first = run_board(engine, http_budgets, board_payload(job_row(UUID1), job_row(UUID2)), now)
+    assert first.outcome is RunOutcome.COMPLETED
+
+    # Next response: UUID1 still valid, UUID2 present but unmappable (no
+    # title). The board is incomplete, so coverage is quarantined as
+    # dropped_rows and UUID2 must NOT be marked missing from this response;
+    # the validated listed row is still ingested on its own merits.
+    now[0] = NOW + timedelta(hours=1)
+    malformed = {"id": UUID2, "location": "Copenhagen", "isListed": True}
+    result = run_board(engine, http_budgets, board_payload(job_row(UUID1), malformed), now)
+    assert result.outcome is RunOutcome.PARTIAL
+    assert result.failure_summary == "rows_rejected:1"
+    assert result.rows_rejected == 1 and result.rows_updated == 1
+    cov = coverage_of(session_factory)
+    assert cov is not None
+    assert cov.last_snapshot_outcome == "quarantined_drift"
+    assert cov.quarantine_reason == "dropped_rows"
+    assert cov.last_snapshot_rejected_count == 1
+    assert cov.trusted_raw_count == 2  # baseline untouched by the quarantine
+    occs = {o.external_id: o for o in occurrences(session_factory)}
+    assert occs[UUID2].missing_since is None  # no omission from an incomplete board
+    assert occs[UUID1].last_observed_at == NOW + timedelta(hours=1)  # valid row refreshed
+
+
 def test_unlisted_ids_count_in_coverage_but_are_never_ingested(
     engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker
 ) -> None:
@@ -358,6 +387,30 @@ def test_decide_snapshot_unit_semantics(session_factory: sessionmaker) -> None:
         )
         d = decide_snapshot(session, "ashby-teton", snap_drift, NOW)
         assert d.outcome == "quarantined_drift" and d.reason == "duplicate_id"
+        assert not d.ingest_positives
+        # dropped_rows-only drift on a plausible board: coverage quarantined,
+        # but the validated listed positives may still be ingested.
+        snap_dropped = BoardSnapshot(
+            scope="complete_board",
+            raw_ids=("a", "b", "c", "d", "e", "f"),
+            unlisted_ids=(),
+            drift=("dropped_rows",),
+            rejected_count=1,
+        )
+        d = decide_snapshot(session, "ashby-teton", snap_dropped, NOW)
+        assert d.outcome == "quarantined_drift" and d.reason == "dropped_rows"
+        assert d.ingest_positives
+        # dropped_rows combined with a >50% shrink: the shrink wins and no
+        # positives are ingested.
+        snap_dropped_shrink = BoardSnapshot(
+            scope="complete_board",
+            raw_ids=("a",),
+            unlisted_ids=(),
+            drift=("dropped_rows",),
+            rejected_count=2,
+        )
+        d = decide_snapshot(session, "ashby-teton", snap_dropped_shrink, NOW)
+        assert d.outcome == "quarantined_shrink" and not d.ingest_positives
         # First-ever snapshot (no baseline): empty is valid zero-match, not quarantined.
         snap = BoardSnapshot(scope="complete_board", raw_ids=(), unlisted_ids=())
         assert decide_snapshot(session, "ashby-pandektes", snap, NOW).validated

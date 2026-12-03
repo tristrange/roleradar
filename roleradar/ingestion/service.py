@@ -452,7 +452,7 @@ class IngestionService:
                     assert page is not None
 
                     try:
-                        counters, snapshot_outcome = self._commit_page(
+                        counters, snapshot_outcome, snapshot_ingested = self._commit_page(
                             source_config.source_key, run_id, page
                         )
                     except Exception:
@@ -470,7 +470,11 @@ class IngestionService:
                         # Present-but-unlisted rows are accounted coverage rows,
                         # not feed observations and not rejections.
                         rows_seen += len(page.snapshot.unlisted_ids)
-                    if snapshot_outcome is not None and snapshot_outcome != "validated":
+                    if (
+                        snapshot_outcome is not None
+                        and snapshot_outcome != "validated"
+                        and not snapshot_ingested
+                    ):
                         # Suspicious snapshot: quarantined (counts recorded for
                         # review; nothing ingested, no negatives applied).
                         stop_reason = f"snapshot_{snapshot_outcome}"
@@ -732,22 +736,26 @@ class IngestionService:
 
     def _commit_page(
         self, source_key: str, run_id: int, page: ObservationPage
-    ) -> tuple[PageCounters, str | None]:
-        """Commit one page atomically; returns (counters, snapshot outcome).
+    ) -> tuple[PageCounters, str | None, bool]:
+        """Commit one page atomically; returns (counters, snapshot outcome, ingested).
 
-        M03B: when the page carries a validated complete-board snapshot, the
-        coverage decision is made inside this transaction — a VALIDATED
-        snapshot commits observations + baseline + omission/unlisting
-        negatives together; a quarantined snapshot commits only its review
-        counts on board_coverage and ingests nothing.
+        M03B: when the page carries a complete-board snapshot, the coverage
+        decision is made inside this transaction. A VALIDATED snapshot
+        commits observations + baseline + omission/unlisting negatives
+        together. A quarantined snapshot commits only its review counts on
+        board_coverage — unless the drift is solely dropped (unmappable)
+        rows, in which case the per-row validated listed observations are
+        still ingested while the baseline and all negatives stay quarantined.
         """
         session = self._session_factory()
         try:
             snapshot_outcome: str | None = None
+            ingested = True
             if page.snapshot is not None:
                 decision = decide_snapshot(session, source_key, page.snapshot, self._now())
                 snapshot_outcome = decision.outcome
-                if decision.validated:
+                ingested = decision.ingest_positives
+                if ingested:
                     counters = apply_page(
                         session,
                         source_key,
@@ -797,7 +805,7 @@ class IngestionService:
                 },
             )
             session.commit()
-            return counters, snapshot_outcome
+            return counters, snapshot_outcome, ingested
         except BaseException:
             session.rollback()
             raise

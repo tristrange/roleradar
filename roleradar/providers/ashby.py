@@ -194,6 +194,11 @@ class AshbyProvider:
                         drift.add(url_drift)
             else:
                 rejected.append(RejectedRow(index=index, reason=observation))
+        if rejected:
+            # Present-but-unmappable rows mean the raw membership cannot be
+            # trusted as complete: the snapshot is quarantined downstream so
+            # no omission/closure negatives are derived from it.
+            drift.add("dropped_rows")
         # Whole board in one page: no continuation.
         page = ObservationPage(observations=observations, rejected=rejected, next_position=None)
         if scope.params.get("snapshot") == "complete_board":
@@ -206,6 +211,7 @@ class AshbyProvider:
                     raw_ids=tuple(sorted(raw_ids)),
                     unlisted_ids=tuple(sorted(unlisted_ids)),
                     drift=tuple(sorted(drift)),
+                    rejected_count=len(rejected),
                 ),
             )
         return page

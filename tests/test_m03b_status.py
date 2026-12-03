@@ -178,6 +178,46 @@ def test_status_batch_honors_cache_age_header() -> None:
     assert batch.results[0].cache_age_seconds == 120.0
 
 
+def test_status_batch_rejects_stale_cached_body_despite_fresh_checked_at() -> None:
+    provider = status_provider()
+
+    def cached_stale(request: httpx.Request) -> httpx.Response:
+        # Fresh checkedAt but served from a cache two hours old: the evidence
+        # was actually produced 2h before receipt, outside the 1h budget.
+        return httpx.Response(
+            200,
+            text=status_payload(NOW, [("9001", "active")]),
+            headers={"Age": "7200"},
+        )
+
+    with pytest.raises(InvalidResponseError, match="freshness budget"):
+        provider.fetch_status_batch(make_client(cached_stale), ["9001"], now=NOW)
+
+    def cached_stale_mixed(request: httpx.Request) -> httpx.Response:
+        # checkedAt 30min old but Age 2h: cache-adjusted evidence time is
+        # min(checkedAt, receipt - Age) = 2h before receipt -> still stale.
+        return httpx.Response(
+            200,
+            text=status_payload(NOW - timedelta(minutes=30), [("9001", "active")]),
+            headers={"Age": "7200"},
+        )
+
+    with pytest.raises(InvalidResponseError, match="freshness budget"):
+        provider.fetch_status_batch(make_client(cached_stale_mixed), ["9001"], now=NOW)
+
+    def cached_within_budget(request: httpx.Request) -> httpx.Response:
+        # Age 120s is inside the budget: accepted, cache age recorded.
+        return httpx.Response(
+            200,
+            text=status_payload(NOW, [("9001", "active")]),
+            headers={"Age": "120"},
+        )
+
+    batch = provider.fetch_status_batch(make_client(cached_within_budget), ["9001"], now=NOW)
+    assert batch.results[0].cache_age_seconds == 120.0
+    assert batch.results[0].response_at == NOW
+
+
 def seed_jobicy(session_factory: sessionmaker, ids: list[str], observed: datetime = NOW) -> None:
     with session_factory() as session:
         page = ObservationPage(

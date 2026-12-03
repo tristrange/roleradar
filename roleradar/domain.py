@@ -97,8 +97,13 @@ class BoardSnapshot:
     # IDs positively present but unlisted (direct-link-only; never ingested).
     unlisted_ids: tuple[str, ...]
     # Schema drift observed while validating: e.g. "duplicate_id",
-    # "wrong_tenant". Non-empty drift quarantines the snapshot downstream.
+    # "wrong_tenant", "dropped_rows". Non-empty drift quarantines the snapshot
+    # downstream.
     drift: tuple[str, ...] = ()
+    # Rows present in the raw response but rejected during mapping. They keep
+    # the snapshot from being trustworthy (drift "dropped_rows") even though
+    # they never become observations.
+    rejected_count: int = 0
 
 
 ListingStatusValue = Literal["active", "closed", "unknown"]

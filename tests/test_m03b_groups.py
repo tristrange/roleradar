@@ -81,12 +81,41 @@ def test_shrunken_cap_waits_for_enough_entries_to_age_out(
     for i in range(10):
         ledger.record("jobicy", "jobicy.com", group_key="jobicy")
         now[0] = NOW + timedelta(seconds=5 * (i + 1))
-    # Cap shrinks from 10 to 4: the group starts over-limit and must wait
-    # until enough entries age out (oldest first).
+    # Cap shrinks from 10 to 4: the group starts over-limit (10 in-window
+    # entries at NOW+50) and must wait until enough entries age out — the
+    # (10-4+1)=7th oldest entry (recorded at NOW+30) leaves the 60s window at
+    # NOW+90, i.e. exactly 40s from now — not merely until the oldest leaves.
     wait = ledger.window_wait_group("jobicy", 4, 60)
-    assert wait > 0
+    assert wait == 40.0
+    # At NOW+89 the 7th entry is still in the window: still over-limit.
+    now[0] = NOW + timedelta(seconds=89)
+    assert ledger.window_wait_group("jobicy", 4, 60) == 1.0
+    # At NOW+90 exactly enough entries have aged out: a slot frees.
+    now[0] = NOW + timedelta(seconds=90)
+    assert ledger.window_wait_group("jobicy", 4, 60) == 0.0
     now[0] = NOW + timedelta(seconds=5 * 10 + 60 + 1)
     assert ledger.window_wait_group("jobicy", 4, 60) == 0.0
+
+
+def test_window_wait_over_limit_precision_source_scope(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    now = [NOW]
+    ledger = RequestLedger(engine, now=lambda: now[0])
+    for i in range(10):
+        ledger.record("ashby-teton", "api.ashbyhq.com")
+        now[0] = NOW + timedelta(seconds=5 * (i + 1))
+    # Same arithmetic for a per-source window: 10 entries (NOW..NOW+45),
+    # cap 4, window 60s, now=NOW+50 -> wait for the 7th oldest (NOW+30) to
+    # age out at NOW+90 -> 40s.
+    assert ledger.window_wait("ashby-teton", 4, 60) == 40.0
+    now[0] = NOW + timedelta(seconds=90)
+    assert ledger.window_wait("ashby-teton", 4, 60) == 0.0
+    # Below cap: no wait at all.
+    now[0] = NOW + timedelta(seconds=91)
+    assert ledger.window_wait("ashby-teton", 4, 60) == 0.0
+    # Another source sharing the host has its own window.
+    assert ledger.window_wait("ashby-pandektes", 4, 60) == 0.0
 
 
 def test_gate_enforces_group_interval_and_window(
