@@ -170,3 +170,73 @@ municipalities = "Copenhagen"
     )
     with pytest.raises(ValueError, match=r"area\.municipalities"):
         load_config(write_config(tmp_path, bad))
+
+
+def test_m02d_operational_fields_parse(tmp_path) -> None:
+    from pathlib import Path
+
+    from roleradar.config import RetentionPolicy, canonical_url_patterns, load_config
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[matching]
+canonical_url_patterns = ["^https://boards\\\\.greenhouse\\\\.io/[^/]+/jobs/\\\\d+"]
+[sources.himalayas]
+kind = "himalayas"
+enabled = true
+base_url = "https://himalayas.test/api"
+page_size = 20
+min_run_interval_seconds = 3600
+max_requests_in_window = 4
+request_window_seconds = 86400
+[sources.himalayas.retention]
+remove_expired = true
+[sources.off]
+enabled = false
+base_url = "https://off.test/api"
+"""
+    )
+    cfg = load_config(Path(cfg_path))
+    him = cfg.sources["himalayas"]
+    assert him.min_run_interval_seconds == 3600.0
+    assert him.max_requests_in_window == 4
+    assert him.request_window_seconds == 86400.0
+    assert him.retention == RetentionPolicy(remove_expired=True)
+    assert cfg.sources["off"].retention.remove_expired is False
+    assert cfg.sources["off"].max_requests_in_window == 0
+    patterns = canonical_url_patterns(cfg)
+    assert len(patterns) == 1 and patterns[0].match("https://boards.greenhouse.io/x/jobs/1")
+
+
+def test_m02d_operational_fields_reject_invalid_values(tmp_path) -> None:
+    from pathlib import Path
+
+    from roleradar.config import load_config
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[sources.x]
+base_url = "https://x.test/api"
+max_requests_in_window = -1
+"""
+    )
+    with pytest.raises(ValueError, match="max_requests_in_window"):
+        load_config(Path(bad))
+    bad2 = tmp_path / "bad2.toml"
+    bad2.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[sources.x]
+base_url = "https://x.test/api"
+request_window_seconds = 0
+"""
+    )
+    with pytest.raises(ValueError, match="request_window_seconds"):
+        load_config(Path(bad2))
