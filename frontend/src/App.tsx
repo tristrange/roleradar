@@ -8,7 +8,7 @@ import { RunsPanel } from "./components/RunsPanel";
 import { EmptyState, ErrorBox, Loading } from "./components/Status";
 import { SummaryBar } from "./components/SummaryBar";
 import { ViewTabs } from "./components/ViewTabs";
-import { useDebounced, useFetch, useQueryState } from "./hooks";
+import { useFetch, useQueryState } from "./hooks";
 import type { View, WorkMode } from "./types";
 
 const PAGE_SIZE = 20;
@@ -18,7 +18,7 @@ function parseView(raw: string | null): View {
 }
 
 export default function App() {
-  const [params, update] = useQueryState();
+  const [params, update, navNonce] = useQueryState();
   const view = parseView(params.get("view"));
   const q = params.get("q") ?? "";
   const source = params.get("source") ?? "";
@@ -30,13 +30,19 @@ export default function App() {
   const jobParam = params.get("job");
   const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
 
-  // Local search-box state; the debounced value is what hits the API/URL.
+  // Local search-box state. The URL `q` is the source of truth: browser
+  // back/forward mirrors it back into the input, and a debounced timer pushes
+  // typing into the URL. The navNonce dep cancels a pending push when history
+  // navigation happens, so the debounce never overrides the back button.
   const [qInput, setQInput] = useState(q);
-  const debouncedQ = useDebounced(qInput, 300);
   useEffect(() => {
-    if (debouncedQ !== q) update({ q: debouncedQ.trim() || null, page: null });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedQ]);
+    setQInput(q);
+  }, [q]);
+  useEffect(() => {
+    if (qInput.trim() === q) return;
+    const timer = setTimeout(() => update({ q: qInput.trim() || null, page: null }), 300);
+    return () => clearTimeout(timer);
+  }, [qInput, q, update, navNonce]);
 
   const offset = (page - 1) * PAGE_SIZE;
   const jobsQuery = useMemo(

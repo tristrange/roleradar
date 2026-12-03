@@ -15,7 +15,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -55,7 +55,9 @@ def area_match(municipalities: Sequence[str]) -> ColumnElement[bool]:
         pattern = f"%{escape_like(municipality)}%"
         clauses.append(func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"))
         clauses.append(func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"))
-    return or_(*clauses) if clauses else func.false()
+    # sqlalchemy.false() renders the boolean literal `false`; func.false()
+    # would render `false()`, which PostgreSQL rejects.
+    return or_(*clauses) if clauses else false()
 
 
 def create_app(

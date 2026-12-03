@@ -226,6 +226,28 @@ def test_static_mount_serves_frontend_but_not_api_routes(
     assert client.get("/jobs").json()["items"] == []
 
 
+def test_empty_area_list_is_valid_and_matches_nothing(
+    engine: Engine, session_factory: sessionmaker, seeded
+) -> None:
+    # An explicitly empty [area] municipalities list is accepted by config and
+    # must yield an empty local view (SQL boolean literal), not a 500.
+    sources = {key: make_source_config(key) for key in ("freehire", "jobicy")}
+    empty_client = TestClient(
+        create_app(session_factory, sources, now=lambda: NOW, area_municipalities=[])
+    )
+    resp = empty_client.get("/jobs", params={"view": "local"})
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
+    summary = empty_client.get("/catalog/summary")
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["area_municipalities"] == []
+    # Every onsite/hybrid row is unresolved when the area list is empty.
+    assert body["local_unresolved_area"] == 3  # fh-1, fh-2, fh-3
+    # The all view is unaffected.
+    assert empty_client.get("/jobs", params={"view": "all"}).json()["total"] == 6
+
+
 def test_area_list_is_configurable(engine: Engine, session_factory: sessionmaker, seeded) -> None:
     # The same catalog yields a different local view under a different area list.
     sources = {key: make_source_config(key) for key in ("freehire", "jobicy")}

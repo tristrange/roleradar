@@ -6,6 +6,10 @@
 # mocked transports.
 name: ci
 
+# Least privilege for the GITHUB_TOKEN: the checks only read the repository.
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main, "feat/**"]

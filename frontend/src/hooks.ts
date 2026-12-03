@@ -4,16 +4,23 @@ import { useCallback, useEffect, useState } from "react";
  * URL query-string state without a router: the dashboard state (view, q,
  * source, mode, page, job) lives in `window.location.search`, so views are
  * shareable and the browser back button works. `update` pushes a new history
- * entry; `null`/empty values remove the key.
+ * entry; `null`/empty values remove the key. The returned `navNonce` increments
+ * on every popstate (browser back/forward) so effects can cancel work that
+ * must not override history navigation.
  */
 export function useQueryState(): [
   URLSearchParams,
   (updates: Record<string, string | null>) => void,
+  number,
 ] {
   const [params, setParams] = useState(() => new URLSearchParams(window.location.search));
+  const [navNonce, setNavNonce] = useState(0);
 
   useEffect(() => {
-    const onPop = () => setParams(new URLSearchParams(window.location.search));
+    const onPop = () => {
+      setParams(new URLSearchParams(window.location.search));
+      setNavNonce((n) => n + 1);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -31,16 +38,7 @@ export function useQueryState(): [
     });
   }, []);
 
-  return [params, update];
-}
-
-export function useDebounced<T>(value: T, delayMs: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
+  return [params, update, navNonce];
 }
 
 export interface FetchState<T> {

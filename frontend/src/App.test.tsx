@@ -96,6 +96,22 @@ describe("App", () => {
     expect(screen.queryByText("Engineer Role 25")).not.toBeInTheDocument();
   });
 
+  it("syncs the search input with browser back navigation", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    const input = screen.getByLabelText("Search text") as HTMLInputElement;
+    await userEvent.type(input, "python");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+    expect(window.location.search).toContain("q=python");
+    // Browser Back: the URL loses q, and the input must follow the URL.
+    window.history.back();
+    await waitFor(() => expect(window.location.search).not.toContain("q="));
+    await waitFor(() => expect(input.value).toBe(""));
+    // The applied filter follows the URL, not the stale input text.
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=python"));
+  });
+
   it("paginates with offset and reports totals consistently", async () => {
     const { calls } = installMockApi();
     render(<App />);
