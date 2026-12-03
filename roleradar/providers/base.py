@@ -103,7 +103,6 @@ class MinIntervalGate:
     def respect(self, client: httpx.Client | None = None) -> None:
         now = self._monotonic()
         last = self._last
-        first = last is None
         wait = 0.0
         if last is not None and self._min > 0:
             wait = max(wait, self._min - (now - last))
@@ -128,9 +127,11 @@ class MinIntervalGate:
         if self._record is not None:
             # The request is sent now: record it in the persistent ledger.
             self._record()
-        if not first and client is not None and self._remaining is not None:
-            # The request timeout must account for time already spent in
-            # the pacing wait: shrink it to what is left of the run budget.
+        if client is not None and self._remaining is not None:
+            # The request timeout must account for time already spent in the
+            # pacing wait (in-memory OR persisted cross-invocation pacing):
+            # shrink it to what is left of the run budget, including on the
+            # first request of a fresh provider.
             remaining = max(0.0, self._remaining())
             current = client.timeout
             client.timeout = httpx.Timeout(

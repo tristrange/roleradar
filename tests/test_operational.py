@@ -734,3 +734,158 @@ def test_evaluation_report_covers_metrics(
     assert "completion_rate=100%" in text
     assert "cadence=3600s" in text
     assert "scopes_run=default" in text
+
+
+# ---------------------------------------------------------------------------
+# PR #6 review fixes
+# ---------------------------------------------------------------------------
+
+
+def test_first_request_timeout_shrinks_after_persisted_pacing_wait(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    """PR #6: a fresh provider's FIRST request can wait on the persistent
+    ledger; its timeout must then shrink to the remaining run budget."""
+    from roleradar.config import HttpBudgets as _HB
+
+    budgets = _HB(
+        connect_timeout_seconds=5.0,
+        read_timeout_seconds=30.0,
+        attempts_per_page=1,
+        run_budget_seconds=10.0,
+    )
+    now = [NOW0]
+    clock = FakeClock()
+    cfg = fh_config(min_interval=9.0)
+    requests: list[httpx.Request] = []
+    seen_timeouts: list[float | None] = []
+    holder: dict[str, httpx.Client] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        seen_timeouts.append(holder["client"].timeout.read)
+        return httpx.Response(200, text=load_fixture("freehire", "page0.json"))
+
+    def client_factory(**kwargs):
+        client = httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
+        holder["client"] = client
+        return client
+
+    service = make_service(engine, budgets, httpx.MockTransport(handler), now, clock)
+    service._client_factory = client_factory  # type: ignore[attr-defined]
+    # First invocation records a request at NOW0 (fixed wall clock).
+    service.run(FreehireProvider(cfg, sleep=clock.sleep, monotonic=clock.monotonic), cfg, 1, 3)
+    # Second invocation with a FRESH provider at the same wall time: the first
+    # request paces 9s from the ledger; only 1s of budget remains, so the
+    # request timeout must shrink to 1s (not stay at the pre-wait 10s).
+    result = service.run(
+        FreehireProvider(cfg, sleep=clock.sleep, monotonic=clock.monotonic), cfg, 1, 3
+    )
+    assert result.outcome is RunOutcome.COMPLETED
+    assert len(requests) == 2
+    assert seen_timeouts[0] == 10.0  # first run: service-set min(30, budget 10)
+    assert seen_timeouts[1] == 1.0  # after the 9s ledger wait: min(10, 10-9)
+
+
+def test_run_all_pass_stops_between_sources_when_stop_event_set(
+    engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker
+) -> None:
+    """PR #6: SIGINT/SIGTERM during a source run must stop the pass after the
+    current source, not start the remaining enabled sources."""
+    from threading import Event
+
+    stop = Event()
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            stop.set()  # signal arrives during the first source's run
+        return httpx.Response(200, text=load_fixture("freehire", "page0.json"))
+
+    config = make_config(
+        {
+            "aaa": fh_config("aaa", base_url="https://aaa.test/api"),
+            "zzz": fh_config("zzz", base_url="https://zzz.test/api"),
+        },
+        http_budgets,
+    )
+    lines: list[str] = []
+    code, passes = run_all_pass(
+        engine,
+        http_budgets,
+        config,
+        max_pages=1,
+        stop_event=stop,
+        provider_hosts=HOSTS,
+        source_tiers={},
+        canonical_url_patterns=None,
+        client_factory=lambda **kwargs: httpx.Client(
+            transport=httpx.MockTransport(handler), **kwargs
+        ),
+        log=lines.append,
+    )
+    assert code == 0
+    ran = [p.source_key for p in passes if p.status == "ran"]
+    assert ran == ["aaa"]  # zzz was never started
+    assert len(requests) == 1
+    assert any("stop requested" in line for line in lines)
+
+
+def test_run_all_pass_applies_retention_to_disabled_sources(
+    engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker
+) -> None:
+    """PR #6: disabling acquisition must not remove a source's retention
+    obligations — expired stored occurrences of a DISABLED source are still
+    removed during scheduled passes."""
+    now = [NOW0]
+    clock = FakeClock()
+    requests: list[httpx.Request] = []
+    transport = two_host_transport(requests)
+    disabled_him = fh_config(
+        "himalayas",
+        enabled=False,
+        base_url="https://himalayas.test/api",
+        retention=RetentionPolicy(remove_expired=True),
+    )
+    config = make_config({"freehire": fh_config(), "himalayas": disabled_him}, http_budgets)
+    # A previously ingested himalayas occurrence whose provider expiry elapsed.
+    apply_obs(
+        session_factory,
+        "himalayas",
+        [
+            SourceObservation(
+                external_id="h-old",
+                title="Expired while disabled",
+                work_mode=WorkMode.REMOTE,
+                expires_at=datetime(2026, 11, 1, tzinfo=UTC),
+                expires_at_precision="second",
+            )
+        ],
+    )
+    code, passes = run_all_pass(
+        engine,
+        http_budgets,
+        config,
+        max_pages=1,
+        provider_hosts=HOSTS,
+        source_tiers={},
+        canonical_url_patterns=None,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        now=lambda: now[0],
+        client_factory=lambda **kwargs: httpx.Client(transport=transport, **kwargs),
+        log=lambda line: None,
+    )
+    assert code == 0
+    # freehire ran; himalayas was skipped for acquisition (disabled) but its
+    # expired occurrence was still removed by retention.
+    assert [p.source_key for p in passes] == ["freehire"]
+    assert all("himalayas.test" not in r.url.host for r in requests)
+    with session_factory() as session:
+        assert session.execute(select(func.count(SourceOccurrence.id))).scalar_one() == 3
+        removal = session.execute(
+            select(OccurrenceRemoval).where(OccurrenceRemoval.source_key == "himalayas")
+        ).scalar_one()
+        assert removal.external_id == "h-old"
+        assert removal.reason == "provider_expired"

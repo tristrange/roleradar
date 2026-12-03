@@ -35,11 +35,19 @@ if TYPE_CHECKING:
 # alternatives) before evaluation, so "Denmark, Sweden" is not misread as one
 # opaque token.
 _ITEM_SPLIT = re.compile(r"[,;]|\s*/\s*")
-# An item naming Denmark permits work from Denmark — UNLESS the same item also
-# negates or excludes it ("Worldwide except Denmark", "Denmark not supported"):
-# the mere presence of the word Denmark is not proof that Denmark is permitted.
+# An item naming Denmark permits work from Denmark — UNLESS the negation
+# directly targets Denmark ("Worldwide except Denmark", "Denmark not
+# supported", "Not Denmark"): the mere presence of the word Denmark is not
+# proof that Denmark is permitted. The exclusion word must be ADJACENT to the
+# DK/DENMARK token, so a negation about another place ("Denmark (not
+# Copenhagen)", "Denmark or Sweden (excluding Norway)") does not exclude
+# Denmark.
 _DK_ITEM = re.compile(r"\b(DK|DENMARK)\b")
-_DK_EXCLUDED = re.compile(r"\b(EXCEPT|EXCLUDING|EXCLUDED|EXCLUSION|NOT|UNSUPPORTED|UNAVAILABLE)\b")
+_DK_EXCLUDED = re.compile(
+    r"\b(?:EXCEPT|EXCLUDING|EXCLUDED|EXCLUSION|NOT|NO|UNSUPPORTED|UNAVAILABLE|EXCEPTED)"
+    r"\s+(?:DK|DENMARK)\b"
+    r"|\b(?:DK|DENMARK)\s+(?:NOT|NO|UNSUPPORTED|UNAVAILABLE|EXCLUDED|EXCEPTED)\b"
+)
 # Word-boundary phrases whose presence means the restriction covers Denmark
 # (worldwide / Europe-wide models).
 _COVER_PHRASE = re.compile(r"\b(WORLDWIDE|ANYWHERE|GLOBAL|EUROPE|EMEA|EEA|EU)\b")
@@ -76,7 +84,8 @@ def item_covers_denmark(item: str) -> bool | None:
     """
     upper = item.upper()
     if _DK_ITEM.search(upper):
-        # Denmark named but negated/excluded in the same item is an exclusion.
+        # Denmark excluded only when the negation is adjacent to the DK token;
+        # a negation about another place leaves Denmark permitted.
         return not bool(_DK_EXCLUDED.search(upper))
     cover = bool(_COVER_PHRASE.search(upper))
     exclusion = bool(_EXCLUSION_ITEM.search(upper))

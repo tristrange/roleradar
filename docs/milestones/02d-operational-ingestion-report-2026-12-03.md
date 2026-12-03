@@ -76,3 +76,14 @@ All runs below used the CLI against the local DB; the persistent ledger recorded
 ## Handoff
 
 Branch `feat/m02d-operational-ingestion` pushed with focused commits (schema → operational core → health API → corrections → dashboard → config → docs). All checks green locally (§1); live bounded verification recorded in §2; seven-day evaluation running non-blocking. Not merged; M03 not started. Awaiting Codex review.
+
+## Addendum — PR #6 review fixes (2026-12-03, after Codex review of `b147c75`)
+
+All four P2 findings fixed in `fix(m02d): address PR #6 review findings`; suite grew from 234 to 242 tests (ruff/mypy clean, frontend unchanged and green):
+
+1. **Geo negation only excludes Denmark when it targets Denmark** (`geo.py`): the exclusion word must now be adjacent to the DK/DENMARK token, so `Worldwide except Denmark` / `Denmark not supported` / `Not Denmark` are exclusions, but `Denmark (not Copenhagen)` and `Denmark or Sweden (excluding Norway)` keep Denmark permitted (previously misclassified ineligible, hiding jobs from the remote view). Regression cases added to `test_geo.py`.
+2. **Retention for disabled sources in scheduled passes** (`scheduler.py`): `run_all_pass` now applies retention to ALL configured sources with a policy, not only enabled ones — disabling acquisition does not remove a previously ingested source's retention obligations. Regression test: a disabled source's expired stored occurrence is removed during a pass that makes zero requests to it.
+3. **Shutdown event checked between source runs** (`scheduler.py`): `run_all_pass` takes `stop_event` and stops after the current source when it is set, instead of starting every remaining enabled source; `run_schedule` passes its event through. Regression test: a signal during the first source's run leaves the remaining sources unstarted with zero requests.
+4. **First-request timeout shrinks after persisted pacing** (`providers/base.py`): the gate now recomputes the client timeout whenever a remaining-budget hook exists, including on a fresh provider's first request, so a cross-invocation ledger wait can no longer push a request past the run budget. Regression test: 9 s persisted wait in a 10 s budget leaves a 1 s request timeout.
+
+Test-harness note: the two pre-existing `test_pacing.py` service tests gained the standard `session_factory` fixture so the new `provider_requests` ledger is truncated between tests (assertions unchanged); all other pre-M02D tests remain unmodified.

@@ -206,11 +206,18 @@ def test_classifier_broad_geography_with_dk_timezone_is_eligible() -> None:
         ("Worldwide excluding Denmark", False),
         ("Denmark not supported", False),
         ("Denmark unavailable", False),
+        ("Denmark excluded", False),
         ("Not Denmark", False),
+        ("No Denmark", False),
         # ... while plain Denmark mentions still permit it:
         ("Denmark", True),
         ("Only Denmark", True),
         ("Denmark or Sweden", True),
+        # A negation about ANOTHER place must not exclude Denmark (PR #6):
+        ("Denmark (not Copenhagen)", True),
+        ("Denmark or Sweden (excluding Norway)", True),
+        # Cover phrase narrowed by a recognized non-DK geography stays unknown:
+        ("Europe excluding Norway", None),
     ],
 )
 def test_item_covers_denmark_denmark_negation(item: str, expected: bool | None) -> None:

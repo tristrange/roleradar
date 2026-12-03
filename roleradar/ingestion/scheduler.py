@@ -62,6 +62,7 @@ def run_all_pass(
     max_pages: int,
     page_size: int | None = None,
     scope_name: str = NEXT_SCOPE,
+    stop_event: Event | None = None,
     provider_hosts: frozenset[str],
     source_tiers: dict[str, int],
     canonical_url_patterns: Sequence[re.Pattern[str]] | None,
@@ -75,9 +76,11 @@ def run_all_pass(
 
     Disabled and lookup-only sources are skipped with zero requests. A source
     whose cadence has not elapsed is skipped (no run record, zero requests) —
-    normal operation, not an error. Exit codes follow the single-source ingest:
-    0 all attempted runs completed, 1 any partial/failed, 2 config error
-    (unregistered kind), 3 lock busy (raised as LockBusyError).
+    normal operation, not an error. If `stop_event` is set (SIGINT/SIGTERM),
+    the pass stops after the current source instead of starting the remaining
+    ones. Exit codes follow the single-source ingest: 0 all attempted runs
+    completed, 1 any partial/failed, 2 config error (unregistered kind),
+    3 lock busy (raised as LockBusyError).
     """
     service = IngestionService(
         engine,
@@ -95,6 +98,11 @@ def run_all_pass(
     with IngestionLock(engine):
         enabled = sorted(k for k, s in config.sources.items() if s.enabled)
         for key in enabled:
+            if stop_event is not None and stop_event.is_set():
+                # Shutdown requested during an earlier source's run: stop
+                # after the current source; do not start the remaining ones.
+                log(f"schedule: stop requested; skipping remaining sources ({key} and later)")
+                break
             source_config = config.sources[key]
             if scope_name != NEXT_SCOPE and scope_name not in source_config.all_scopes():
                 passes.append(SourcePass(key, "scope-skip", f"source has no scope {scope_name!r}"))
@@ -146,11 +154,13 @@ def run_all_pass(
             )
             if result.failure_summary:
                 log(f"failure_summary={result.failure_summary}")
-        # Retention for sources skipped this pass (e.g. cadence), so expiry
-        # removal does not wait for the source's next run.
+        # Retention for ALL configured sources with a policy — including
+        # disabled ones: disabling acquisition does not remove a previously
+        # ingested source's retention obligations (PR #6 finding), so expiry
+        # removal must not depend on the source being enabled.
         session = session_factory()
         try:
-            enforce_retention_for_all(session, {k: config.sources[k] for k in enabled}, now())
+            enforce_retention_for_all(session, config.sources, now())
             session.commit()
         finally:
             session.close()
@@ -205,6 +215,7 @@ def run_schedule(
                 max_pages=max_pages,
                 page_size=page_size,
                 scope_name=NEXT_SCOPE,
+                stop_event=stop,
                 provider_hosts=provider_hosts,
                 source_tiers=source_tiers,
                 canonical_url_patterns=canonical_url_patterns,
