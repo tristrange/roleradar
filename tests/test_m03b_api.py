@@ -471,7 +471,8 @@ def test_restricted_erasure_read_time_and_retention_survive_config_removal(
     # The source is REMOVED from configuration: the durable policy store must
     # still hide the expired restricted occurrence at read time.
     client = make_client(session_factory, {})
-    assert restricted_sources(session_factory(), {}) == frozenset({"himalayas"})
+    with session_factory() as session:
+        assert restricted_sources(session, {}) == frozenset({"himalayas"})
     inspect = client.get("/jobs", params={"availability": "inspect"}).json()
     assert inspect["total"] == 0
     assert secret_url not in str(inspect)
