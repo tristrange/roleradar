@@ -48,7 +48,7 @@ from pathlib import Path
 from roleradar.catalog.geo import area_match_hit
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.4-2026-12-04"
+RULES_VERSION = "m06a.5-2026-12-04"
 PROFILE_VERSION = 1
 
 
@@ -193,6 +193,9 @@ _OTHER_TYPE = re.compile(
     r"contract|kontrakt|freelance|vikar\w*|temporary|seasonal)\b",
     re.IGNORECASE,
 )
+# "Smart contract" is an engineering DOMAIN, not employment wording: mask it
+# out of the title before looking for title-derived contract signals.
+_SMART_CONTRACT = re.compile(r"\bsmart\s+contracts?\b|\bsmart\s+kontrakt\w*", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -443,8 +446,11 @@ def classify_employment(
     """Classify employment compatibility from explicit structured evidence
     first, title wording second (labelled). Absent/conflicting/uninterpretable
     evidence is UNKNOWN — unknowns stay browsable, never excluded."""
-    title_full = _FULLTIME.search(title)
-    title_other = _OTHER_TYPE.search(title)
+    # Title-derived signals scan the title with smart-contract domain wording
+    # masked, so "Smart Contract Developer" is not read as contract employment.
+    title_scan = _SMART_CONTRACT.sub(" ", title)
+    title_full = _FULLTIME.search(title_scan)
+    title_other = _OTHER_TYPE.search(title_scan)
     title_signal: EmploymentSignal | None = None
     title_match: str | None = None
     if title_full and not title_other:

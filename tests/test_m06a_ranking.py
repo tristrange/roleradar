@@ -259,6 +259,13 @@ def test_seniority_markers(title: str, signal: SenioritySignal) -> None:
         ("full_time", "Backend Developer", EmploymentSignal.FULL_TIME),
         ("part_time", "Backend Developer", EmploymentSignal.OTHER_KNOWN),
         ("full_time", "Part-time Student Job", EmploymentSignal.UNKNOWN),
+        # "Smart contract" is an engineering domain, not contract employment:
+        # it must not create a title-derived other_known signal nor a conflict
+        # with an explicit structured value.
+        (None, "Smart Contract Developer", EmploymentSignal.UNKNOWN),
+        ("Full-time", "Smart Contract Developer", EmploymentSignal.FULL_TIME),
+        ("Contract", "Smart Contract Developer", EmploymentSignal.OTHER_KNOWN),
+        (None, "Contract Developer", EmploymentSignal.OTHER_KNOWN),
     ],
 )
 def test_employment_classification(
