@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from roleradar.domain import DenmarkEligibility, WorkMode
+from roleradar.ingestion.embargo import EmbargoPersistence
 
 
 class ProviderCredit(BaseModel):
@@ -319,7 +320,7 @@ class LiveLookupResult(BaseModel):
     # restart-safe), "recovery_marker" (fail-closed marker on disk, still
     # restart-safe), "unresolved" (no durable storage worked — in-process
     # fail-closed only, NOT restart-safe, intervention required), or None.
-    embargo_persistence: Literal["durable", "recovery_marker", "unresolved"] | None = None
+    embargo_persistence: EmbargoPersistence | None = None
 
 
 # --- M04F Careers Denmark live search (ADR 0007 C, source-specific action) ---
@@ -409,4 +410,4 @@ class LiveSearchResult(BaseModel):
     tool_calls: int = 0
     dispatched: bool = False
     # How a recorded provider embargo was persisted — see LiveLookupResult.
-    embargo_persistence: Literal["durable", "recovery_marker", "unresolved"] | None = None
+    embargo_persistence: EmbargoPersistence | None = None

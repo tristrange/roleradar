@@ -30,6 +30,7 @@ from roleradar.api.app import create_app
 from roleradar.catalog.service import apply_page
 from roleradar.config import HttpBudgets, LiveLookupSettings, RequestGroup, SourceConfig
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
+from roleradar.ingestion.embargo import EmbargoStore
 from roleradar.ingestion.lock import IngestionLock
 from roleradar.ingestion.service import IngestionService, SourceDisabledError
 from roleradar.live.service import (
@@ -37,7 +38,14 @@ from roleradar.live.service import (
     LiveSourceNotAllowedError,
     UnknownLiveSourceError,
 )
-from roleradar.models import Base, BoardBinding, IngestionRun, ProviderRequest, SourceOccurrence
+from roleradar.models import (
+    Base,
+    BoardBinding,
+    IngestionRun,
+    LiveEmbargo,
+    ProviderRequest,
+    SourceOccurrence,
+)
 from roleradar.providers.lever import LeverProvider
 from roleradar.registry import BoardEntry, BoardRef, BoardRegistry, EvidenceEntry
 from tests.conftest import (
@@ -157,6 +165,7 @@ def make_live_service(
     sources: dict[str, SourceConfig] | None = None,
     groups: tuple[RequestGroup, ...] = REQUEST_GROUPS,
     captured_timeouts: list[httpx.Timeout] | None = None,
+    marker_dir=None,
 ) -> LiveLookupService:
     refs = tuple(
         BoardRef(
@@ -195,6 +204,7 @@ def make_live_service(
         monotonic=clock.monotonic,
         now=wall,
         client_factory=client_factory,
+        embargo_marker_dir=marker_dir,
     )
 
 
@@ -877,9 +887,15 @@ def test_synthetic_lookup_changes_only_request_accounting(
 
 
 def make_client(
-    engine: Engine, session_factory: sessionmaker, transport, clock, wall
+    engine: Engine,
+    session_factory: sessionmaker,
+    transport,
+    clock,
+    wall,
+    *,
+    marker_dir=None,
 ) -> TestClient:
-    service = make_live_service(engine, transport, clock, wall)
+    service = make_live_service(engine, transport, clock, wall, marker_dir=marker_dir)
     app = create_app(session_factory, dict(SOURCES), now=wall, live_service=service)
     return TestClient(app)
 
@@ -989,6 +1005,102 @@ def test_api_refusals_and_input_validation_send_zero_requests(
     )
     assert ok.status_code == 200 and ok.json()["status"] == "ok"
     assert len(requests) == 1  # only the allowed loopback click dispatched
+
+
+# ---------------------------------------------------------------------------
+# Post-merge P2: HTTP-level embargo_persistence forwarding on /live/lookup
+# ---------------------------------------------------------------------------
+
+
+def _lookup_429_client(engine: Engine, session_factory, marker_dir=None) -> tuple[TestClient, list]:
+    transport, requests = static_handler("[]", status=429, headers={"retry-after": "120"})
+    clock, wall = FakeClock(), WallClock()
+    client = make_client(engine, session_factory, transport, clock, wall, marker_dir=marker_dir)
+    return client, requests
+
+
+def test_api_lookup_forwards_embargo_persistence_durable(engine: Engine, session_factory) -> None:
+    """HTTP-level regression: POST /live/lookup forwards
+    `outcome.embargo_persistence` — "durable" when the 429 Retry-After embargo
+    landed in `live_embargoes`."""
+    client, requests = _lookup_429_client(engine, session_factory)
+    resp = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"].startswith("no-store")
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["retry_after_seconds"] == 120.0
+    assert body["dispatched"] is True
+    assert body["embargo_persistence"] == "durable"
+    assert len(requests) == 1  # the dispatched 429 attempt, charged once
+
+
+def test_api_lookup_forwards_embargo_persistence_recovery_marker(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """... "recovery_marker" when the database write failed but the fail-closed
+    marker landed on disk (still restart-safe)."""
+    client, requests = _lookup_429_client(engine, session_factory, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    resp = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["embargo_persistence"] == "recovery_marker"
+    assert len(requests) == 1
+    with session_factory() as session:
+        assert session.execute(select(LiveEmbargo)).scalars().all() == []  # DB write failed
+    assert len(list(tmp_path.glob("embargo-*.json"))) == 1  # ...but the marker is on disk
+
+
+def test_api_lookup_forwards_embargo_persistence_unresolved(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """... "unresolved" when NEITHER durable mechanism worked — surfaced to
+    the frontend as the not-restart-safe operational failure requiring
+    intervention."""
+    client, requests = _lookup_429_client(engine, session_factory, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    def broken_marker(self, scope_key, expires_at):
+        raise OSError("disk unwritable")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    monkeypatch.setattr(EmbargoStore, "write_recovery_marker", broken_marker)
+    resp = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["embargo_persistence"] == "unresolved"
+    assert body["dispatched"] is True
+    assert len(requests) == 1
+    assert list(tmp_path.glob("embargo-*")) == []
+
+
+def test_api_lookup_non_embargo_outcomes_carry_null_embargo_persistence(
+    engine: Engine, session_factory
+) -> None:
+    """The field is always present in the /live/lookup response: null when no
+    embargo was recorded (ok and pacing cooldown alike)."""
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    client = make_client(engine, session_factory, transport, clock, wall)
+    resp = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["embargo_persistence"] is None
+    # a second click within the shared 30 s group interval: cooldown, null
+    resp2 = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp2.json()["status"] == "cooldown"
+    assert resp2.json()["embargo_persistence"] is None
+    assert resp2.json()["dispatched"] is False
+    assert len(requests) == 1
 
 
 # ---------------------------------------------------------------------------

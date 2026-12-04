@@ -274,6 +274,101 @@ def test_restart_with_a_valid_recovery_marker_holds_the_scope(
     assert fresh.active_expiry("careersdenmark-mcp") is None  # expires normally
 
 
+# ---------------------------------------------------------------------------
+# Post-merge review: record_or_marker must never replace a LONGER
+# recovery-marker embargo with a shorter database or marker expiry
+# (latest-expiry preservation spans BOTH durable mechanisms).
+# ---------------------------------------------------------------------------
+
+
+def _db_expiry(engine: Engine, scope_key: str) -> datetime | None:
+    with Session(engine) as session:
+        row = session.execute(
+            select(LiveEmbargo.expires_at).where(LiveEmbargo.scope_key == scope_key)
+        ).scalar_one_or_none()
+    return row
+
+
+def test_record_or_marker_preserves_a_longer_marker_when_the_db_write_lands(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """DB direction: a recovery marker holds a LONGER active embargo (+600 s)
+    and a new SHORTER embargo (+60 s) is recorded while the database works.
+    The marker must not be cleared over a shorter row: the database row keeps
+    the LONGER expiry and the merged read still sees it."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    long_expiry = clock() + timedelta(seconds=600)
+    store.write_recovery_marker("g", long_expiry)
+    assert store.record_or_marker("g", clock() + timedelta(seconds=60)) is True
+    assert _db_expiry(engine, "g") == long_expiry  # not shrunk to +60
+    assert store.load_recovery_markers() == {}  # marker cleared (safe: row >= marker)
+    assert store.active_expiry("g") == long_expiry
+
+
+def test_record_or_marker_preserves_a_longer_marker_on_the_marker_rewrite_path(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Marker direction: the database write fails again; the marker is
+    rewritten with the LONGER of (existing marker +600 s, new +60 s) — a
+    shorter marker write must never replace the longer marker expiry."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    long_expiry = clock() + timedelta(seconds=600)
+    store.write_recovery_marker("g", long_expiry)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    assert store.record_or_marker("g", clock() + timedelta(seconds=60)) is False
+    assert embargo_row_count(engine) == 0  # no DB row
+    # the marker on disk still holds the LONGER expiry, not the shorter new one
+    assert store.load_recovery_markers() == {"g": long_expiry}
+    assert store.active_expiry("g") == long_expiry  # merged read still sees it
+
+
+def test_record_or_marker_preserves_a_longer_db_row_over_a_shorter_marker_and_write(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """The database row is the longest of the three: it is preserved against
+    both the shorter marker and the shorter new write, and clearing the
+    marker after the successful write is safe (the row holds longer)."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    long_expiry = clock() + timedelta(seconds=600)
+    store.record("g", long_expiry)  # durable row, longest
+    store.write_recovery_marker("g", clock() + timedelta(seconds=60))  # shorter marker
+    assert store.record_or_marker("g", clock() + timedelta(seconds=120)) is True
+    assert _db_expiry(engine, "g") == long_expiry  # the row keeps the longest
+    assert store.load_recovery_markers() == {}
+    assert store.active_expiry("g") == long_expiry
+
+
+def test_record_or_marker_a_longer_new_expiry_still_extends_a_shorter_marker(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """The preservation is a max, not a freeze: a LONGER new embargo still
+    extends a shorter marker — on both storage directions."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    store.write_recovery_marker("g", clock() + timedelta(seconds=60))
+    # DB direction: the row lands with the longer new expiry, marker cleared.
+    assert store.record_or_marker("g", clock() + timedelta(seconds=600)) is True
+    assert _db_expiry(engine, "g") == clock() + timedelta(seconds=600)
+    assert store.load_recovery_markers() == {}
+    # Marker direction: with the DB down, the marker is rewritten LONGER.
+    store.write_recovery_marker("h", clock() + timedelta(seconds=60))
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    assert store.record_or_marker("h", clock() + timedelta(seconds=600)) is False
+    assert store.load_recovery_markers() == {"h": clock() + timedelta(seconds=600)}
+    assert store.active_expiry("h") == clock() + timedelta(seconds=600)
+
+
 def embargo_row_count(engine: Engine) -> int:
     with Session(engine) as session:
         return len(session.execute(select(LiveEmbargo)).scalars().all())

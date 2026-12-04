@@ -44,7 +44,12 @@ stops at exhaustion, an empty page, a malformed/repeated cursor, a repeated
 page or a row bound; a later page that fails (call or parsing) keeps the
 previously accepted pages as a partial result with a sanitized failure kind
 and never requests further pages; rows are deduplicated in memory by provider
-namespace + ID.
+namespace + ID. The requested per-page limit (`limit`) and the total action
+row bound (`max_rows`) are enforced BEFORE a page is accepted, so an
+oversized provider response is truncated to the remaining budget (earlier
+pages preserved) and reported with `capped=True` and `stop_reason`
+`"page_bound"` (one page over the per-page limit) or `"row_bound"` (the
+total action bound) — never silently accepted in full.
 """
 
 from __future__ import annotations
@@ -429,7 +434,14 @@ class McpSearchResult:
     """One bounded multi-page `search_jobs` action, normalized in memory.
 
     Counts and sanitized stop reasons only — page identities, cursors and IDs
-    stay in the caller's memory and are never persisted or logged."""
+    stay in the caller's memory and are never persisted or logged.
+    `stop_reason` is one of "exhausted", "empty_page", "malformed_cursor",
+    "repeated_cursor", "repeated_page", "page_failed", "page_limit",
+    "page_bound" (a single page exceeded the requested per-page limit) or
+    "row_bound" (the total action row limit). `raw_rows` counts the raw rows
+    the provider SENT (before any bound truncation); `observations` +
+    `rejected` hold at most `max_rows` accepted rows, at most `limit` per
+    page."""
 
     pages_fetched: int
     tool_calls: int
@@ -789,7 +801,7 @@ class CareersdenmarkProvider:
                     break
             pages += 1
             raw = len(page.observations) + len(page.rejected)
-            raw_rows += raw
+            raw_rows += raw  # provider-sent raw rows, even when truncated below
             if raw == 0:
                 stop_reason = "empty_page"
                 break
@@ -799,13 +811,35 @@ class CareersdenmarkProvider:
                 break
             if page_ids:
                 seen_pages.add(page_ids)
-            for obs in page.observations:
+            # Row bounds are enforced BEFORE accepting the page: the requested
+            # per-page limit and the total action row limit hold even when the
+            # provider returns an oversized response. At most `page_budget`
+            # raw rows of this page are accepted (observations first, then
+            # rejected rows); earlier valid pages are preserved and the bound
+            # violation is reported accurately via `capped` + `stop_reason`
+            # ("page_bound" when a single page exceeds the per-page limit,
+            # "row_bound" when the total action bound is hit within the page).
+            remaining_total = max_rows - (len(observations) + len(rejected))
+            page_budget = max(0, min(limit, remaining_total))
+            truncated = raw > page_budget
+            if truncated:
+                page_observations = page.observations[:page_budget]
+                page_rejected = page.rejected[: max(0, page_budget - len(page_observations))]
+            else:
+                page_observations = page.observations
+                page_rejected = page.rejected
+            for obs in page_observations:
                 if obs.external_id in seen_ids:
                     duplicate_count += 1  # dedupe by provider namespace + ID, in memory
                     continue
                 seen_ids.add(obs.external_id)
                 observations.append(obs)
-            rejected.extend(page.rejected)
+            rejected.extend(page_rejected)
+            if truncated:
+                # A bound violation ends the action: never request further pages.
+                capped = True
+                stop_reason = "page_bound" if raw > limit else "row_bound"
+                break
             next_position = page.next_position
             if next_position is None:
                 stop_reason = "exhausted"
