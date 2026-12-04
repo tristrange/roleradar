@@ -1,0 +1,53 @@
+[
+  "not an object",
+  {"text": "Missing id", "hostedUrl": "https://jobs.lever.co/veo/55555555-5555-4555-8555-555555555555"},
+  {
+    "id": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "text": "Not a UUID id",
+    "hostedUrl": "https://jobs.lever.co/veo/66666666-6666-4666-8666-666666666666"
+  },
+  {
+    "id": "77777777-7777-4777-8777-777777777777",
+    "hostedUrl": "https://jobs.lever.co/veo/77777777-7777-4777-8777-777777777777"
+  },
+  {
+    "id": "88888888-8888-4888-8888-888888888888",
+    "text": "Bad listing url",
+    "hostedUrl": "notaurl"
+  },
+  {
+    "id": "99999999-9999-4999-8999-999999999999",
+    "text": "Bad apply url",
+    "hostedUrl": "https://jobs.lever.co/veo/99999999-9999-4999-8999-999999999999",
+    "applyUrl": "ftp://example.com/apply"
+  },
+  {
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "text": "Wrong tenant link",
+    "hostedUrl": "https://jobs.lever.co/othertenant/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  },
+  {
+    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "text": "Wrong region link (global board)",
+    "hostedUrl": "https://jobs.eu.lever.co/veo/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  },
+  {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "text": "First occurrence",
+    "hostedUrl": "https://jobs.lever.co/veo/55555555-5555-4555-8555-555555555555",
+    "workplaceType": "onsite",
+    "categories": {"location": "Copenhagen", "commitment": "Full Time", "allLocations": ["Copenhagen"]}
+  },
+  {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "text": "Duplicate id",
+    "hostedUrl": "https://jobs.lever.co/veo/55555555-5555-4555-8555-555555555555"
+  },
+  {
+    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "text": "Conflicting mode value",
+    "hostedUrl": "https://jobs.lever.co/veo/cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "workplaceType": ["remote"],
+    "categories": {"location": "Copenhagen", "allLocations": ["Copenhagen"]}
+  }
+]

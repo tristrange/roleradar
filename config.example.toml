@@ -44,7 +44,9 @@ canonical_url_patterns = []
 # ONLY through one of these decoders AND a resolution to exactly one
 # registered board; anything else stays inspection evidence. The Freehire→Ashby
 # `tenant:UUID` contract is the one verified in M02C. Greenhouse/Lever upstream
-# claims have no decoder here and stay inert pending M04B.
+# claims have no decoder here and stay inert: Lever (M04B1) has no verified
+# aggregator contract with regional evidence, and a regionless claim never
+# resolves for a multi-region vendor.
 [[matching.upstream_claims]]
 aggregator = "freehire"
 vendor = "ashby"
@@ -137,6 +139,64 @@ display_name = "Pleo"
 date = "2026-12-03"
 kind = "unverified-board-association"
 ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+
+# ---------------------------------------------------------------------------
+# M04B1 Lever employers (ADR 0006 registry). Veo and Inpay are the global
+# data plane (jobs.lever.co / api.lever.co); SEB is the EU data plane
+# (jobs.eu.lever.co / api.eu.lever.co) — the same tenant string in different
+# regions never merges.
+# ---------------------------------------------------------------------------
+[[employers]]
+key = "veo"
+display_name = "Veo"
+aliases = ["Veo Technologies"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://www.veo.com/careers"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (Lever veo, global)"
+[[employers.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1 Lever evidence, 2026-12-04 UTC)"
+
+[[employers]]
+key = "inpay"
+display_name = "Inpay"
+aliases = ["Inpay Group", "Framm"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://inpay.com/careers/"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (Lever inpay-2, global)"
+[[employers.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1 Lever evidence, 2026-12-04 UTC)"
+
+[[employers]]
+key = "seb"
+display_name = "SEB"
+aliases = ["Skandinaviska Enskilda Banken"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://sebgroup.com/career/find-your-new-job/our-vacant-positions"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (Lever seb, EU)"
+[[employers.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1 Lever evidence, 2026-12-04 UTC)"
 
 # ---------------------------------------------------------------------------
 # boards: one namespace = one verified upstream dataset. The tuple
@@ -267,6 +327,104 @@ date = "2026-12-03"
 kind = "bounded-census-probe"
 ref = "docs/milestones/04-employer-census-2026-12-03.md (28 rows; 4 area / 0 core)"
 
+
+# ---------------------------------------------------------------------------
+# M04B1 Lever boards (ADR 0006 registry). One namespace = one verified
+# upstream dataset on one data plane: `lever-veo`/`lever-inpay-2` are GLOBAL
+# (api.lever.co), `lever-seb` is EU (api.eu.lever.co). All ship DISABLED
+# (state staged / lookup-only, enabled = false): the documented public API
+# permits third-party collection of published postings, but retention of a
+# private copy is not established, so unattended acquisition stays off until
+# a reviewed, enforceable retention policy exists (docs/SOURCES.md M04B1
+# section; focused cache proposal in the M04B1 report). Positive-only:
+# the Lever list has no total, stable ordering or atomic-snapshot guarantee,
+# so pagination exhaustion never derives omission. Lever posting IDs are
+# strict UUIDs, unique only per site AND data plane.
+# ---------------------------------------------------------------------------
+[[boards]]
+namespace = "lever-veo"
+employer = "veo"
+vendor = "lever"
+endpoint_family = "postings-api"
+region = "global"
+tenant = "veo"
+state = "staged"
+snapshot_capable = false
+board_brand = "Veo careers"
+display_url = "https://jobs.lever.co/veo"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://www.veo.com/careers"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (21 rows; 21 area / 10 core)"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "endpoint-docs"
+ref = "https://github.com/lever/postings-api (list: skip/limit/mode=json; bare JSON array)"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1: 2 GETs, one page + terminal check, HTTP 200, 21 rows then 0)"
+
+[[boards]]
+namespace = "lever-inpay-2"
+employer = "inpay"
+vendor = "lever"
+endpoint_family = "postings-api"
+region = "global"
+tenant = "inpay-2"
+state = "staged"
+snapshot_capable = false
+board_brand = "Inpay careers"
+display_url = "https://jobs.lever.co/inpay-2"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://inpay.com/careers/"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (6 rows; 6 area / 1 core)"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "endpoint-docs"
+ref = "https://github.com/lever/postings-api"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1: 2 GETs, HTTP 200, 6 rows then 0)"
+
+[[boards]]
+namespace = "lever-seb"
+employer = "seb"
+vendor = "lever"
+endpoint_family = "postings-api"
+region = "eu"
+tenant = "seb"
+state = "lookup-only"
+snapshot_capable = false
+board_brand = "SEB careers"
+display_url = "https://jobs.eu.lever.co/seb"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://sebgroup.com/career/find-your-new-job/our-vacant-positions"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (first 100 rows; 1 DK / 1 area / 0 core; cap hit)"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "endpoint-docs"
+ref = "https://github.com/lever/postings-api (EU instance api.eu.lever.co / jobs.eu.lever.co)"
+[[boards.evidence]]
+date = "2026-12-04"
+kind = "bounded-live-probe"
+ref = "docs/SOURCES.md (M04B1: EU instance verified, 2 GETs, HTTP 200, 100 rows then 47)"
+
 # ---------------------------------------------------------------------------
 # M03B availability defaults (ADR 0005). Freshness limits are configurable per
 # source under [sources.<key>.availability]; these are the global defaults:
@@ -305,6 +463,18 @@ hosts = ["api.ashbyhq.com"]
 max_requests_in_window = 60
 request_window_seconds = 60
 min_request_interval_seconds = 60.0
+
+# M04B1: Lever postings API request group. The documented public GET list has
+# no numeric quota, so this is RoleRadar pacing shared across BOTH Lever API
+# hosts (global + EU) and all Lever tenants: one provider-wide group, gentle
+# 30 s minimum interval and a conservative rolling window. Source run
+# cadence stays independent of the group.
+[[request_groups]]
+name = "lever-postings-api"
+hosts = ["api.lever.co", "api.eu.lever.co"]
+max_requests_in_window = 20
+request_window_seconds = 60
+min_request_interval_seconds = 30.0
 
 # ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
@@ -542,6 +712,65 @@ site_url = "https://jobs.ashbyhq.com/light-inc"
 board = "light-inc"
 employer_label = "Light"
 [sources.ashby-light-inc.scopes.default]
+
+
+# ---------------------------------------------------------------------------
+# M04B1 Lever boards (registry entries above). They ship DISABLED
+# (enabled = false): the documented public postings API explicitly allows
+# third parties to collect PUBLISHED postings, but independent local
+# retention of a private copy is not established (docs/SOURCES.md M04B1
+# section), so no unattended acquisition runs until a reviewed, enforceable
+# retention policy exists. Positive-only: the default scope carries NO
+# parameters at all — the list is always fetched ungrouped and unfiltered
+# (mode=json, skip, limit only; config rejects scope filters for Lever).
+# Conservative page size 50 (cap 100), 30 s per-source request interval, the
+# shared `lever-postings-api` group above, and 12 h / 24 h cadence defaults
+# for newly approved boards.
+# ---------------------------------------------------------------------------
+[sources.lever-veo]
+kind = "lever"
+enabled = false
+authority_tier = 0
+base_url = "https://api.lever.co/v0/postings"
+page_size = 50
+min_request_interval_seconds = 30
+min_run_interval_seconds = 43200
+display_name = "Lever — Veo (staged)"
+site_url = "https://jobs.lever.co/veo"
+[sources.lever-veo.adapter]
+board = "veo"
+employer_label = "Veo"
+[sources.lever-veo.scopes.default]
+
+[sources.lever-inpay-2]
+kind = "lever"
+enabled = false
+authority_tier = 0
+base_url = "https://api.lever.co/v0/postings"
+page_size = 50
+min_request_interval_seconds = 30
+min_run_interval_seconds = 43200
+display_name = "Lever — Inpay (staged)"
+site_url = "https://jobs.lever.co/inpay-2"
+[sources.lever-inpay-2.adapter]
+board = "inpay-2"
+employer_label = "Inpay"
+[sources.lever-inpay-2.scopes.default]
+
+[sources.lever-seb]
+kind = "lever"
+enabled = false
+authority_tier = 0
+base_url = "https://api.eu.lever.co/v0/postings"
+page_size = 50
+min_request_interval_seconds = 30
+min_run_interval_seconds = 86400
+display_name = "Lever — SEB (lookup-only, EU)"
+site_url = "https://jobs.eu.lever.co/seb"
+[sources.lever-seb.adapter]
+board = "seb"
+employer_label = "SEB"
+[sources.lever-seb.scopes.default]
 
 # ---------------------------------------------------------------------------
 # M02C remote-from-Denmark sources (all keyless, all `enabled` after live

@@ -25,9 +25,12 @@ shape; tracking query and the evidenced apply-route variant are canonicalized
 under the profile). The generic canonical-URL fallback never applies on ATS
 posting hosts, so it cannot evade the registry mapping.
 
-Vendor profiles for Greenhouse and Lever are registered for compatibility with
-the M04B adapters but have no adapter yet: their registry entries can never be
-enabled, and their upstream claims stay inert (no decoder configured).
+The Greenhouse vendor profile is registered for compatibility with the M04B2
+adapter but has no adapter yet: its registry entries can never be enabled,
+and its upstream claims stay inert (no decoder configured). The Lever
+profile has the M04B1 adapter (`lever`); Lever upstream claims still stay
+inert because a regionless claim is ambiguous across data planes and no
+independently verified aggregator contract with regional evidence exists.
 """
 
 from __future__ import annotations
@@ -179,15 +182,22 @@ VENDOR_PROFILES: Mapping[str, VendorProfile] = {
         # jobs.lever.co = global, jobs.eu.lever.co = EU (M04 ATS evidence).
         regions=frozenset({"global", "eu"}),
         tenant_pattern=re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*"),
-        id_pattern=re.compile(r"[0-9a-fA-F-]{36}"),
+        # M04B1: tightened to the verified identifier format — every `id`
+        # observed on the live global and EU APIs (bounded probes
+        # 2026-12-04) is a lowercase UUID, so the whole ID segment must be a
+        # strict 8-4-4-4-12 hex UUID (not any 36 dash/hex characters).
+        id_pattern=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
         posting_hosts=(
             PostingHostProfile(
                 vendor="lever",
                 host="jobs.lever.co",
                 region="global",
+                # The evidenced /apply route (live applyUrl = hostedUrl +
+                # "/apply", verified 2026-12-04) canonicalizes to the posting.
                 pattern=re.compile(
                     r"^https://jobs\.lever\.co/(?P<tenant>[A-Za-z0-9][A-Za-z0-9_-]*)"
-                    r"/(?P<id>[0-9a-fA-F-]{36})$"
+                    r"/(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                    r"(?:/apply)?$"
                 ),
             ),
             PostingHostProfile(
@@ -196,11 +206,12 @@ VENDOR_PROFILES: Mapping[str, VendorProfile] = {
                 region="eu",
                 pattern=re.compile(
                     r"^https://jobs\.eu\.lever\.co/(?P<tenant>[A-Za-z0-9][A-Za-z0-9_-]*)"
-                    r"/(?P<id>[0-9a-fA-F-]{36})$"
+                    r"/(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                    r"(?:/apply)?$"
                 ),
             ),
         ),
-        adapter_kind=None,
+        adapter_kind="lever",
     ),
 }
 
@@ -597,30 +608,48 @@ def _row_tuple(row: BoardBinding) -> tuple[str, str, str, str, str]:
 
 def _conflicts(
     session: Session, boards: Mapping[str, BoardRef], populated: set[str] | None = None
-) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
-    """(namespace, stored tuple, configured tuple) for every populated
-    namespace whose durable binding conflicts with the reviewed registry."""
+) -> list[tuple[str, tuple[str, ...] | None, tuple[str, ...]]]:
+    """(namespace, stored tuple or None, configured tuple) for every populated
+    namespace whose durable binding conflicts with the reviewed registry.
+
+    `stored is None` means: the namespace already has collected data but NO
+    durable board binding, and the reviewed registry now wants to create one.
+    Creating a new ATS binding for an already-populated non-ATS namespace
+    would reinterpret that historical data as another board's evidence, so it
+    is a conflict too (M04B1 regression guard).
+    """
     if populated is None:
         populated = populated_namespaces(session)
     existing = {row.namespace: row for row in session.execute(select(BoardBinding)).scalars()}
-    conflicts: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    conflicts: list[tuple[str, tuple[str, ...] | None, tuple[str, ...]]] = []
     for ns in sorted(boards):
         row = existing.get(ns)
-        if row is None:
-            continue
         configured = boards[ns].tuple()
+        if row is None:
+            if ns in populated:
+                conflicts.append((ns, None, configured))
+            continue
         stored = _row_tuple(row)
         if stored != configured and (row.populated or ns in populated):
             conflicts.append((ns, stored, configured))
     return conflicts
 
 
-def conflict_message(conflicts: list[tuple[str, tuple[str, ...], tuple[str, ...]]]) -> str:
+def conflict_message(conflicts: list[tuple[str, tuple[str, ...] | None, tuple[str, ...]]]) -> str:
     lines = [
         "board binding conflict: a populated namespace's durable binding differs from the "
         "reviewed registry; refusing to run before any provider request or catalog mutation."
     ]
     for ns, stored, configured in conflicts:
+        if stored is None:
+            lines.append(
+                f"  namespace {ns!r}: no durable board binding exists, but the namespace already "
+                "has collected data; registering it as board (vendor, family, region, tenant, "
+                f"site) = {configured} would reinterpret that historical data as another board's. "
+                "Remove the collected data through the erasure path first, or choose a different "
+                "namespace for the new board."
+            )
+            continue
         lines.append(
             f"  namespace {ns!r}: stored binding (vendor, family, region, tenant, site) = "
             f"{stored}; configured = {configured}. Restore the original binding in [[boards]] "
@@ -676,16 +705,18 @@ def verify_board_bindings(
     session: Session,
     boards: Mapping[str, BoardRef],
     source_vendors: Mapping[str, str | None] | None = None,
-) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+) -> list[tuple[str, tuple[str, ...] | None, tuple[str, ...]]]:
     """Read-only conflict check (no writes). Returns the conflict list.
 
     With `source_vendors` (source key -> ATS vendor of its provider kind, or
     None for non-ATS sources), also validates configured source namespaces
     against durable bindings that are absent from the current registry.
     """
-    conflicts = _conflicts(session, boards)
+    conflicts: list[tuple[str, tuple[str, ...] | None, tuple[str, ...]]] = list(
+        _conflicts(session, boards)
+    )
     if source_vendors is not None:
-        conflicts = conflicts + source_binding_conflicts(session, source_vendors)
+        conflicts.extend(source_binding_conflicts(session, source_vendors))
     return conflicts
 
 

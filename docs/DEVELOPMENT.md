@@ -61,7 +61,15 @@ same Python 3.13 and PostgreSQL 17 as local.
    curl http://127.0.0.1:8000/sources/jobicy    # includes recheck_due
    ```
 
-   Jobicy batch status verification runs INSIDE the source's own eligible
+   M04B1 registers three Lever boards (`lever-veo`, `lever-inpay-2` global; `lever-seb` EU).
+They ship DISABLED pending a reviewed retention policy: `roleradar ingest --source lever-veo`
+exits 2 with zero requests, and `roleradar boards list` / `boards verify` show their registry
+state and durable bindings. The Lever list is always fetched ungrouped and unfiltered
+(`mode=json&skip&limit` only); the shared `lever-postings-api` request group paces both API
+hosts (30 s minimum interval, 20 requests / 60 s window). See [docs/SOURCES.md](SOURCES.md)
+(M04B1 Lever section) for the bounded live verification and the permission/retention analysis.
+
+Jobicy batch status verification runs INSIDE the source's own eligible
    pass (same lock, cadence, request groups and pacing — never a separate
    poller): `uv run roleradar ingest --source jobicy` (or `--all` / `schedule`)
    commits feed pages first, then bounded status batches (oldest attempt
