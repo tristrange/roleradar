@@ -17,7 +17,8 @@ const UI_LIFETIME_MS = 15 * 60 * 1000;
 interface LiveState {
   sourceKey: string;
   result: LiveLookupResult;
-  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS at lookup time). */
+  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS armed at lookup
+   * INITIATION, when the click starts the action — not at response receipt). */
   expiresAt: number;
 }
 

@@ -15,7 +15,8 @@ const QUERY_MAX = 120;
 interface SearchState {
   sourceKey: string;
   result: LiveSearchResult;
-  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS at search time). */
+  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS armed at search
+   * INITIATION, when the Search action starts — not at response receipt). */
   expiresAt: number;
 }
 
