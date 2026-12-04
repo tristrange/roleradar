@@ -642,6 +642,30 @@ def test_lever_service_run_404_fails_without_persisting(session_factory, engine)
         assert session.execute(select(func.count(SourceOccurrence.id))).scalar_one() == 0
 
 
+def test_lever_service_run_stalled_traversal_preserves_first_page(session_factory, engine) -> None:
+    """PR #11 review fix: if the endpoint repeats a nonempty page (ignoring
+    `skip`), the run must fail the repeated traversal and report partial,
+    preserving the first committed page — never report completed via
+    max_pages on a stalled cursor."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return json_response(load_fixture("lever", "page1.json"))  # every skip
+
+    clock = FakeClock()
+    service = _lever_service(engine, httpx.MockTransport(handler), clock)
+    provider = LeverProvider(lever_config(), sleep=clock.sleep, monotonic=clock.monotonic)
+    result = service.run(provider, lever_config(), max_pages=10, page_size=3)
+    assert result.outcome.value == "partial"
+    assert "invalid_response" in (result.failure_summary or "")
+    assert result.pages_committed == 1  # the repeated page was not committed
+    assert result.rows_inserted == 3 and result.rows_updated == 0
+    assert len(requests) == 2  # page 1, then the repeated page failed
+    with session_factory() as session:
+        assert session.execute(select(func.count(SourceOccurrence.id))).scalar_one() == 3
+
+
 def test_lever_cadence_refuses_second_run_with_zero_requests(session_factory, engine) -> None:
     requests: list[httpx.Request] = []
 

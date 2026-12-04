@@ -7,7 +7,10 @@ envelope, no total and no stable-ordering or atomic-snapshot guarantee, so
 pagination exhaustion alone never establishes a trustworthy snapshot. The
 adapter therefore keeps every newly introduced Lever board positive-only:
 it never attaches a `BoardSnapshot`, and omission is never derived from a
-short or empty page.
+short or empty page. Forward progress is guarded run-locally: a nonempty page
+whose posting-ID set was already returned at an earlier position (a stalled
+traversal, e.g. the server ignoring `skip`) fails the page instead of being
+committed again behind a fresh cursor.
 
 The list is always fetched ungrouped and unfiltered: scope parameters are
 rejected (config validation), and the adapter itself only ever sends
@@ -141,6 +144,13 @@ class LeverProvider:
         self._gate = MinIntervalGate(
             config.min_request_interval_seconds, sleep=sleep, monotonic=monotonic
         )
+        # Run-scoped traversal guard (PR #11 review): the provider instance
+        # lives for exactly one run, so the set of page identities (posting-ID
+        # sets) already returned detects a stalled traversal — e.g. the server
+        # repeating a nonempty page because it stops honoring `skip`. Every
+        # repeated page would otherwise produce a fresh cursor that the
+        # runner's `repeated_cursor` check cannot see.
+        self._seen_page_ids: set[frozenset[str]] = set()
 
     def set_matching(self, matching: MatchingConfig | None) -> None:
         """Runner hook: typed ATS rules for region/tenant validation."""
@@ -273,7 +283,12 @@ class LeverProvider:
         observations: list[SourceObservation] = []
         rejected: list[RejectedRow] = []
         seen: set[str] = set()
+        row_ids: list[str] = []
         for index, row in enumerate(payload):
+            if isinstance(row, dict):
+                row_id = require_str(row.get("id"))
+                if row_id is not None and LEVER_UUID_RE.fullmatch(row_id) is not None:
+                    row_ids.append(row_id)
             observation = self._map_posting(row, index)
             if isinstance(observation, SourceObservation):
                 if observation.external_id in seen:
@@ -283,6 +298,17 @@ class LeverProvider:
                 observations.append(observation)
             else:
                 rejected.append(RejectedRow(index=index, reason=observation))
+        # Repeated-traversal guard (PR #11 review): a nonempty page whose
+        # posting-ID set was already returned at an earlier position means the
+        # traversal stalled (e.g. the server stopped honoring `skip`); every
+        # such page would otherwise yield a fresh cursor that the runner's
+        # `repeated_cursor` check cannot detect. Fail the page (not retried);
+        # earlier committed pages stay preserved and the run reports partial.
+        page_identity = frozenset(row_ids)
+        if payload and page_identity:
+            if page_identity in self._seen_page_ids:
+                raise InvalidResponseError("repeated page: posting traversal did not advance")
+            self._seen_page_ids.add(page_identity)
         # No total and no hasNextPage in the contract: advance by the number
         # of rows actually received (forward progress), and only a fully
         # empty page terminates. A short page therefore triggers exactly one

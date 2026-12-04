@@ -193,8 +193,8 @@ Exact commands and results (2026-12-04 UTC):
 - `uv run mypy` → Success: no issues found in 39 source files (strict).
 - `ROLERADAR_TEST_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test
   uv run alembic upgrade head` then `uv run pytest` on a fresh disposable
-  PostgreSQL 17 → **415 passed** (new: `tests/test_providers_lever.py` 15
-  tests, `tests/test_m04b1_lever.py` 20 tests + `tests/fixtures/lever/*`).
+  PostgreSQL 17 → **418 passed** (new: `tests/test_providers_lever.py` 17
+  tests, `tests/test_m04b1_lever.py` 21 tests + `tests/fixtures/lever/*`).
   The four untracked stale duplicate files `tests/test_m03c_* 2.py` were
   excluded; they fail identically on base `c90f0fe` (pre-existing, unrelated).
   All existing regression coverage (M03A rejections/alias/purge, M04A registry/
@@ -237,3 +237,27 @@ aggregator→Lever contract with regional evidence before any upstream-claim
 decoder; (4) SEB activation additionally needs Danish yield evidence. Non-goals
 respected: no Greenhouse/Teamtailor, no ranking, no frontend changes, no merge
 into main, seven-day evaluation untouched and non-blocking.
+
+## 7. Addendum — PR #11 review fixes (2026-12-04, commit after `426e502`)
+
+Addressed the single unresolved Codex P2 finding on `roleradar/providers/lever.py`
+(repeated-page detection):
+
+- **P2 (stalled traversal invisible to `repeated_cursor`).** A server that repeats a
+  nonempty page (e.g. because it stops honoring `skip`) always produced a fresh
+  cursor, so the runner's `repeated_cursor` check could not detect it and identical
+  rows would be committed until the budget/`max_pages` — possibly reported as
+  completed. Fix: the provider instance (run-scoped) now records the posting-ID set
+  of every nonempty page and raises `InvalidResponseError("repeated page: posting
+  traversal did not advance")` when a page's ID set was already returned at an
+  earlier position. The page fails (not retried), earlier committed pages are
+  preserved and the run reports **partial** — never completed on a stalled cursor.
+  Tests: `test_repeated_page_fails_the_traversal`,
+  `test_distinct_pages_do_not_trigger_the_repeated_guard` (adapter level, the
+  repeated-page fixture case from the M04B brief), and
+  `test_lever_service_run_stalled_traversal_preserves_first_page` (service level:
+  partial outcome, 1 page committed, 3 rows inserted, 0 updated, 2 requests).
+
+Re-verification after the fix (2026-12-04 UTC): 418 tests passed (3 new) on a fresh
+disposable PostgreSQL, `ruff format --check` / `ruff check` clean, `mypy` strict
+clean (39 source files). No frontend files touched.

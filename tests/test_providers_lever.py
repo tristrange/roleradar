@@ -145,6 +145,37 @@ def test_paging_uses_skip_limit_and_terminates_on_empty_page() -> None:
     assert skips == ["0", "3", "4"] and limits == ["3", "3", "3"]
 
 
+def test_repeated_page_fails_the_traversal() -> None:
+    """A server that repeats a nonempty page (ignoring `skip`) must fail the
+    page, not commit the same rows behind a fresh cursor (PR #11 review)."""
+    provider, _ = make_provider()
+    body = load_fixture("lever", "page1.json")
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return json_response(body)  # same page for every skip
+
+    client = make_client(httpx.MockTransport(handler))
+    page1 = provider.fetch_page(client, scope(), None, 3)
+    assert page1.next_position == "3"
+    with pytest.raises(InvalidResponseError, match="repeated page"):
+        provider.fetch_page(client, scope(), "3", 3)
+    assert [r.url.params.get("skip") for r in requests] == ["0", "3"]
+
+
+def test_distinct_pages_do_not_trigger_the_repeated_guard() -> None:
+    provider, _ = make_provider()
+    pages = {"0": load_fixture("lever", "page1.json"), "3": load_fixture("lever", "page2.json")}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response(pages[request.url.params.get("skip", "0")])
+
+    client = make_client(httpx.MockTransport(handler))
+    assert provider.fetch_page(client, scope(), None, 3).next_position == "3"
+    assert provider.fetch_page(client, scope(), "3", 3).next_position == "4"
+
+
 def test_empty_first_page_is_valid_zero_match() -> None:
     provider, _ = make_provider()
     page = provider.fetch_page(
