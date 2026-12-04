@@ -48,7 +48,7 @@ from pathlib import Path
 from roleradar.catalog.geo import area_match_hit
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.3-2026-12-04"
+RULES_VERSION = "m06a.4-2026-12-04"
 PROFILE_VERSION = 1
 
 
@@ -552,13 +552,14 @@ def classify_geography(
 
 
 def classify_technical(title: str, terms: Sequence[str]) -> tuple[str, ...]:
-    """Literal technology signals from the title only, with word boundaries
-    (so "java" does not match "javascript"). No tags exist in the catalog, so
-    anything not literally present in the title is unknown — never fabricated.
-    Returns the matched literal terms."""
+    """Literal technology signals from the title only, with token-edge
+    lookarounds (so "java" does not match "javascript", while
+    punctuation-bearing terms like "c++", "c#" or ".net" still match at token
+    edges). No tags exist in the catalog, so anything not literally present in
+    the title is unknown — never fabricated. Returns the matched literal terms."""
     matched: list[str] = []
     for term in terms:
-        if re.search(rf"\b{re.escape(term)}\b", title, re.IGNORECASE):
+        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", title, re.IGNORECASE):
             matched.append(term)
     return tuple(matched)
 
@@ -693,10 +694,20 @@ def assess_vacancy(
     # additionally requires a PREFERRED geography (in-area workplace or
     # confirmed Denmark-eligible remote), so unresolved remote eligibility
     # never reads as a strong recommendation.
-    sen_ok = sen_rank < len(profile.seniority_preferred) + len(profile.seniority_accepted)
-    emp_ok = emp_rank < len(profile.employment_preferred) + len(profile.employment_accepted)
-    geo_preferred = geo_rank < len(profile.geography_preferred)
-    occ_preferred = occ_rank < len(profile.role_families_preferred)
+    # Acceptance is tier MEMBERSHIP, not a rank threshold: a value is
+    # acceptable iff it is in the profile's preferred or accepted list, so an
+    # explicitly discouraged value can never satisfy these checks regardless
+    # of how many values share a tier.
+    sen_ok = (
+        seniority.value in profile.seniority_preferred
+        or seniority.value in profile.seniority_accepted
+    )
+    emp_ok = (
+        employment.value in profile.employment_preferred
+        or employment.value in profile.employment_accepted
+    )
+    geo_preferred = geography.value in profile.geography_preferred
+    occ_preferred = family.value in profile.role_families_preferred
     if family == RoleFamily.NOT_ENGINEERING or geography == GeographySignal.REMOTE_INELIGIBLE:
         suitability = "low"
     elif occ_preferred and sen_ok and emp_ok and geo_preferred:

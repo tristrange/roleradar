@@ -163,6 +163,38 @@ def test_occupation_word_boundaries() -> None:
     assert classify_technical("HTML Developer", ["ml"]) == ()
 
 
+def test_technical_punctuation_bearing_terms_match_at_token_edges() -> None:
+    # Codex P2: terms like c++, c#, .net must match at token edges; the
+    # java-vs-javascript protection must be preserved.
+    terms = ["c++", "c#", ".net", "java"]
+    assert classify_technical("C++ Software Developer", terms) == ("c++",)
+    assert classify_technical("C# Developer", terms) == ("c#",)
+    assert classify_technical(".NET Developer", terms) == (".net",)
+    assert classify_technical("Javascript Developer", terms) == ()
+    # The term ".net" requires no word char before the dot, so it does NOT
+    # match inside "ASP.NET":
+    assert classify_technical("ASP.NET Core Developer", [".net"]) == ()
+
+
+def test_suitability_uses_tier_membership_not_rank_thresholds() -> None:
+    # Codex P2: with accepted = ["early", "unknown"] and discouraged =
+    # ["senior"] (no preferred), a discouraged senior value must NOT satisfy
+    # the seniority acceptance check even though tier ranks are shared.
+    profile = PreferenceProfile(
+        role_families_preferred=("software",),
+        seniority_accepted=("early", "unknown"),
+        seniority_discouraged=("senior",),
+        employment_preferred=("full_time",),
+        employment_accepted=("unknown",),
+        geography_preferred=("local_area",),
+        source="file",
+    )
+    senior = assess_vacancy(item(1, "Senior Software Engineer", "Full-time"), profile, AREA)
+    plain = assess_vacancy(item(2, "Software Engineer", "Full-time"), profile, AREA)
+    assert senior.suitability != "strong"  # seniority discouraged -> not strong
+    assert plain.suitability == "strong"
+
+
 # ---------------------------------------------------------------------------
 # Seniority: explicit markers vs genuinely unknown; conflicts abstain.
 # ---------------------------------------------------------------------------

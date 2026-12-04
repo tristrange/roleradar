@@ -10,7 +10,7 @@ scheduler remains stopped; the seven-day operational evaluation is untouched.
 ## 1. Implementation summary
 
 - **`roleradar/catalog/ranking.py`** (new): the versioned bilingual
-  (English/Danish) rule set (`RULES_VERSION = "m06a.3-2026-12-04"`), the five
+  (English/Danish) rule set (`RULES_VERSION = "m06a.4-2026-12-04"`), the five
   independent classification dimensions, the transparent lexicographic
   ordering key, the suitability/uncertainty labels, and the private
   `PreferenceProfile` loader/validator (`load_profile`, version 1).
@@ -165,7 +165,14 @@ eligible-remote) was remeasured, not assumed.
   (iii) equally accepted profile values now share one rank, so the neutral
   profile leaves dimensions fully inert instead of imposing enum order. The
   same frozen clock, candidate set, profile and review labels were re-run
-  under v3: all reported metrics are unchanged (table above is v3). No
+  under v3: all reported metrics are unchanged. A second automated review pass
+  then fixed two more correctness issues as v4 (`m06a.4`): suitability
+  acceptance now uses profile tier membership (an explicitly discouraged
+  value can never satisfy the strong-tier checks regardless of shared ranks),
+  and technical terms match at token edges via lookarounds so
+  punctuation-bearing terms (`c++`, `c#`, `.net`) classify while
+  java-vs-javascript protection is preserved. Re-run under v4 on the same
+  frozen setup: all reported metrics are unchanged (table above is v4). No
   promotion decision is taken from this tuned comparison: the default feed
   ordering remains `newest` and switching it is explicitly deferred to the
   owner (see next steps). The untouched boundary sample (B ranks 21–40, not
@@ -209,7 +216,7 @@ owner's profile stay private.
 - `uv run ruff format --check` — 147 files already formatted, clean.
 - `uv run ruff check` — all checks passed.
 - `uv run mypy` — no issues in 47 source files (strict).
-- `uv run pytest` — **686 passed** (591 pre-existing + 95 new M06A cases) against
+- `uv run pytest` — **688 passed** (591 pre-existing + 97 new M06A cases) against
   the disposable migrated PostgreSQL (`roleradar_test`).
 - Frontend: `npm run typecheck` clean; `npm test` **43 passed**; `npm run build`
   production build succeeds.
