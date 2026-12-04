@@ -6,6 +6,8 @@ and no request is sent once the budget is exhausted (Codex PR #3 finding).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 
@@ -56,6 +58,39 @@ def test_pacing_within_budget_sends_request_normally() -> None:
     clock.advance(1.0)
     gate.respect()  # waits 4s, budget still has ~85s left: no error
     assert clock.slept == [4.0]
+
+
+def test_last_attempt_recorded_tracks_the_ledger_record_boundary() -> None:
+    """M04E closeout (PR #14 review): the gate exposes whether the most
+    recent respect() actually RECORDED the outgoing request — the dispatch
+    boundary (record happens just before sending) — so callers never infer
+    dispatch from an exception type. A RunBudgetExceededError raised during
+    pacing is raised BEFORE recording and must read False."""
+    clock = FakeClock()
+    recorded = 0
+    gate = MinIntervalGate(60.0, sleep=clock.sleep, monotonic=clock.monotonic)
+
+    def record() -> None:
+        nonlocal recorded
+        recorded += 1
+
+    gate.set_pacing_hooks(
+        persisted_last=lambda: None,
+        window_wait=lambda: 0.0,
+        record=record,
+        now=lambda: datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    assert gate.last_attempt_recorded() is False
+    gate.respect()  # sends: records first
+    assert recorded == 1
+    assert gate.last_attempt_recorded() is True
+    # budget exhausted during pacing: raises BEFORE recording -> refusal
+    gate.set_remaining_budget(lambda: 0.0)
+    clock.advance(1.0)
+    with pytest.raises(RunBudgetExceededError):
+        gate.respect()
+    assert recorded == 1  # nothing new was recorded
+    assert gate.last_attempt_recorded() is False
 
 
 def test_request_timeout_accounts_for_elapsed_pacing_wait(

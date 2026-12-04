@@ -285,6 +285,11 @@ class LiveLookupResult(BaseModel):
     only — never messages, payloads, IDs or raw exceptions), "cooldown"
     (pacing or provider embargo; zero dispatch; sanitized
     `retry_after_seconds`), "busy" (another writer holds the shared lock).
+
+    `dispatched`: True when the single page attempt was actually sent and
+    charged to the shared request ledger exactly once; False for refusals
+    that sent zero requests (cooldown, busy, and the error kinds
+    `accounting_unavailable` / `binding_conflict`).
     """
 
     status: Literal["ok", "empty", "error", "cooldown", "busy"]
@@ -298,3 +303,6 @@ class LiveLookupResult(BaseModel):
     bounded: bool = False
     error_kind: str | None = None
     retry_after_seconds: float | None = None
+    # True = dispatched and accounted for (charged once); False = refused
+    # before dispatch with zero requests.
+    dispatched: bool = False

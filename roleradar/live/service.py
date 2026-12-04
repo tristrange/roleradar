@@ -42,7 +42,30 @@ reviewed allowlist only (`[live_lookup].allow`, validated at config load):
   supplies only a source key — URLs are resolved server-side from the
   registry-validated config (base_url origin + registered tenant), so
   caller-supplied URLs, cross-origin dispatch and unapproved redirects are
-  impossible (the adapter also refuses to follow redirects).
+  impossible (the adapter also refuses to follow redirects). The configured
+  board is additionally validated against its DURABLE board binding (read-only
+  `verify_board_bindings`, ADR 0006) before dispatch: a conflicting namespace
+  is rejected with zero requests, and a transient lookup never creates or
+  modifies board bindings.
+- **Sanitized refusals vs dispatched attempts.** Every outcome carries a
+  `dispatched` flag: refusals (cooldown, busy, `accounting_unavailable`,
+  `binding_conflict`) send zero requests; a dispatched attempt is one the
+  pacing gate actually RECORDED in the ledger just before sending, charged
+  exactly once — the flag is read from the gate (`last_attempt_recorded()`),
+  never inferred from the exception type, so a `RunBudgetExceededError`
+  raised during pacing (budget consumed before recording/sending) is
+  correctly a refusal with zero dispatch. Preflight pacing reads
+  (`pacing_wait`) are inside the same closed-gate handling as the dispatch
+  itself: a ledger failure at any point returns a sanitized
+  `accounting_unavailable` with zero dispatch.
+- **Retry-After embargo persistence (reviewed, deliberately unchanged).** The
+  in-memory embargo is runtime-only by design: after a restart the durable
+  ledger pacing (minimum interval + rolling window, shared request group)
+  still holds across restarts, and a fresh 429 re-establishes the embargo.
+  Before broader live-source adoption, decide whether a SANITIZED durable
+  embargo (group key + embargo-until timestamp only — never response strings
+  or IDs) is needed; this pilot does not persist it, to avoid expanding
+  persistence for a single-group pilot.
 """
 
 from __future__ import annotations
@@ -56,6 +79,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from roleradar.catalog.planner import MatchingConfig
 from roleradar.config import (
@@ -80,13 +104,21 @@ from roleradar.domain import (
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.providers.base import (
+    MinIntervalGate,
     Provider,
     build_provider,
     install_pacing_hooks,
     is_http_url,
     pacing_wait,
 )
-from roleradar.registry import VENDOR_PROFILES, BoardEntry, BoardRegistry, parse_posting_url
+from roleradar.registry import (
+    VENDOR_PROFILES,
+    BoardEntry,
+    BoardRef,
+    BoardRegistry,
+    parse_posting_url,
+    verify_board_bindings,
+)
 
 __all__ = [
     "LiveBoardView",
@@ -155,6 +187,15 @@ class LiveLookupOutcome:
     - "cooldown" — pacing or a provider embargo: zero dispatch,
                    `retry_after_seconds` is a sanitized retry time
     - "busy"     — another writer (lookup or ingestion) holds the lock
+
+    `dispatched` distinguishes refusals from dispatched attempts: False for
+    every outcome that sent zero requests (cooldown, busy, and the error
+    kinds `accounting_unavailable` / `binding_conflict`, plus any failure
+    raised before the pacing gate recorded the attempt), True when the one
+    page attempt was actually sent and charged to the shared request ledger
+    exactly once (success, empty, and all dispatched failure kinds). The
+    flag is tracked via the gate's ledger record — not inferred from the
+    exception type.
     """
 
     status: str
@@ -168,6 +209,7 @@ class LiveLookupOutcome:
     bounded: bool
     error_kind: str | None
     retry_after_seconds: float | None
+    dispatched: bool = False
 
 
 def normalize_page(
@@ -303,6 +345,21 @@ class LiveLookupService:
     def _lookup_locked(
         self, cfg: SourceConfig, board: BoardEntry, credit: tuple[str, str, str]
     ) -> LiveLookupOutcome:
+        # Refusal before any network dispatch: the configured live board must
+        # agree with its durable binding (read-only registry verification,
+        # ADR 0006). A transient lookup NEVER creates or modifies bindings;
+        # a conflicting namespace is rejected with zero requests.
+        try:
+            if not self._binding_consistent(cfg, board):
+                return self._outcome(
+                    "error", credit, looked_up_at=None, error_kind="binding_conflict"
+                )
+        except SQLAlchemyError:
+            # The durable bindings cannot be verified: closed gate, zero dispatch.
+            return self._outcome(
+                "error", credit, looked_up_at=None, error_kind="accounting_unavailable"
+            )
+
         now0 = self._now()
         host = host_of_url(cfg.base_url)
         groups = _groups_for_host(self._request_groups, host)
@@ -342,7 +399,15 @@ class LiveLookupService:
         if callable(set_budget):
             set_budget(lambda: deadline - self._monotonic())
 
-        wait = pacing_wait(provider)
+        try:
+            # Preflight pacing read (ledger-backed): inside the same
+            # closed-gate handling as the dispatch — a ledger failure here
+            # returns a sanitized accounting_unavailable with ZERO dispatch.
+            wait = pacing_wait(provider)
+        except SQLAlchemyError:
+            return self._outcome(
+                "error", credit, looked_up_at=None, error_kind="accounting_unavailable"
+            )
         if wait > 0:
             # Cooldown (source interval, rolling window or shared group):
             # return promptly with ZERO dispatch and a sanitized retry time.
@@ -379,22 +444,51 @@ class LiveLookupService:
                 looked_up_at=self._now(),
                 error_kind="throttled",
                 retry_after=exc.retry_after,
+                dispatched=self._dispatch_reached(provider),
             )
         except RunBudgetExceededError:
-            return self._outcome("error", credit, looked_up_at=self._now(), error_kind="timeout")
+            # Raised both during pacing (BEFORE the gate records/sends — a
+            # refusal with zero dispatch) and while consuming the response
+            # (after record/send — dispatched and charged). The gate's
+            # recorded flag distinguishes the two.
+            return self._outcome(
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="timeout",
+                dispatched=self._dispatch_reached(provider),
+            )
         except PermanentRequestError:
             return self._outcome(
-                "error", credit, looked_up_at=self._now(), error_kind="permanent_request"
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="permanent_request",
+                dispatched=self._dispatch_reached(provider),
             )
         except InvalidResponseError:
             return self._outcome(
-                "error", credit, looked_up_at=self._now(), error_kind="invalid_response"
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="invalid_response",
+                dispatched=self._dispatch_reached(provider),
             )
         except TransportError:
-            return self._outcome("error", credit, looked_up_at=self._now(), error_kind="transport")
+            return self._outcome(
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="transport",
+                dispatched=self._dispatch_reached(provider),
+            )
         except FetchError as exc:
             return self._outcome(
-                "error", credit, looked_up_at=self._now(), error_kind=exc.kind[:50]
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind=exc.kind[:50],
+                dispatched=self._dispatch_reached(provider),
             )
         except Exception as exc:
             # Unexpected adapter error, contained at the provider boundary:
@@ -405,6 +499,7 @@ class LiveLookupService:
                 credit,
                 looked_up_at=self._now(),
                 error_kind=f"adapter_error:{type(exc).__name__}"[:50],
+                dispatched=self._dispatch_reached(provider),
             )
         finally:
             # Operational ledger retention also runs while scheduled
@@ -431,7 +526,40 @@ class LiveLookupService:
             bounded=bounded,
             error_kind=None,
             retry_after_seconds=None,
+            dispatched=self._dispatch_reached(provider),
         )
+
+    def _dispatch_reached(self, provider: Provider) -> bool:
+        """Whether the accounting/dispatch boundary was actually reached for
+        the attempt: the pacing gate records in the ledger JUST BEFORE
+        sending, so a recorded attempt is exactly a dispatched-and-accounted
+        one. A `RunBudgetExceededError` raised during pacing (budget consumed
+        before recording) or any other pre-send adapter failure leaves the
+        flag False — a refusal with zero dispatch, never reported as charged.
+        Providers without a pacing gate: any fetch error means an attempt was
+        made."""
+        gate = getattr(provider, "_gate", None)
+        if isinstance(gate, MinIntervalGate):
+            return gate.last_attempt_recorded()
+        return True
+
+    def _binding_consistent(self, cfg: SourceConfig, board: BoardEntry) -> bool:
+        """Read-only check that the configured live board agrees with its
+        durable binding (ADR 0006): the registry entry for the source's
+        namespace must match the persisted `board_bindings` row (when one
+        exists), the namespace must not carry collected data without a
+        binding, and no durable binding for another provider may sit on the
+        namespace. Never writes: the session is only read and rolled back.
+        """
+        namespace = board.namespace
+        ref = BoardRef.from_entry(board)
+        source_vendor = self._matching.source_vendors.get(cfg.source_key)
+        with Session(self._engine) as session:
+            conflicts = verify_board_bindings(
+                session, {namespace: ref}, {cfg.source_key: source_vendor}
+            )
+            session.rollback()  # read-only verification: nothing is written
+        return not any(conflict[0] == namespace for conflict in conflicts)
 
     def _link_validator(self, board: BoardEntry) -> Callable[[str | None, str], str | None]:
         """Only validated, actionable original HTTPS posting/apply links.
@@ -468,6 +596,7 @@ class LiveLookupService:
         looked_up_at: datetime | None,
         error_kind: str | None = None,
         retry_after: float | None = None,
+        dispatched: bool = False,
     ) -> LiveLookupOutcome:
         return LiveLookupOutcome(
             status=status,
@@ -481,6 +610,7 @@ class LiveLookupService:
             bounded=False,
             error_kind=error_kind,
             retry_after_seconds=retry_after,
+            dispatched=dispatched,
         )
 
 
