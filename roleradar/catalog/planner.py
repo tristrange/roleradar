@@ -132,6 +132,10 @@ class MatchingConfig:
     ats_profiles: tuple[PostingHostProfile, ...] = ()
     # None means every source is matchable; otherwise only these source keys.
     matchable_sources: frozenset[str] | None = None
+    # Source keys explicitly excluded from automatic matching (auto_match =
+    # false while their source entry exists). Persisted board bindings never
+    # re-add these (ADR 0006 preservation respects explicit exclusions).
+    non_matchable_sources: frozenset[str] = frozenset()
     # Registered board bindings: namespace -> BoardRef (config registry; the
     # planner merges the durable persisted bindings over these).
     boards: Mapping[str, BoardRef] = field(default_factory=dict)
@@ -139,6 +143,10 @@ class MatchingConfig:
     board_index: Mapping[tuple[str, str, str], str] = field(default_factory=dict)
     # Explicit upstream-claim decoders (per aggregator + vendor).
     upstream_decoders: tuple[UpstreamClaimDecoder, ...] = ()
+    # Configured source key -> ATS vendor served by that source's provider
+    # kind (None for non-ATS sources). Validated against durable board
+    # bindings under the writer lock before any request or write (ADR 0006).
+    source_vendors: Mapping[str, str | None] = field(default_factory=dict)
 
     def resolve_board(self, vendor: str, region: str, tenant: str) -> str | None:
         """The one registered namespace for (vendor, region, tenant), if any."""
@@ -164,12 +172,21 @@ class MatchingConfig:
         A persisted binding is authoritative for its namespace, so pausing,
         blocking, retiring or removing a board from the config never changes
         identity resolution of its already-collected data (ADR 0006).
+
+        A retained board also keeps its MATCHING eligibility when its fetch
+        config (source entry) was removed: persisted namespaces stay matchable
+        unless they are explicitly excluded (auto_match = false). Matching
+        eligibility is therefore preserved separately from fetch configuration.
         """
         persisted = persisted_board_refs(session)
         if not persisted:
             return self
         boards, index = merge_persisted_boards(self.boards, persisted)
-        return replace(self, boards=boards, board_index=index)
+        matchable = self.matchable_sources
+        if matchable is not None:
+            retained = frozenset(persisted) - self.non_matchable_sources
+            matchable = frozenset(matchable | retained)
+        return replace(self, boards=boards, board_index=index, matchable_sources=matchable)
 
 
 @dataclass(frozen=True, order=True)

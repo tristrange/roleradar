@@ -564,6 +564,13 @@ def matching_config(config: Config) -> MatchingConfig:
         board_index=index,
         upstream_decoders=decoders,
         matchable_sources=matchable_sources(config),
+        non_matchable_sources=frozenset(
+            key for key, source in config.sources.items() if not source.auto_match
+        ),
+        source_vendors={
+            key: ADAPTER_KIND_VENDORS.get(source.provider_kind)
+            for key, source in config.sources.items()
+        },
     )
 
 

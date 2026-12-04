@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -275,7 +276,7 @@ def test_fake_clock_smoke_current_and_proposed_counts(
     assert by_key["freehire"].status == "ran"  # due source outside Ashby serviced
     assert by_key["himalayas"].status == "ran"
     # group pacing: the two Ashby board requests are >= 60s apart (fake clock)
-    ashby_reqs = [r for r in requests if "api.ashbyhq.com" in str(r.url)]
+    ashby_reqs = [r for r in requests if urlsplit(str(r.url)).hostname == "api.ashbyhq.com"]
     assert len(ashby_reqs) == 3  # teton + pandektes (429 attempt + retry)
     ledger_times = sorted(
         row[0] for row in _ledger_rows(session_factory) if row[1] == "ashby-posting-api"
@@ -308,7 +309,7 @@ def test_fake_clock_smoke_current_and_proposed_counts(
     # with zero new requests
     n_requests = len(requests)
     _code2, passes2 = run_pass(engine, http_budgets, config, clock, requests, mc)
-    ashby_reqs_after = [r for r in requests if "api.ashbyhq.com" in str(r.url)]
+    ashby_reqs_after = [r for r in requests if urlsplit(str(r.url)).hostname == "api.ashbyhq.com"]
     assert len(ashby_reqs_after) == 3  # no new ashby requests
     by_key2 = {p.source_key: p for p in passes2}
     assert by_key2["ashby-teton"].status == "cadence-skip"

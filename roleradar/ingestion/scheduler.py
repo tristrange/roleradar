@@ -112,7 +112,7 @@ def run_all_pass(
         # mutation (and before the policies upsert below).
         session = session_factory()
         try:
-            sync_board_bindings(session, matching.boards, now())
+            sync_board_bindings(session, matching.boards, now(), matching.source_vendors)
             session.commit()
         except BoardBindingConflictError:
             session.rollback()

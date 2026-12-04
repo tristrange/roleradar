@@ -101,7 +101,7 @@ def test_example_config_loads_and_validates() -> None:
     # the ashby shared request group keeps the 60s minimum
     group = next(g for g in config.request_groups if g.name == "ashby-posting-api")
     assert group.min_request_interval_seconds == 60.0
-    assert "api.ashbyhq.com" in group.hosts
+    assert any(host == "api.ashbyhq.com" for host in group.hosts)
 
 
 def test_valid_minimal_registry_loads(tmp_path: Path) -> None:

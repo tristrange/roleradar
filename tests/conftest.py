@@ -239,12 +239,22 @@ def registry_mc(
     hosts: frozenset[str] | None = None,
     boards: tuple[BoardRef, ...] | None = None,
     matchable: frozenset[str] | None = None,
+    non_matchable: frozenset[str] = frozenset(),
+    source_vendors: dict[str, str | None] | None = None,
     canonical=None,
     decoders=("freehire:ashby",),
 ) -> MatchingConfig:
     """A registry-based MatchingConfig for tests (ADR 0006).
 
     `decoders` entries are "<aggregator>:<vendor>" upstream-claim decoders.
+
+    Production `matching_config()` derives `matchable` from the configured
+    source entries (`auto_match`) and `source_vendors` from each source's
+    provider kind; tests that simulate config edits (e.g. a removed source
+    entry) should pass explicit `matchable`/`non_matchable`/`source_vendors`
+    so the persisted-binding merge is actually exercised. By default
+    `source_vendors` is derived from `boards` (one source per board, same
+    vendor).
     """
     from roleradar.catalog.planner import MatchingConfig, UpstreamClaimDecoder
     from roleradar.registry import VENDOR_PROFILES
@@ -266,6 +276,9 @@ def registry_mc(
         )
         for entry in decoders
     )
+    vendors = (
+        source_vendors if source_vendors is not None else {b.namespace: b.vendor for b in boards}
+    )
     return MatchingConfig(
         provider_hosts=host_set,
         canonical_url_patterns=canonical,
@@ -274,4 +287,6 @@ def registry_mc(
         board_index=make_board_index(boards),
         upstream_decoders=dec,
         matchable_sources=matchable,
+        non_matchable_sources=frozenset(non_matchable),
+        source_vendors=vendors,
     )

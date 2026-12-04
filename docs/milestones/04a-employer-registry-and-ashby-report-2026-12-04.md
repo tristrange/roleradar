@@ -215,3 +215,54 @@ evidence; title-screened candidates are NOT confirmed suitable vacancies.
 - Outstanding for M04B per the brief: Greenhouse/Lever production mappings,
   Teamtailor/Workday integrations, broad geo changes, employer discovery,
   description storage — all non-goals here and untouched.
+
+## 10. Addendum — PR #10 review fixes (2026-12-04, commit after `ad2efe2`)
+
+Addressed all seven unresolved review threads on PR #10:
+
+- **Codex P1 (`roleradar/config.py` — replacement providers vs durable
+  bindings).** The config-time check only examined boards still present in
+  `[[boards]]`, and `_conflicts()` likewise, so a source reusing a
+  durably-bound namespace for a different provider kind (e.g. a non-ATS
+  source named `ashby-teton` after the board entry was removed) could write
+  into collected evidence. Fix: `MatchingConfig.source_vendors` (source key →
+  ATS vendor of its provider kind, `None` for non-ATS) is now assembled by
+  `matching_config()` and validated against **all** `board_bindings` rows by
+  `source_binding_conflicts()` inside `sync_board_bindings` /
+  `verify_board_bindings`, which run under the writer lock before any provider
+  request or catalog mutation on every mutating path (service run,
+  `run_all_pass`, retention, reconcile-matches, matches CLI, `boards verify`).
+  A mismatch raises `BoardBindingConflictError` (CLI exit 2) with an
+  actionable message; `boards verify` reports it read-only. Tests:
+  `test_source_reuse_of_bound_namespace_rejected_before_writes`,
+  `test_service_run_fails_before_any_request_on_source_reuse` (zero requests,
+  no run record).
+- **Codex P2 (`roleradar/catalog/planner.py` — match eligibility of restored
+  durable boards).** `matchable_sources` was built only from remaining source
+  entries, so removing a board's source entry dropped its posting keys and
+  split groups/removed match edges on the next plan. Fix:
+  `MatchingConfig.non_matchable_sources` (sources with `auto_match = false`)
+  is assembled alongside `matchable_sources`, and `with_persisted_boards()`
+  now keeps every persisted namespace matchable unless explicitly excluded.
+  Matching eligibility is thus preserved separately from fetch configuration.
+  The `registry_mc()` test helper gained `non_matchable`/`source_vendors`
+  parameters, and the removal test now passes a production-like explicit
+  `matchable` set so the merge is actually exercised. Tests:
+  `test_removing_board_from_config_preserves_evidence_and_obligations`
+  (updated), `test_explicit_matching_exclusion_wins_over_persisted_binding`.
+- **CodeQL 5-7 (`py/incomplete-url-substring-sanitization` in
+  `tests/test_m04a_ops.py` and `tests/test_m04a_registry.py`).** Replaced
+  substring URL checks with host-anchored comparison
+  (`urlsplit(str(r.url)).hostname == "api.ashbyhq.com"`) and explicit host
+  equality over the request-group host list.
+- **CodeQL 3-4 (`py/clear-text-logging-sensitive-data` at
+  `roleradar/cli.py` in `boards list`).** False positives of CodeQL's
+  name heuristic (`maybePrivate` matches any identifier containing
+  "employer"): the printed values are public registry metadata (employer
+  keys, display names, board tenants), not personal data. Dismissed as
+  false positive with this rationale on the alert threads; renaming the
+  domain vocabulary ("employer registry", ADR 0006) was rejected as worse.
+
+Re-verification after the fixes (2026-12-04 UTC): 380 tests passed
+(3 new), `ruff format --check` / `ruff check` clean, `mypy` strict clean
+(38 source files). No frontend files were touched in this round.

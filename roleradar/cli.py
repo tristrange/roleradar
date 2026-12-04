@@ -84,6 +84,8 @@ from roleradar.providers.base import build_provider
 from roleradar.registry import (
     BoardBindingConflictError,
     conflict_message,
+    source_binding_conflicts,
+    source_conflict_message,
     sync_board_bindings,
     verify_board_bindings,
 )
@@ -455,7 +457,7 @@ def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
                 # M04A: validate durable board bindings before any catalog
                 # mutation (a populated-namespace conflict exits 2 here).
                 try:
-                    sync_board_bindings(session, mc.boards, now)
+                    sync_board_bindings(session, mc.boards, now, mc.source_vendors)
                 except BoardBindingConflictError as exc:
                     session.rollback()
                     print(f"error: {exc}", file=sys.stderr)
@@ -575,7 +577,7 @@ def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
             try:
                 now = datetime.now(UTC)
                 try:
-                    sync_board_bindings(session, mc.boards, now)
+                    sync_board_bindings(session, mc.boards, now, mc.source_vendors)
                 except BoardBindingConflictError as exc:
                     session.rollback()
                     print(f"error: {exc}", file=sys.stderr)
@@ -630,7 +632,7 @@ def _cmd_matches(config: Config, args: argparse.Namespace) -> int:
                 try:
                     now = datetime.now(UTC)
                     try:
-                        sync_board_bindings(session, mc.boards, now)
+                        sync_board_bindings(session, mc.boards, now, mc.source_vendors)
                     except BoardBindingConflictError as exc:
                         session.rollback()
                         print(f"error: {exc}", file=sys.stderr)
@@ -786,6 +788,7 @@ def _cmd_boards(config: Config, args: argparse.Namespace) -> int:
         try:
             with IngestionLock(engine), factory() as session:
                 conflicts = verify_board_bindings(session, mc.boards)
+                source_conflicts = source_binding_conflicts(session, mc.source_vendors)
                 bound_rows = {
                     row.namespace: (row.populated, row.rule_version)
                     for row in session.execute(select(BoardBinding)).scalars()
@@ -810,6 +813,9 @@ def _cmd_boards(config: Config, args: argparse.Namespace) -> int:
         )
     if conflicts:
         print(conflict_message(conflicts), file=sys.stderr)
+    if source_conflicts:
+        print(source_conflict_message(source_conflicts), file=sys.stderr)
+    if conflicts or source_conflicts:
         return 2
     print("boards verify: OK — reviewed registry matches the durable bindings")
     return 0

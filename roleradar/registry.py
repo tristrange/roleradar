@@ -629,11 +629,64 @@ def conflict_message(conflicts: list[tuple[str, tuple[str, ...], tuple[str, ...]
     return "\n".join(lines)
 
 
-def verify_board_bindings(
-    session: Session, boards: Mapping[str, BoardRef]
+def source_binding_conflicts(
+    session: Session, source_vendors: Mapping[str, str | None]
 ) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
-    """Read-only conflict check (no writes). Returns the conflict list."""
-    return _conflicts(session, boards)
+    """(namespace, stored binding tuple, source vendor tuple) for every
+    configured source whose namespace already carries a durable board
+    binding for a DIFFERENT provider.
+
+    This closes the replacement hole the registry-only check cannot see: a
+    board removed from [[boards]] keeps its durable binding, so reusing that
+    namespace for another provider kind (including a non-ATS source) would
+    write unrelated provider data into collected evidence while the planner
+    still resolves the namespace through its persisted ATS binding.
+    """
+    existing = {row.namespace: row for row in session.execute(select(BoardBinding)).scalars()}
+    conflicts: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    for ns in sorted(source_vendors):
+        row = existing.get(ns)
+        if row is None:
+            continue
+        vendor = source_vendors[ns]
+        if vendor != row.vendor:
+            conflicts.append(
+                (ns, _row_tuple(row), (vendor if vendor is not None else "<non-ATS>",))
+            )
+    return conflicts
+
+
+def source_conflict_message(conflicts: list[tuple[str, tuple[str, ...], tuple[str, ...]]]) -> str:
+    lines = [
+        "source/board binding conflict: a configured source reuses a namespace that already "
+        "has a durable board binding for another provider; refusing to run before any provider "
+        "request or catalog mutation."
+    ]
+    for ns, stored, configured in conflicts:
+        lines.append(
+            f"  namespace {ns!r}: durable binding vendor={stored[0]!r} "
+            f"(tenant={stored[3]!r}); the configured source provider serves {configured[0]!r}. "
+            "Rename the source or restore the board in [[boards]]; do not write another "
+            "provider's data into a bound namespace."
+        )
+    return "\n".join(lines)
+
+
+def verify_board_bindings(
+    session: Session,
+    boards: Mapping[str, BoardRef],
+    source_vendors: Mapping[str, str | None] | None = None,
+) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """Read-only conflict check (no writes). Returns the conflict list.
+
+    With `source_vendors` (source key -> ATS vendor of its provider kind, or
+    None for non-ATS sources), also validates configured source namespaces
+    against durable bindings that are absent from the current registry.
+    """
+    conflicts = _conflicts(session, boards)
+    if source_vendors is not None:
+        conflicts = conflicts + source_binding_conflicts(session, source_vendors)
+    return conflicts
 
 
 @dataclass(frozen=True)
@@ -644,7 +697,10 @@ class BindingSyncReport:
 
 
 def sync_board_bindings(
-    session: Session, boards: Mapping[str, BoardRef], now: datetime
+    session: Session,
+    boards: Mapping[str, BoardRef],
+    now: datetime,
+    source_vendors: Mapping[str, str | None] | None = None,
 ) -> BindingSyncReport:
     """Validate-then-write sync of the reviewed registry into `board_bindings`.
 
@@ -655,11 +711,25 @@ def sync_board_bindings(
     first acquisition. Bindings absent from the current config are preserved
     (removing a board's fetch config keeps its lawful evidence and removal
     obligations).
+
+    With `source_vendors` (source key -> ATS vendor of its provider kind, or
+    None for non-ATS sources), configured source namespaces are additionally
+    validated against ALL durable bindings — including bindings whose board is
+    no longer in the registry — so a replacement provider can never write into
+    a bound namespace.
     """
     populated = populated_namespaces(session)
     conflicts = _conflicts(session, boards, populated)
-    if conflicts:
-        raise BoardBindingConflictError(conflict_message(conflicts))
+    src_conflicts = (
+        source_binding_conflicts(session, source_vendors) if source_vendors is not None else []
+    )
+    if conflicts or src_conflicts:
+        parts = []
+        if conflicts:
+            parts.append(conflict_message(conflicts))
+        if src_conflicts:
+            parts.append(source_conflict_message(src_conflicts))
+        raise BoardBindingConflictError("\n".join(parts))
     existing = {row.namespace: row for row in session.execute(select(BoardBinding)).scalars()}
     created: list[str] = []
     updated: list[str] = []

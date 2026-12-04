@@ -235,7 +235,9 @@ class IngestionService:
         """
         session = self._session_factory()
         try:
-            sync_board_bindings(session, self._matching.boards, self._now())
+            sync_board_bindings(
+                session, self._matching.boards, self._now(), self._matching.source_vendors
+            )
             session.commit()
         except BoardBindingConflictError:
             session.rollback()
