@@ -39,7 +39,7 @@ from roleradar.catalog.service import apply_page
 from roleradar.config import AvailabilitySettings, SourceConfig
 from roleradar.domain import ObservationPage, SourceObservation, StatusBatch, StatusResult, WorkMode
 from roleradar.models import ListingStatus, SourceOccurrence, Vacancy
-from tests.conftest import make_source_config
+from tests.conftest import make_source_config, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 SETTINGS = AvailabilitySettings(has_status_route=True)  # 24h verification, 7d observation
@@ -341,20 +341,7 @@ def test_linkless_vacancy_is_inspect_only_not_in_discovery(
 
 
 def _ashby_mc() -> MatchingConfig:
-    import re
-
-    return MatchingConfig(
-        provider_hosts=frozenset({"freehire.test"}),
-        ats_rules=(
-            (
-                "ashby",
-                "jobs.ashbyhq.com",
-                re.compile(
-                    r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
-                ),
-            ),
-        ),
-    )
+    return registry_mc(hosts=frozenset({"freehire.test"}))
 
 
 def test_mixed_vacancy_with_one_linked_qualifying_occurrence_stays_discoverable(

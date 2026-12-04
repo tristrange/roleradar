@@ -2,9 +2,13 @@
 
 Keyless `GET {base_url}/{board}` returns the whole board in one response, so
 one `fetch_page` returns the entire board as a single page with no continuation.
-The board name comes from `[sources.<key>.adapter] board = "..."`; the config
-key (e.g. `ashby-teton`) is the occurrence namespace because Ashby job IDs are
-unique only per board. `isListed=false` postings are direct-link-only: they are
+M04A (ADR 0006): the board binding is resolved through the typed registry —
+the source namespace must be a registered `[[boards]]` entry, `base_url` must
+equal the registry endpoint origin for the board's (vendor, family, region)
+and `adapter.board` must equal the registered tenant (both validated at config
+load); the occurrence namespace is the registered board namespace (e.g.
+`ashby-teton`) because Ashby job IDs are unique only per board.
+`isListed=false` postings are direct-link-only: they are
 excluded from the feed without counting as rejected rows, so a healthy board
 run stays `completed`, but their IDs stay in the snapshot's raw membership for
 coverage accounting (M03B).
@@ -48,6 +52,7 @@ from roleradar.providers.base import (
     transport_error,
 )
 from roleradar.providers.parsing import parse_instant, require_str
+from roleradar.registry import PostingHostProfile, parse_posting_url
 
 if TYPE_CHECKING:
     from roleradar.catalog.planner import MatchingConfig
@@ -59,10 +64,15 @@ _WORKPLACE_TYPES = {
 }
 
 # Fallback when the runner has not installed a MatchingConfig: the built-in
-# typed Ashby posting rule (same as DEFAULT_ATS_POSTING_RULES).
-_DEFAULT_ASHBY_RULE = (
-    "jobs.ashbyhq.com",
-    re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
+# typed Ashby posting-host profile (same as the registry's ashby profile).
+_DEFAULT_ASHBY_PROFILE = PostingHostProfile(
+    vendor="ashby",
+    host="jobs.ashbyhq.com",
+    region="global",
+    pattern=re.compile(
+        r"^https://jobs\.ashbyhq\.com/(?P<tenant>[a-z0-9][a-z0-9-]*)"
+        r"/(?P<id>[0-9a-fA-F-]{36})(?:/apply)?$"
+    ),
 )
 
 
@@ -107,26 +117,34 @@ class AshbyProvider:
         """Runner hook: seconds left in the run budget; pacing stays within it."""
         self._gate.set_remaining_budget(remaining)
 
-    def _ashby_rule(self) -> tuple[str, re.Pattern[str]]:
-        rules = self._mc.ats_rules if self._mc is not None else ()
-        for vendor, host, pattern in rules:
-            if vendor == "ashby":
-                return host, pattern
-        return _DEFAULT_ASHBY_RULE
+    def _ashby_profile(self) -> PostingHostProfile:
+        if self._mc is not None:
+            for profile in self._mc.ats_profiles:
+                if profile.vendor == "ashby":
+                    return profile
+        return _DEFAULT_ASHBY_PROFILE
+
+    def _expected_tenant(self) -> str:
+        """The registered board's tenant for this namespace (ADR 0006)."""
+        if self._mc is not None:
+            binding = self._mc.boards.get(self.source_key)
+            if binding is not None:
+                return binding.tenant
+        return self._board
 
     def _url_drift(self, job: dict[str, Any]) -> str | None:
         """Wrong-tenant / foreign-host evidence on one row's posting URL."""
         url = require_str(job.get("jobUrl"))
         if url is None or not is_http_url(url):
             return None  # row-level validation handles malformed URLs
-        rule_host, rule_pattern = self._ashby_rule()
+        profile = self._ashby_profile()
         host = _host_of(url)
-        if host == rule_host:
-            matched = rule_pattern.match(url)
-            # Only POSITIVE evidence counts: a URL that parses as a posting of
-            # a different tenant is wrong-tenant evidence; a non-posting path
-            # on the vendor host is not.
-            if matched is not None and matched.group("tenant") != self._board:
+        if host == profile.host:
+            parsed = parse_posting_url(profile, url)
+            # Only POSITIVE evidence counts: a URL that strictly parses as a
+            # posting of a different registered tenant is wrong-tenant
+            # evidence; a non-posting path on the vendor host is not.
+            if parsed is not None and parsed[0] != self._expected_tenant():
                 return "wrong_tenant"
             return None
         return "foreign_listing_host"

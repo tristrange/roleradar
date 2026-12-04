@@ -44,6 +44,7 @@ from roleradar.ingestion.service import (
 )
 from roleradar.models import RunOutcome
 from roleradar.providers.base import build_provider
+from roleradar.registry import BoardBindingConflictError, sync_board_bindings
 
 LogFn = Callable[[str], None]
 
@@ -105,6 +106,24 @@ def run_all_pass(
     session_factory: sessionmaker[Session] = service._session_factory
     passes: list[SourcePass] = []
     with IngestionLock(engine):
+        # M04A (ADR 0006): sync/validate the durable board bindings FIRST — a
+        # config edit that reassigns a populated namespace raises
+        # BoardBindingConflictError before any provider request or catalog
+        # mutation (and before the policies upsert below).
+        session = session_factory()
+        try:
+            sync_board_bindings(session, matching.boards, now())
+            session.commit()
+        except BoardBindingConflictError:
+            session.rollback()
+            raise
+        except SQLAlchemyError as exc:
+            session.rollback()
+            raise InfrastructureError(
+                "db", f"database failure syncing board bindings: {type(exc).__name__}"
+            ) from exc
+        finally:
+            session.close()
         # Persist the active per-source policies so retention obligations stay
         # enforceable even if a source is later removed from configuration
         # (M03B source_policies store).
@@ -270,6 +289,13 @@ def run_schedule(
         except LockBusyError as exc:
             log(f"schedule: tick {ticks} skipped: {exc}")
             code = 3
+        except BoardBindingConflictError as exc:
+            # A populated namespace's binding conflicts with the reviewed
+            # registry: a config error, not a source failure — no requests
+            # were made; surface it distinctly (exit 2).
+            log(f"schedule: tick {ticks} refused: board binding conflict (config error, exit 2)")
+            log(str(exc))
+            code = 2
         except InfrastructureError as exc:
             # The pass stopped on an infrastructure failure; surface it
             # distinctly. The loop itself continues (the next tick re-acquires

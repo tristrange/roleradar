@@ -27,7 +27,7 @@ from roleradar.catalog.service import apply_page
 from roleradar.config import RetentionPolicy, SourceConfig
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.models import ListingStatus, OccurrenceRemoval, SourceOccurrence, Vacancy
-from tests.conftest import make_source_config
+from tests.conftest import make_source_config, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 UUID1 = "11111111-1111-4111-8111-111111111111"
@@ -90,7 +90,7 @@ def seed(
             ObservationPage(observations=list(observations)),
             observed,
             source_tier=tier,
-            matching=MatchingConfig(),
+            matching=registry_mc(hosts=frozenset({"freehire.test", "jobicy.test"})),
         )
         session.commit()
 

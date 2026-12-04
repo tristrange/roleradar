@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
-from roleradar.catalog.planner import MatchingConfig, reconcile
+from roleradar.catalog.planner import reconcile
 from roleradar.catalog.service import apply_page
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.ingestion.lock import IngestionLock, LockBusyError
@@ -22,11 +22,12 @@ from roleradar.models import (
     SourceOccurrence,
     Vacancy,
 )
+from tests.conftest import GREENHOUSE_ACME_BOARD, registry_boards, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 16, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.me", "jobicy.com"})
-MC = MatchingConfig(provider_hosts=HOSTS)
+MC = registry_mc(hosts=HOSTS, boards=registry_boards(GREENHOUSE_ACME_BOARD))
 UUID1 = "11111111-1111-4111-8111-111111111111"
 
 

@@ -22,6 +22,28 @@ BASE_TOML = """
 [database]
 url = "postgresql+psycopg://u:p@127.0.0.1:5432/db"
 
+[[employers]]
+key = "teton-ai"
+display_name = "Teton AI"
+[[employers.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-links-board"
+ref = "https://www.teton.ai/company/career"
+
+[[boards]]
+namespace = "ashby-teton"
+employer = "teton-ai"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "teton"
+state = "enabled"
+snapshot_capable = true
+[[boards.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-links-board"
+ref = "https://www.teton.ai/company/career"
+
 [sources.freehire]
 kind = "freehire"
 base_url = "https://freehire.test/api"
@@ -44,7 +66,7 @@ geo = "europe,anywhere"
 
 [sources.ashby-teton]
 kind = "ashby"
-base_url = "https://ashby.test/posting-api/job-board"
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
 page_size = 100
 min_run_interval_seconds = 3600
 [sources.ashby-teton.adapter]

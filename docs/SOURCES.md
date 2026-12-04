@@ -187,7 +187,22 @@ Documentation checked 2026-12-03. M03 changes are specified in the [milestone br
 
 ## Direct employer boards
 
-The [M04 employer census](milestones/04-employer-census-2026-12-03.md) is the dated board register and expanded verification queue. It records official career links, tenant and region evidence, status, bounded Danish yield and remaining questions. The [ATS interface register](milestones/04-ats-evidence.md) documents acquisition, field contracts, pagination, limits and omission semantics. [ADR 0006](decisions/0006-employer-board-identity.md) defines the proposed runtime binding and migration.
+The [M04 employer census](milestones/04-employer-census-2026-12-03.md) is the dated board register and expanded verification queue. It records official career links, tenant and region evidence, status, bounded Danish yield and remaining questions. The [ATS interface register](milestones/04-ats-evidence.md) documents acquisition, field contracts, pagination, limits and omission semantics. [ADR 0006](decisions/0006-employer-board-identity.md) defines the runtime binding and migration, implemented in M04A (branch `feat/m04a-employer-registry-and-ashby`; report: [04a-employer-registry-and-ashby-report-2026-12-03.md](milestones/04a-employer-registry-and-ashby-report-2026-12-03.md)).
+
+### M04A runtime registry (2026-12-03)
+
+The typed registry lives in `config.example.toml` (`[[employers]]` / `[[boards]]`) and is validated at config load: unique stable employer keys, board-namespace and board-identity-tuple uniqueness in both directions, valid vendor selectors / endpoint families / regions / tenant charset, required dated evidence, and namespaced policy linkage (a board-scoped ATS source must have its namespace registered; its `base_url` and `adapter.board` must equal the registry-derived endpoint origin and tenant; only board state `enabled` may be `enabled = true`; `snapshot=complete_board` requires a snapshot-capable board). PostgreSQL table `board_bindings` (migration `0006_board_bindings`) durably binds every namespace that has collected data; bindings are immutable after acquisition, and a config edit that reassigns a populated namespace fails with an actionable diagnostic before any provider request or catalog mutation (`roleradar boards verify`, exit 2 on conflict). Identity (planner, typed ATS URLs, Freehire→Ashby upstream claims) resolves through the same registry; unregistered or unsupported claims stay inspection evidence. The generic canonical-URL fallback no longer lists ATS hosts.
+
+| Board (namespace) | Employer | State in registry | Source | M04A note |
+| --- | --- | --- | --- | --- |
+| `ashby-teton` | `teton-ai` | `enabled`, snapshot-capable | enabled, 3600 s cadence (unchanged) | Durable binding seeded by migration 0006 allowlist; M02A/M03 evidence preserved. |
+| `ashby-pandektes` | `pandektes` | `enabled`, snapshot-capable | enabled, 3600 s cadence (unchanged) | Same. |
+| `ashby-toogoodtogo` | `too-good-to-go` | `staged` (disabled-pending-approval) | `enabled = false`, 43200 s default, positive-only | Rights gate open: no recorded basis for unattended local metadata acquisition + retention yet; zero requests. |
+| `ashby-corti` | `corti` | `staged` (disabled-pending-approval) | `enabled = false`, 86400 s default (low volume), positive-only | Same rights gate; mode field absent in probe (workplace-known/mode-unknown case). |
+| `ashby-light-inc` | `light` | `lookup-only` | `enabled = false`, 86400 s | 0 core hits in the bounded probe; recheck if Danish engineering yield changes. |
+| — | `pleo` | employer only, NO board | none | Association with Ashby `pleo` UNVERIFIED (custom career-page posting IDs differ from the board); revisit only with a current employer-controlled apply link or same-post ID. |
+
+The shared `ashby-posting-api` request group keeps the 60 s minimum interval across all Ashby boards; the per-source run budget stays 90 s. Newly approved boards default to 12 h (43200 s) cadence, 24 h (86400 s) for low-volume boards; the 7-day observation freshness policy tolerates these cadences and one missed pass. Greenhouse/Lever vendor profiles are registered for M04B compatibility but have no adapter: their registry entries can never be enabled and their upstream claims stay inert.
 
 | Priority | Candidate and adoption rule |
 | --- | --- |

@@ -7,14 +7,12 @@ operational audit metadata is preserved. ADR 0004 / M03 brief.
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
 from roleradar.api.app import create_app
-from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import (
     REASON_PROVIDER_CLOSED,
     REASON_PROVIDER_EXPIRED,
@@ -32,22 +30,16 @@ from roleradar.models import (
     Vacancy,
     VacancyState,
 )
+from tests.conftest import GREENHOUSE_ACME_BOARD, registry_boards, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 15, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.me", "jobicy.com", "himalayas.app", "jobs.ashbyhq.com"})
-ASHBY_ATS = (
-    (
-        "ashby",
-        "jobs.ashbyhq.com",
-        re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
-    ),
-)
 # Himalayas excluded from automatic matching (auto_match = false in config).
-MC = MatchingConfig(
-    provider_hosts=HOSTS,
-    ats_rules=ASHBY_ATS,
-    matchable_sources=frozenset({"ashby-teton", "freehire", "jobicy"}),
+MC = registry_mc(
+    hosts=HOSTS,
+    boards=registry_boards(GREENHOUSE_ACME_BOARD),
+    matchable=frozenset({"ashby-teton", "freehire", "jobicy"}),
 )
 
 HIM_URL = "https://himalayas.app/job/secret-posting-123"
@@ -496,7 +488,9 @@ def test_read_projection_built_from_visible_claims_only_pr7_p1(engine, session_f
     """PR #7 P1: an expired restricted occurrence must not leak through the
     cached read projection. The detail response is re-resolved from surviving
     VISIBLE claims; with none left it is an explicit content-free result."""
-    mc_all = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)  # all matchable at ingest
+    mc_all = registry_mc(
+        hosts=HOSTS, boards=registry_boards(GREENHOUSE_ACME_BOARD)
+    )  # all matchable at ingest
     expired_him = SourceObservation(
         external_id=HIM_URL,
         title="Restricted Title",

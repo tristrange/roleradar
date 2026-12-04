@@ -14,13 +14,13 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from roleradar.catalog.planner import (
-    MatchingConfig,
     OccKey,
     reconcile,
     reject_pair,
@@ -35,11 +35,14 @@ from roleradar.models import (
     VacancyAlias,
     VacancyState,
 )
-from tests.conftest import make_source_config
+from tests.conftest import GREENHOUSE_ACME_BOARD, make_source_config, registry_boards, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 UUID1 = "11111111-1111-4111-8111-111111111111"
-MC = MatchingConfig()
+MC = registry_mc(
+    boards=registry_boards(GREENHOUSE_ACME_BOARD),
+    canonical=(re.compile(r"^https://acme-careers\.example\.com/jobs/\d+$"),),
+)
 
 
 def seed(session_factory: sessionmaker, source_key: str, observations, tier: int = 1) -> None:
@@ -196,8 +199,8 @@ def test_match_evidence_refreshes_when_underlying_evidence_changes(
     session_factory: sessionmaker,
 ) -> None:
     # Two freehire occurrences linked by an identical canonical listing URL.
-    url_v1 = "https://boards.greenhouse.io/acme/jobs/111"
-    url_v2 = "https://boards.greenhouse.io/acme/jobs/222"
+    url_v1 = "https://acme-careers.example.com/jobs/111"
+    url_v2 = "https://acme-careers.example.com/jobs/222"
     seed(
         session_factory,
         "freehire",

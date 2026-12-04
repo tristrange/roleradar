@@ -13,7 +13,6 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
-from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention
 from roleradar.catalog.service import apply_page
 from roleradar.config import (
@@ -48,11 +47,17 @@ from roleradar.models import (
     VacancyState,
 )
 from roleradar.providers.freehire import FreehireProvider
-from tests.conftest import FakeClock, load_fixture
+from tests.conftest import (
+    GREENHOUSE_ACME_BOARD,
+    FakeClock,
+    load_fixture,
+    registry_boards,
+    registry_mc,
+)
 
 NOW0 = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.test", "slow.test", "jobicy.test"})
-MC = MatchingConfig(provider_hosts=HOSTS)
+MC = registry_mc(hosts=HOSTS, boards=registry_boards(GREENHOUSE_ACME_BOARD))
 
 
 def fh_config(

@@ -25,6 +25,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -553,3 +554,42 @@ class SourcePolicy(Base):
     # Allowlisted policy payload, e.g. {"remove_expired": true}.
     policy: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BoardBinding(Base):
+    """Durable immutable board binding of one populated namespace (ADR 0006, M04A).
+
+    The typed config registry ([[employers]] / [[boards]]) resolves adapter
+    endpoints, catalog identity and policy references; this table persists the
+    binding of every namespace that has collected data so a future config edit
+    cannot attach existing occurrences or ledger history to another board.
+    `populated` is set once the namespace has occurrences, runs or coverage;
+    from then on the (vendor, endpoint_family, region, tenant, site_selector)
+    tuple is immutable — a conflicting config raises before any provider
+    request or catalog mutation. `binding` carries only public, non-secret
+    board metadata: never vacancy URLs, posting IDs or raw provider content.
+    """
+
+    __tablename__ = "board_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "vendor",
+            "endpoint_family",
+            "region",
+            "tenant",
+            "site_selector",
+            name="uq_board_identity",
+        ),
+    )
+
+    namespace: Mapped[str] = mapped_column(String(50), primary_key=True)
+    employer_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    vendor: Mapped[str] = mapped_column(String(20), nullable=False)
+    endpoint_family: Mapped[str] = mapped_column(String(30), nullable=False)
+    region: Mapped[str] = mapped_column(String(20), nullable=False)
+    tenant: Mapped[str] = mapped_column(String(100), nullable=False)
+    site_selector: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    binding: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(20), nullable=False)
+    populated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

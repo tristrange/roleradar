@@ -16,6 +16,13 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from roleradar.registry import (
+    ADAPTER_KIND_VENDORS,
+    VENDOR_PROFILES,
+    BoardRegistry,
+    parse_registry,
+)
+
 if TYPE_CHECKING:
     from roleradar.catalog.planner import MatchingConfig
 
@@ -23,6 +30,8 @@ DEFAULT_CONFIG_NAME = "config.toml"
 EXAMPLE_CONFIG_NAME = "config.example.toml"
 ENV_CONFIG = "ROLERADAR_CONFIG"
 ENV_DATABASE_URL = "ROLERADAR_DATABASE_URL"
+
+_KEY_RE_LOCAL = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 
 
 class HttpBudgets(BaseModel):
@@ -80,56 +89,49 @@ class DatabaseSettings(BaseModel):
 
 
 # Listing URLs may drive an automatic cross-source merge ONLY when they match
-# one of these host-anchored, posting-id-bearing patterns (ADR 0003): a generic
-# careers page or a shared application landing page does not uniquely identify
-# an employer requisition. Patterns are matched from the start of the URL
-# (`re.match`); keep them anchored to a host and a posting identifier segment.
-DEFAULT_CANONICAL_URL_PATTERNS: tuple[str, ...] = (
-    r"^https://jobs\.ashbyhq\.com/[^/]+/[0-9a-fA-F-]{36}",
-    r"^https://boards\.greenhouse\.io/[^/]+/jobs/\d+",
-    r"^https://jobs\.lever\.co/[^/]+/[0-9a-fA-F-]{36}",
+# one of these host-anchored, posting-id-bearing patterns (ADR 0003) AND the
+# host is not a configured provider's own host: a generic careers page or a
+# shared application landing page does not uniquely identify an employer
+# requisition. Patterns are matched from the start of the URL (`re.match`).
+#
+# M04A audit (ADR 0006): ATS posting hosts (jobs.ashbyhq.com,
+# boards.greenhouse.io, jobs.lever.co / jobs.eu.lever.co) are REMOVED from
+# this fallback. With the stock pre-M04A config, jobs.ashbyhq.com was already
+# excluded because it is a configured provider host (site_url), but the
+# Greenhouse/Lever posting hosts were not, so a listing URL on those hosts
+# could previously match without any registry check. ATS hosts are now
+# handled ONLY by the typed vendor posting-host profiles derived from the
+# [[boards]] registry (roleradar.registry), and the planner never applies the
+# generic fallback on an ATS posting host — a generic pattern cannot evade
+# the registry mapping. Add a non-ATS employer posting-level pattern here only
+# after review.
+DEFAULT_CANONICAL_URL_PATTERNS: tuple[str, ...] = ()
+
+# Explicit per-aggregator per-vendor upstream-claim decoders (ADR 0006). An
+# aggregator's upstream `source`/`external_id` claim becomes identity evidence
+# ONLY through a decoder listed here AND a unique registered board resolution;
+# anything else stays inspection evidence. The Freehire→Ashby `tenant:UUID`
+# contract is the one verified in M02C. Greenhouse/Lever upstream claims have
+# no decoder and stay inert until M04B verifies them.
+DEFAULT_UPSTREAM_CLAIMS: tuple[dict[str, str], ...] = (
+    {"aggregator": "freehire", "vendor": "ashby", "format": "tenant:id"},
 )
 
-# Typed, allowlisted ATS posting-host rules (ADR 0004): a configured ATS
-# posting host may identify a posting through a typed vendor/tenant/ID parser.
-# Unlike the generic URL allowlist above, these rules are verified per ATS
-# vendor: the host is the vendor's public posting host (not an aggregator or
-# redirect host), and the pattern must extract named `tenant` and `id` groups.
-# Board-scoped ATS vendors normalize to the same posting key as the
-# `<vendor>-<tenant>` occurrence namespace, so distinct supported
-# representations of a known ATS posting corroborate one another.
-DEFAULT_ATS_POSTING_RULES: tuple[dict[str, str], ...] = (
-    {
-        "vendor": "ashby",
-        "host": "jobs.ashbyhq.com",
-        "pattern": r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$",
-    },
-)
 
+class UpstreamClaim(BaseModel):
+    """One explicit upstream-claim decoder: aggregator source + ATS vendor."""
 
-class AtsPostingRule(BaseModel):
-    """One typed ATS posting-host rule: vendor + host + tenant/id pattern."""
-
+    aggregator: str
     vendor: str
-    host: str
-    pattern: str
-
-    def compile(self) -> re.Pattern[str]:
-        compiled = re.compile(self.pattern)
-        if "tenant" not in compiled.groupindex or "id" not in compiled.groupindex:
-            raise ValueError(
-                f"ats_posting_rules pattern for {self.vendor!r} must define named "
-                "groups 'tenant' and 'id'"
-            )
-        return compiled
+    format: str = "tenant:id"
 
 
 class MatchingSettings(BaseModel):
-    """Deterministic cross-source identity evidence settings (ADR 0002/0003/0004)."""
+    """Deterministic cross-source identity evidence settings (ADR 0002/0003/0004/0006)."""
 
     canonical_url_patterns: list[str] = list(DEFAULT_CANONICAL_URL_PATTERNS)
-    ats_posting_rules: list[AtsPostingRule] = [
-        AtsPostingRule(**rule) for rule in DEFAULT_ATS_POSTING_RULES
+    upstream_claims: list[UpstreamClaim] = [
+        UpstreamClaim(**claim) for claim in DEFAULT_UPSTREAM_CLAIMS
     ]
 
 
@@ -293,6 +295,9 @@ class Config:
     area: AreaSettings
     matching: MatchingSettings
     sources: dict[str, SourceConfig]
+    # M04A: typed employer/board registry (ADR 0006). Board namespaces resolve
+    # adapter endpoints, catalog identity and policy references through this.
+    registry: BoardRegistry = field(default_factory=lambda: parse_registry(None, None))
     # M03B: global availability defaults + shared provider/host request groups.
     availability: AvailabilityDefaults = field(default_factory=AvailabilityDefaults)
     request_groups: tuple[RequestGroup, ...] = ()
@@ -523,31 +528,41 @@ def canonical_url_patterns(config: Config) -> tuple[re.Pattern[str], ...]:
     return tuple(patterns)
 
 
-def ats_posting_rules(config: Config) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
-    """Compiled typed ATS posting-host rules: (vendor, host, pattern).
-
-    A listing URL on one of these verified hosts identifies a posting through
-    the typed vendor/tenant/ID parser (ADR 0004). Aggregator and redirect
-    hosts are never allowlisted here.
-    """
-    return tuple(
-        (rule.vendor, rule.host, rule.compile()) for rule in config.matching.ats_posting_rules
-    )
-
-
 def matchable_sources(config: Config) -> frozenset[str]:
     """Source keys whose occurrences may join automatic cross-source matching."""
     return frozenset(key for key, source in config.sources.items() if source.auto_match)
 
 
 def matching_config(config: Config) -> MatchingConfig:
-    """Assemble the planner's MatchingConfig from the loaded configuration."""
-    from roleradar.catalog.planner import MatchingConfig
+    """Assemble the planner's MatchingConfig from the loaded configuration.
 
+    M04A (ADR 0006): board bindings and typed ATS posting-host profiles come
+    from the [[boards]] registry (vendor profiles in roleradar.registry), and
+    upstream claims only through explicit [[matching.upstream_claims]]
+    decoders. Persisted (durable) bindings are merged in by the planner.
+    """
+    from roleradar.catalog.planner import MatchingConfig, UpstreamClaimDecoder
+    from roleradar.registry import ats_host_profiles
+
+    registry = config.registry
+    boards = registry.board_refs()
+    index = dict(registry.board_index)
+    decoders = tuple(
+        UpstreamClaimDecoder(
+            aggregator=claim.aggregator,
+            vendor=claim.vendor,
+            tenant_pattern=VENDOR_PROFILES[claim.vendor].tenant_pattern,
+            id_pattern=VENDOR_PROFILES[claim.vendor].id_pattern,
+        )
+        for claim in config.matching.upstream_claims
+    )
     return MatchingConfig(
         provider_hosts=provider_hosts(config),
         canonical_url_patterns=canonical_url_patterns(config),
-        ats_rules=ats_posting_rules(config),
+        ats_profiles=ats_host_profiles(),
+        boards=boards,
+        board_index=index,
+        upstream_decoders=decoders,
         matchable_sources=matchable_sources(config),
     )
 
@@ -622,6 +637,80 @@ def _check_pass_limited_kinds(sources: dict[str, SourceConfig]) -> None:
             )
 
 
+def _check_source_board_links(sources: dict[str, SourceConfig], registry: BoardRegistry) -> None:
+    """M04A (ADR 0006): a board-scoped ATS source resolves through the registry.
+
+    - A source whose provider kind is a board-scoped ATS vendor (e.g. ashby)
+      MUST have its namespace registered as a board; the adapter endpoint,
+      catalog identity and policy references then resolve through the registry.
+    - Only board state `enabled` may be `enabled = true`: blocked, lookup-only,
+      retired and staged entries make no requests.
+    - The configured endpoint must equal the registry-derived API origin for
+      the board's (vendor, endpoint family, region), and the Ashby adapter
+      board token must equal the registered tenant.
+    - A scope declaring `snapshot=complete_board` requires a snapshot-capable
+      (certified) board: new boards stay positive-only until reviewed.
+    - A non-ATS source key that collides with a board namespace is rejected so
+      policy references stay namespaced.
+    Non-ATS sources without a board binding keep working from plain config.
+    """
+    for key, source in sorted(sources.items()):
+        vendor = ADAPTER_KIND_VENDORS.get(source.provider_kind)
+        board = registry.boards.get(key)
+        if vendor is None:
+            if board is not None:
+                raise ValueError(
+                    f"sources.{key}: namespace is registered as a {board.vendor!r} board, but "
+                    f"provider kind {source.provider_kind!r} is not that vendor's adapter; "
+                    "policy references must stay namespaced to one board"
+                )
+            continue
+        if board is None:
+            raise ValueError(
+                f"sources.{key}: provider kind {source.provider_kind!r} is board-scoped "
+                f"(vendor {vendor!r}); register namespace {key!r} in [[boards]] so the "
+                "adapter endpoint, catalog identity and policy resolve through the registry"
+            )
+        if board.vendor != vendor:
+            raise ValueError(
+                f"sources.{key}: board registered for vendor {board.vendor!r} but source kind "
+                f"{source.provider_kind!r} serves vendor {vendor!r}"
+            )
+        if source.enabled and board.state != "enabled":
+            raise ValueError(
+                f"sources.{key}: enabled = true requires board state 'enabled'; the registered "
+                f"board is {board.state!r} (blocked/lookup-only/retired/staged entries make "
+                "no requests)"
+            )
+        profile = VENDOR_PROFILES[board.vendor]
+        endpoint = profile.families[board.endpoint_family]
+        origin = endpoint.origins.get(board.region)
+        if origin is None:
+            raise ValueError(
+                f"boards.{key}: no endpoint origin for family {board.endpoint_family!r} in "
+                f"region {board.region!r}"
+            )
+        if source.base_url.rstrip("/") != origin:
+            raise ValueError(
+                f"sources.{key}.base_url must be the registry endpoint origin {origin!r} for "
+                f"vendor {board.vendor!r} / family {board.endpoint_family!r} / region "
+                f"{board.region!r} (got {source.base_url!r})"
+            )
+        if board.vendor == "ashby" and source.adapter.get("board", "").strip() != board.tenant:
+            raise ValueError(
+                f"sources.{key}.adapter.board must equal the registered tenant "
+                f"{board.tenant!r} (got {source.adapter.get('board')!r})"
+            )
+        if not board.snapshot_capable and any(
+            params.get("snapshot") == "complete_board" for params in source.all_scopes().values()
+        ):
+            raise ValueError(
+                f"sources.{key}: a scope declares snapshot=complete_board but board {key!r} "
+                "is not snapshot_capable; new boards stay positive-only until omission "
+                "validation is independently reviewed"
+            )
+
+
 def load_config(path: Path | None = None) -> Config:
     if path is None:
         env_path = os.environ.get(ENV_CONFIG)
@@ -674,27 +763,48 @@ def load_config(path: Path | None = None) -> Config:
         isinstance(p, str) and p for p in patterns_raw
     ):
         raise ValueError("matching.canonical_url_patterns must be a list of non-empty strings")
-    ats_rules_raw = matching_table.get("ats_posting_rules", list(DEFAULT_ATS_POSTING_RULES))
-    if not isinstance(ats_rules_raw, list) or not all(isinstance(r, dict) for r in ats_rules_raw):
-        raise ValueError("matching.ats_posting_rules must be a list of tables")
-    ats_rules: list[AtsPostingRule] = []
-    for raw_rule in ats_rules_raw:
-        vendor = raw_rule.get("vendor")
-        host = raw_rule.get("host")
-        pattern = raw_rule.get("pattern")
-        if not all(isinstance(v, str) and v for v in (vendor, host, pattern)):
+    # M04A: matching.ats_posting_rules is superseded by the [[boards]] registry
+    # (ADR 0006). A legacy entry identical to the old built-in Ashby rule is
+    # accepted and ignored (the registry derives the same typed profile);
+    # anything else is a config error — custom ATS rules can no longer bypass
+    # the registry.
+    legacy_ats_rules = matching_table.get("ats_posting_rules")
+    if legacy_ats_rules is not None:
+        if not isinstance(legacy_ats_rules, list) or not all(
+            isinstance(r, dict) for r in legacy_ats_rules
+        ):
+            raise ValueError("matching.ats_posting_rules must be a list of tables")
+        for raw_rule in legacy_ats_rules:
+            if (
+                raw_rule.get("vendor") == "ashby"
+                and raw_rule.get("host") == "jobs.ashbyhq.com"
+                and raw_rule.get("pattern")
+                == r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
+            ):
+                continue
             raise ValueError(
-                "each matching.ats_posting_rules entry needs non-empty 'vendor', 'host', 'pattern'"
+                "matching.ats_posting_rules is superseded by the [[boards]] registry (ADR "
+                "0006); remove the entry — typed ATS posting-host profiles are derived from "
+                "the registered vendor profiles and resolved through the registry"
             )
-        try:
-            rule = AtsPostingRule(vendor=vendor, host=host, pattern=pattern)
-            rule.compile()
-        except re.error as exc:
-            raise ValueError(f"invalid ats_posting_rules pattern {pattern!r}: {exc}") from exc
-        ats_rules.append(rule)
-    matching = MatchingSettings(
-        canonical_url_patterns=list(patterns_raw), ats_posting_rules=ats_rules
-    )
+    claims_raw = matching_table.get("upstream_claims", list(DEFAULT_UPSTREAM_CLAIMS))
+    if not isinstance(claims_raw, list) or not all(isinstance(c, dict) for c in claims_raw):
+        raise ValueError("matching.upstream_claims must be a list of tables")
+    claims: list[UpstreamClaim] = []
+    for raw_claim in claims_raw:
+        aggregator = raw_claim.get("aggregator")
+        vendor = raw_claim.get("vendor")
+        fmt = raw_claim.get("format", "tenant:id")
+        if not isinstance(aggregator, str) or not aggregator:
+            raise ValueError("each matching.upstream_claims entry needs a non-empty 'aggregator'")
+        if not isinstance(vendor, str) or vendor not in VENDOR_PROFILES:
+            raise ValueError(
+                f"matching.upstream_claims vendor must be one of {sorted(VENDOR_PROFILES)}"
+            )
+        if fmt != "tenant:id":
+            raise ValueError("matching.upstream_claims format must be 'tenant:id'")
+        claims.append(UpstreamClaim(aggregator=aggregator, vendor=vendor, format=fmt))
+    matching = MatchingSettings(canonical_url_patterns=list(patterns_raw), upstream_claims=claims)
     availability_table = _table(raw, "availability")
     availability = AvailabilityDefaults(
         observation_max_age_seconds=_get_float(
@@ -728,6 +838,15 @@ def load_config(path: Path | None = None) -> Config:
     if not sources:
         raise ValueError("config must define at least one source under [sources.*]")
     _check_pass_limited_kinds(sources)
+    # M04A: typed employer/board registry (ADR 0006) + source↔board linkage.
+    registry = parse_registry(raw.get("employers"), raw.get("boards"))
+    _check_source_board_links(sources, registry)
+    for claim in matching.upstream_claims:
+        if not _KEY_RE_LOCAL.match(claim.aggregator):
+            raise ValueError(
+                f"matching.upstream_claims aggregator {claim.aggregator!r} is not a valid "
+                "source key"
+            )
     return Config(
         database=database,
         api=api,
@@ -735,6 +854,7 @@ def load_config(path: Path | None = None) -> Config:
         area=area,
         matching=matching,
         sources=sources,
+        registry=registry,
         availability=availability,
         request_groups=request_groups,
     )

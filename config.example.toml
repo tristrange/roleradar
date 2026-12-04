@@ -18,31 +18,254 @@ attempts_per_page = 3
 run_budget_seconds = 90
 
 # ---------------------------------------------------------------------------
-# Deterministic cross-source identity (ADR 0002/0003/0004). A listing URL may
-# drive an automatic merge ONLY when it matches one of these host-anchored,
-# posting-id-bearing patterns AND its host is not a configured provider's own
-# host. Generic careers pages and shared application landing pages never merge.
-# Invalid patterns are a config error; an empty list disables URL matching.
+# Deterministic cross-source identity (ADR 0002/0003/0004; ADR 0006 in M04A).
+# A listing URL may drive an automatic merge ONLY when it matches one of these
+# host-anchored, posting-id-bearing patterns AND its host is not a configured
+# provider's own host. Generic careers pages and shared application landing
+# pages never merge. Invalid patterns are a config error; an empty list
+# disables URL matching.
 #
-# Typed ATS posting-host rules (ADR 0004): a VERIFIED ATS public posting host
-# may identify a posting through a typed vendor/tenant/ID parser even though an
-# enabled board credits the same host. The pattern must extract named `tenant`
-# and `id` groups; aggregator and redirect hosts must never be listed here.
-# Board-scoped vendors (ashby) normalize to the same posting key as the
-# `ashby-<tenant>` occurrence namespace, so distinct supported representations
-# of one ATS posting corroborate each other.
+# M04A audit (ADR 0006): ATS posting hosts (jobs.ashbyhq.com,
+# boards.greenhouse.io, jobs.lever.co, jobs.eu.lever.co) are intentionally NOT
+# listed here anymore. Pre-M04A, jobs.ashbyhq.com was already excluded because
+# it is a configured provider host (site_url), but the Greenhouse/Lever
+# posting hosts were not, so a listing URL on those hosts could match without
+# any registry check. Typed ATS posting URLs now resolve ONLY through the
+# [[boards]] registry vendor posting-host profiles (strict host boundary, no
+# credentials/port, whole-ID validation, allowed route shape), and the planner
+# never applies this generic fallback on an ATS posting host. Add a non-ATS
+# employer posting-level pattern here only after review.
 # ---------------------------------------------------------------------------
 [matching]
-canonical_url_patterns = [
-  "^https://jobs\\.ashbyhq\\.com/[^/]+/[0-9a-fA-F-]{36}",
-  "^https://boards\\.greenhouse\\.io/[^/]+/jobs/\\d+",
-  "^https://jobs\\.lever\\.co/[^/]+/[0-9a-fA-F-]{36}",
-]
+canonical_url_patterns = []
 
-[[matching.ats_posting_rules]]
+# Explicit per-aggregator per-vendor upstream-claim decoders (ADR 0006). An
+# aggregator's upstream `source`/`external_id` claim becomes identity evidence
+# ONLY through one of these decoders AND a resolution to exactly one
+# registered board; anything else stays inspection evidence. The Freehire→Ashby
+# `tenant:UUID` contract is the one verified in M02C. Greenhouse/Lever upstream
+# claims have no decoder here and stay inert pending M04B.
+[[matching.upstream_claims]]
+aggregator = "freehire"
 vendor = "ashby"
-host = "jobs.ashbyhq.com"
-pattern = "^https://jobs\\.ashbyhq\\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
+format = "tenant:id"
+
+# ---------------------------------------------------------------------------
+# M04A employer and board registry (ADR 0006). This is the reviewed,
+# credential-free typed registry: adapter endpoint, catalog identity and
+# policy references for board sources resolve through it, and PostgreSQL
+# durably binds every namespace that has collected data (migration 0006), so a
+# later config edit cannot reattach collected data to another board.
+#
+# employers: stable opaque key, display name, aliases/brands (display and
+# evaluation only — never vacancy matching) and DATED evidence. Distinct
+# employers may share a label.
+# ---------------------------------------------------------------------------
+[[employers]]
+key = "teton-ai"
+display_name = "Teton AI"
+aliases = ["Teton", "Teton.ai"]
+[[employers.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-links-board"
+ref = "https://www.teton.ai/company/career"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+[[employers]]
+key = "pandektes"
+display_name = "Pandektes"
+[[employers.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-embeds-board"
+ref = "https://pandektes.com/careers"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+[[employers]]
+key = "too-good-to-go"
+display_name = "Too Good To Go"
+aliases = ["TGTG"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://www.toogoodtogo.com/en-us/careers"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+[[employers]]
+key = "corti"
+display_name = "Corti"
+aliases = ["Corti AI"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-posting-links-board"
+ref = "https://corti.ai/careers/senior-backend-engineer-speech-recognition-3155c7b6"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+[[employers]]
+key = "light"
+display_name = "Light"
+aliases = ["Light Inc"]
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://light.inc/careers"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+# Pleo: the branded Ashby board responds, but the current custom career-page
+# posting does NOT match the Ashby tenant identity (older gh_jid URL vs newer
+# custom position UUID are different leads), so the association is UNVERIFIED
+# and there is deliberately NO board entry and no source: revisit only if a
+# current employer-controlled apply link or same-post ID confirms the tenant.
+[[employers]]
+key = "pleo"
+display_name = "Pleo"
+[[employers.evidence]]
+date = "2026-12-03"
+kind = "unverified-board-association"
+ref = "docs/milestones/04-employer-census-2026-12-03.md"
+
+# ---------------------------------------------------------------------------
+# boards: one namespace = one verified upstream dataset. The tuple
+# (vendor, endpoint_family, region, tenant, site_selector) is unique in both
+# directions; the same tenant string in different regions never merges.
+# state: enabled | staged | lookup-only | blocked | retired — only `enabled`
+# may have an enabled source. snapshot_capable=true only for boards whose
+# whole-board omission validation is certified (the two live M03 boards);
+# every other board starts positive-only. Dated evidence is required.
+# ---------------------------------------------------------------------------
+[[boards]]
+namespace = "ashby-teton"
+employer = "teton-ai"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "teton"
+state = "enabled"
+snapshot_capable = true
+board_brand = "Teton AI careers"
+display_url = "https://jobs.ashbyhq.com/teton"
+[[boards.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-links-board"
+ref = "https://www.teton.ai/company/career"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "endpoint-docs"
+ref = "https://developers.ashbyhq.com/docs/public-job-posting-api"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "live-verified-snapshot"
+ref = "docs/SOURCES.md (M02A run + M03B validated whole-board smoke)"
+
+[[boards]]
+namespace = "ashby-pandektes"
+employer = "pandektes"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "pandektes"
+state = "enabled"
+snapshot_capable = true
+board_brand = "Pandektes careers"
+display_url = "https://jobs.ashbyhq.com/pandektes"
+[[boards.evidence]]
+date = "2026-12-02"
+kind = "employer-careers-embeds-board"
+ref = "https://pandektes.com/careers"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "endpoint-docs"
+ref = "https://developers.ashbyhq.com/docs/public-job-posting-api"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "live-verified-snapshot"
+ref = "docs/SOURCES.md (M02A run + M03B validated whole-board smoke)"
+
+# Staged Ashby candidates (M04A scope): registered and routed through the
+# existing adapter, but DISABLED until recorded support for unattended local
+# metadata acquisition and retention clears review (docs/SOURCES.md M04A
+# gate). Positive-only: no snapshot scope. The first rollout fits at most
+# three additional Ashby boards in a pass.
+[[boards]]
+namespace = "ashby-toogoodtogo"
+employer = "too-good-to-go"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "toogoodtogo"
+state = "staged"
+snapshot_capable = false
+display_url = "https://jobs.ashbyhq.com/toogoodtogo"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://www.toogoodtogo.com/en-us/careers"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (58 rows; 11 area / 5 core)"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "endpoint-docs"
+ref = "https://developers.ashbyhq.com/docs/public-job-posting-api"
+
+[[boards]]
+namespace = "ashby-corti"
+employer = "corti"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "corti"
+state = "staged"
+snapshot_capable = false
+display_url = "https://jobs.ashbyhq.com/corti"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-posting-links-board"
+ref = "https://corti.ai/careers/senior-backend-engineer-speech-recognition-3155c7b6"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (6 rows; 5 area / 2 core)"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "endpoint-docs"
+ref = "https://developers.ashbyhq.com/docs/public-job-posting-api"
+
+# Light: technically verified board, but the bounded probe found no current
+# Danish engineering core hit — lookup-only until that changes.
+[[boards]]
+namespace = "ashby-light-inc"
+employer = "light"
+vendor = "ashby"
+endpoint_family = "posting-api"
+region = "global"
+tenant = "light-inc"
+state = "lookup-only"
+snapshot_capable = false
+display_url = "https://jobs.ashbyhq.com/light-inc"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "employer-careers-links-board"
+ref = "https://light.inc/careers"
+[[boards.evidence]]
+date = "2026-12-03"
+kind = "bounded-census-probe"
+ref = "docs/milestones/04-employer-census-2026-12-03.md (28 rows; 4 area / 0 core)"
 
 # ---------------------------------------------------------------------------
 # M03B availability defaults (ADR 0005). Freshness limits are configurable per
@@ -221,10 +444,14 @@ industry = "engineering"
 # Ashby public posting API: keyless GET {base_url}/{board} returning the whole
 # board in one response (no pagination, no published rate limit -> self-
 # throttle with the intervals below). One source entry per board; the source
-# key is the occurrence namespace (Ashby IDs are unique only per board).
-# `isListed=false` postings are direct-link-only and are not ingested.
-# A complete board snapshot records snapshot=complete_board; absence from it
-# is NOT closure (lifecycle handling is M03).
+# key is the REGISTERED board namespace from [[boards]] (Ashby IDs are unique
+# only per board). M04A (ADR 0006): base_url must equal the registry endpoint
+# origin and adapter.board the registered tenant — both are validated at
+# config load. `isListed=false` postings are direct-link-only and are not
+# ingested. A complete board snapshot records snapshot=complete_board and is
+# only allowed on snapshot_capable (certified) boards; absence from a
+# validated snapshot is missing/recheck, NOT closure (lifecycle handling is
+# M03). New boards stay positive-only.
 # ---------------------------------------------------------------------------
 [sources.ashby-teton]
 kind = "ashby"
@@ -258,6 +485,63 @@ board = "pandektes"
 employer_label = "Pandektes"
 [sources.ashby-pandektes.scopes.default]
 snapshot = "complete_board"
+
+# ---------------------------------------------------------------------------
+# M04A staged Ashby candidates (registry boards in the `staged` /
+# `lookup-only` states above). They ship DISABLED (enabled = false): no
+# requests are made until recorded support for unattended local metadata
+# acquisition and retention clears review (docs/SOURCES.md). Positive-only:
+# the default scope has NO snapshot=complete_board (only the two certified
+# live boards above may derive omission). Cadence defaults for newly approved
+# boards: 12 h (43200 s); 24 h (86400 s) for the low-volume board. The shared
+# `ashby-posting-api` request group keeps the 60 s minimum interval across all
+# Ashby boards; the per-source run budget stays 90 s ([http]). The existing
+# boards keep their 3600 s intervals through the compatibility check.
+# ---------------------------------------------------------------------------
+[sources.ashby-toogoodtogo]
+kind = "ashby"
+enabled = false
+authority_tier = 0
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
+page_size = 100
+min_request_interval_seconds = 60
+min_run_interval_seconds = 43200
+display_name = "Ashby — Too Good To Go (staged)"
+site_url = "https://jobs.ashbyhq.com/toogoodtogo"
+[sources.ashby-toogoodtogo.adapter]
+board = "toogoodtogo"
+employer_label = "Too Good To Go"
+[sources.ashby-toogoodtogo.scopes.default]
+
+[sources.ashby-corti]
+kind = "ashby"
+enabled = false
+authority_tier = 0
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
+page_size = 100
+min_request_interval_seconds = 60
+min_run_interval_seconds = 86400
+display_name = "Ashby — Corti (staged)"
+site_url = "https://jobs.ashbyhq.com/corti"
+[sources.ashby-corti.adapter]
+board = "corti"
+employer_label = "Corti"
+[sources.ashby-corti.scopes.default]
+
+[sources.ashby-light-inc]
+kind = "ashby"
+enabled = false
+authority_tier = 0
+base_url = "https://api.ashbyhq.com/posting-api/job-board"
+page_size = 100
+min_request_interval_seconds = 60
+min_run_interval_seconds = 86400
+display_name = "Ashby — Light (lookup-only)"
+site_url = "https://jobs.ashbyhq.com/light-inc"
+[sources.ashby-light-inc.adapter]
+board = "light-inc"
+employer_label = "Light"
+[sources.ashby-light-inc.scopes.default]
 
 # ---------------------------------------------------------------------------
 # M02C remote-from-Denmark sources (all keyless, all `enabled` after live
