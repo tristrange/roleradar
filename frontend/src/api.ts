@@ -9,6 +9,7 @@ import type {
   LiveSearchArea,
   LiveSearchResult,
   LiveSearchSourceList,
+  Order,
   SourceHealthList,
   View,
   WorkMode,
@@ -59,6 +60,8 @@ export interface JobsQuery {
   limit: number;
   offset: number;
   availability: AvailabilityMode;
+  // M06A opt-in ordering; "newest" (default) keeps the current behavior.
+  order: Order;
 }
 
 export function jobsPath(query: JobsQuery): string {
@@ -69,13 +72,15 @@ export function jobsPath(query: JobsQuery): string {
   if (query.source) p.set("source", query.source);
   if (query.workMode) p.set("work_mode", query.workMode);
   if (query.availability === "inspect") p.set("availability", "inspect");
+  if (query.order === "relevance") p.set("order", "relevance");
   p.set("limit", String(query.limit));
   p.set("offset", String(query.offset));
   return `/jobs?${p.toString()}`;
 }
 
 export const fetchJobs = (query: JobsQuery): Promise<JobList> => getJson<JobList>(jobsPath(query));
-export const fetchJob = (id: number): Promise<Job> => getJson<Job>(`/jobs/${id}`);
+export const fetchJob = (id: number, order: Order = "newest"): Promise<Job> =>
+  getJson<Job>(`/jobs/${id}${order === "relevance" ? "?order=relevance" : ""}`);
 export const fetchSummary = (): Promise<CatalogSummary> => getJson<CatalogSummary>("/catalog/summary");
 export const fetchRuns = (limit = 10): Promise<IngestionRunList> =>
   getJson<IngestionRunList>(`/ingestion-runs?limit=${limit}`);

@@ -7,6 +7,7 @@ import type {
   Job,
   JobList,
   Occurrence,
+  Relevance,
   SourceHealthList,
   WorkMode,
 } from "../types";
@@ -67,10 +68,99 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     resolved_from: null,
     created_at: "2026-12-02T10:00:00+00:00",
     availability: partial.availability ?? ACTIVE_AVAILABILITY,
+    relevance: null,
     ...partial,
     occurrences: partial.occurrences ?? [occ],
   };
 }
+
+// --- M06A synthetic relevance explanations (shapes mirror the API) ----------
+
+export const RELEVANCE_STRONG: Relevance = {
+  rules_version: "m06a.1-2026-12-04",
+  profile_version: 1,
+  profile_source: "file",
+  order: "relevance",
+  sort_key: [0, 1, 0, 0, 1, -1],
+  suitability: "strong",
+  uncertainty: "medium",
+  reasons: [
+    'role software (title "Backend Engineer")',
+    "seniority unknown",
+    "full-time (explicit or title evidence)",
+    "geography local_area",
+  ],
+  unknowns: ["seniority", "technical"],
+  dimensions: [
+    {
+      dimension: "occupation",
+      value: "software",
+      rank: 0,
+      evidence: ['title "Backend Engineer" (field title, source freehire)'],
+      unknown: false,
+    },
+    {
+      dimension: "seniority",
+      value: "unknown",
+      rank: 1,
+      evidence: ["no seniority marker in title — unknown, not junior evidence"],
+      unknown: true,
+    },
+    {
+      dimension: "employment",
+      value: "full_time",
+      rank: 0,
+      evidence: ['employment_type "Full-time" (source freehire)'],
+      unknown: false,
+    },
+    {
+      dimension: "geography",
+      value: "local_area",
+      rank: 0,
+      evidence: ['work_mode hybrid + area match "Copenhagen" (source freehire)'],
+      unknown: false,
+    },
+    { dimension: "technical", value: "none", rank: 1, evidence: [], unknown: true },
+  ],
+};
+
+export const RELEVANCE_PLAUSIBLE: Relevance = {
+  ...RELEVANCE_STRONG,
+  sort_key: [3, 1, 1, 2, 1, -2],
+  suitability: "plausible",
+  uncertainty: "high",
+  reasons: ['role adjacent (title "Platform Engineer")', "seniority unknown", "employment type unknown", "geography local_outside"],
+  unknowns: ["seniority", "employment", "geography", "technical"],
+  dimensions: [
+    {
+      dimension: "occupation",
+      value: "adjacent",
+      rank: 3,
+      evidence: ['title "Platform Engineer" (field title, source freehire)'],
+      unknown: false,
+    },
+    { dimension: "seniority", value: "unknown", rank: 1, evidence: [], unknown: true },
+    { dimension: "employment", value: "unknown", rank: 1, evidence: [], unknown: true },
+    { dimension: "geography", value: "local_outside", rank: 2, evidence: ["work_mode onsite + no area match (source freehire)"], unknown: false },
+    { dimension: "technical", value: "none", rank: 1, evidence: [], unknown: true },
+  ],
+};
+
+export const RELEVANCE_UNCERTAIN: Relevance = {
+  ...RELEVANCE_STRONG,
+  sort_key: [4, 1, 1, 4, 1, -5],
+  suitability: "uncertain",
+  uncertainty: "high",
+  reasons: ["role unknown (no supported title signal)", "seniority unknown", "employment type unknown", "geography local_unresolved"],
+  unknowns: ["occupation", "seniority", "employment", "geography", "technical"],
+  dimensions: [
+    { dimension: "occupation", value: "unknown", rank: 4, evidence: ["no supported occupation signal in title — abstained"], unknown: true },
+    { dimension: "seniority", value: "unknown", rank: 1, evidence: [], unknown: true },
+    { dimension: "employment", value: "unknown", rank: 1, evidence: [], unknown: true },
+    { dimension: "geography", value: "local_unresolved", rank: 4, evidence: ["work_mode unknown and no area match (source freehire)"], unknown: true },
+    { dimension: "technical", value: "none", rank: 1, evidence: [], unknown: true },
+  ],
+};
 
 /** The one fully-populated job used by the detail test (id 1). */
 export const DETAIL_JOB: Job = job({
@@ -84,6 +174,7 @@ export const DETAIL_JOB: Job = job({
   published_at: "2026-12-01T10:00:00+00:00",
   expires_at: null,
   provider_expiry_elapsed: false,
+  relevance: RELEVANCE_STRONG,
   occurrences: [
     occurrence({
       external_id: "fh-1",
@@ -118,6 +209,7 @@ export const ALL_JOBS: Job[] = [
     work_mode: "onsite",
     geography_text: "Berlin, de",
     published_at: "2026-12-01T09:00:00+00:00",
+    relevance: RELEVANCE_PLAUSIBLE,
   }),
   job({
     id: 3,
@@ -142,6 +234,7 @@ export const ALL_JOBS: Job[] = [
     title: "Mystery Role",
     location_text: null,
     work_mode: "unknown",
+    relevance: RELEVANCE_UNCERTAIN,
   }),
 ];
 for (let i = 6; i <= 25; i++) {
@@ -325,8 +418,11 @@ export const SOURCES: SourceHealthList = {
   ],
 };
 
+const SUITABILITY_RANK: Record<string, number> = { strong: 0, plausible: 1, uncertain: 2, low: 3 };
+
 export function queryJobs(search: URLSearchParams): JobList {
   const availability = search.get("availability") === "inspect" ? "inspect" : "discoverable";
+  const order = search.get("order") === "relevance" ? ("relevance" as const) : ("newest" as const);
   let items = [...ALL_JOBS];
   if (availability === "discoverable") items = items.filter((j) => j.availability?.discoverable !== false);
   else items = [...items, CLOSED_JOB];
@@ -350,8 +446,22 @@ export function queryJobs(search: URLSearchParams): JobList {
   const total = items.length;
   const limit = Number(search.get("limit") ?? "20");
   const offset = Number(search.get("offset") ?? "0");
-  items.sort((a, b) => b.id - a.id);
-  return { items: items.slice(offset, offset + limit), limit, offset, total, availability };
+  if (order === "relevance") {
+    // Miniature of the backend relevance order: suitability tier, then id desc.
+    items.sort(
+      (a, b) =>
+        (SUITABILITY_RANK[a.relevance?.suitability ?? "uncertain"] ?? 2) -
+          (SUITABILITY_RANK[b.relevance?.suitability ?? "uncertain"] ?? 2) || b.id - a.id,
+    );
+  } else {
+    items.sort((a, b) => b.id - a.id);
+  }
+  const page = items.slice(offset, offset + limit).map((j) => ({
+    ...j,
+    // The backend attaches a relevance explanation only for order=relevance.
+    relevance: order === "relevance" ? (j.relevance ?? RELEVANCE_UNCERTAIN) : null,
+  }));
+  return { items: page, limit, offset, total, availability, order };
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {

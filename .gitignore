@@ -27,3 +27,6 @@ logs/
 # Frontend (built artifacts and installed dependencies are not committed)
 frontend/node_modules/
 frontend/dist/
+
+# Private preference profile (M06A) — never commit the real profile
+profile.toml

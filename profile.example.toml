@@ -1,0 +1,58 @@
+# RoleRadar private preference profile (M06A deterministic relevance).
+#
+# Copy this file to `profile.toml` (git-ignored — never commit your real
+# profile) and edit it to your own preferences. The file is loaded from the
+# path in [ranking].profile_path in config.toml, which defaults to
+# `profile.toml` next to the config file. If the file is missing, a neutral
+# built-in default is used (every dimension value equally accepted).
+#
+# The profile is PREFERENCE CONTEXT ONLY: it orders and labels vacancies, it
+# never excludes them, never fabricates vacancy evidence, and is never shown
+# anywhere outside this private, loopback-only instance. Ranking itself is
+# computed at read time from the retained catalog and is never persisted.
+#
+# This example shows the format with generic placeholder values — replace
+# them with your own. All lists are optional.
+
+version = 1
+
+# Role families the rule set can classify (roleradar/catalog/ranking.py):
+# "software", "ai_ml", "data_engineering", "adjacent", "not_engineering",
+# "unknown". `preferred` lists families in preference order; "adjacent",
+# "unknown" and "not_engineering" always rank after the preferred ones
+# unless you list them here explicitly.
+[role_families]
+preferred = ["software", "ai_ml", "data_engineering"]
+
+# Seniority signals: "early" (explicit junior/graduate/entry/associate
+# marker), "senior" (explicit senior/staff/principal/lead/management marker),
+# "unknown" (no marker — NOT positive junior evidence — or conflicting).
+# preferred < accepted < discouraged; discouraged stays browsable.
+[seniority]
+preferred = ["early"]
+accepted = ["unknown"]
+discouraged = ["senior"]
+
+# Employment signals from explicit evidence: "full_time", "other_known"
+# (explicit part-time/student/internship/...), "unknown" (absent or
+# conflicting — stays browsable, never excluded).
+[employment]
+preferred = ["full_time"]
+accepted = ["unknown"]
+discouraged = ["other_known"]
+
+# Geography signals (work mode, workplace and remote eligibility stay
+# independent): "local_area", "local_area_mode_unknown", "local_outside",
+# "local_unresolved", "remote_eligible", "remote_unresolved",
+# "remote_ineligible". The local area itself is the editable municipality
+# list in [area].municipalities in config.toml.
+[geography]
+preferred = ["local_area", "remote_eligible"]
+accepted = ["local_area_mode_unknown", "remote_unresolved", "local_unresolved"]
+discouraged = ["local_outside", "remote_ineligible"]
+
+# Literal technology terms matched in the vacancy TITLE only (word-bounded,
+# e.g. "java" does not match "javascript"). Only literal title wording is
+# supported evidence — no requirements are ever inferred or fabricated.
+[technical]
+terms = ["python", "kotlin", "jvm", "micronaut", "postgresql", "docker", "kubernetes"]

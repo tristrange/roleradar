@@ -6,6 +6,9 @@ export type WorkMode = "remote" | "hybrid" | "onsite" | "unknown";
 export type DenmarkEligibility = "eligible" | "ineligible" | "unknown";
 export type View = "local" | "remote" | "all";
 export type AvailabilityMode = "discoverable" | "inspect";
+// M06A: opt-in read ordering. "newest" (default) is the current newest-ID-first
+// order; "relevance" is the deterministic read-time relevance order.
+export type Order = "newest" | "relevance";
 
 /** Availability projection (ADR 0005): listing-level facts vs canonical closure. */
 export interface Availability {
@@ -47,6 +50,34 @@ export interface Occurrence {
   availability: Availability | null;
 }
 
+/** M06A one classified dimension (read-time only, never persisted). */
+export interface RelevanceDimension {
+  dimension: string; // occupation | seniority | employment | geography | technical
+  value: string;
+  rank: number;
+  evidence: string[];
+  unknown: boolean;
+}
+
+/**
+ * M06A read-time relevance explanation, attached only when the request used
+ * order=relevance. `sort_key` is the transparent lexicographic ordering key
+ * (per-dimension ranks, then -vacancy id) — an ordering, not a score and not
+ * a probability of employment or interview success.
+ */
+export interface Relevance {
+  rules_version: string;
+  profile_version: number;
+  profile_source: string;
+  order: string;
+  sort_key: number[];
+  suitability: "strong" | "plausible" | "uncertain" | "low";
+  uncertainty: string;
+  reasons: string[];
+  unknowns: string[];
+  dimensions: RelevanceDimension[];
+}
+
 export interface Job {
   id: number;
   // Null only on a content-free handle (no lawful content survives).
@@ -77,6 +108,8 @@ export interface Job {
   occurrences: Occurrence[];
   // M03B canonical availability projection for this vacancy.
   availability: Availability | null;
+  // M06A read-time relevance explanation (present only with order=relevance).
+  relevance: Relevance | null;
 }
 
 export interface JobList {
@@ -86,6 +119,8 @@ export interface JobList {
   total: number;
   // Availability mode the list was computed in ("discoverable" | "inspect").
   availability: AvailabilityMode;
+  // Ordering the list was computed in ("newest" default | "relevance").
+  order: Order;
 }
 
 export interface SourceCount {

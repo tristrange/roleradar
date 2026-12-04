@@ -7,6 +7,8 @@ import {
   formatDateTime,
   formatPublished,
   locationMatchesArea,
+  relevanceTooltip,
+  suitabilityClass,
   workModeLabel,
 } from "../format";
 import type { Job } from "../types";
@@ -61,6 +63,17 @@ export function JobTable({
               >
                 {availabilityLabel(job.availability)}
               </span>
+              {job.relevance && (
+                <span
+                  className="relevance-line"
+                  title={relevanceTooltip(job.relevance)}
+                >
+                  <span className={suitabilityClass(job.relevance.suitability)}>
+                    {job.relevance.suitability}
+                  </span>
+                  <span className="relevance-reasons">{job.relevance.reasons.join(" · ")}</span>
+                </span>
+              )}
             </td>
             <td data-label="Employer">{job.employer_label ?? "—"}</td>
             <td data-label="Location">

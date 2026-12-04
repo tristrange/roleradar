@@ -1,4 +1,4 @@
-import type { AvailabilityMode, CatalogSummary, View, WorkMode } from "../types";
+import type { AvailabilityMode, CatalogSummary, Order, View, WorkMode } from "../types";
 
 /** Mirrors the API's bounded q parameter (1-100 chars, 422 outside). */
 export const MAX_Q_LENGTH = 100;
@@ -11,6 +11,11 @@ const MODES: { id: WorkMode | ""; label: string }[] = [
   { id: "unknown", label: "Unknown" },
 ];
 
+const ORDERS: { id: Order; label: string }[] = [
+  { id: "newest", label: "Newest first" },
+  { id: "relevance", label: "Relevance (opt-in)" },
+];
+
 export function FilterBar({
   view,
   qInput,
@@ -21,6 +26,8 @@ export function FilterBar({
   onMode,
   availability,
   onAvailability,
+  order,
+  onOrder,
   summary,
 }: {
   view: View;
@@ -32,6 +39,8 @@ export function FilterBar({
   onMode: (value: WorkMode | "") => void;
   availability: AvailabilityMode;
   onAvailability: (value: AvailabilityMode) => void;
+  order: Order;
+  onOrder: (value: Order) => void;
   summary: CatalogSummary | null;
 }) {
   return (
@@ -84,6 +93,19 @@ export function FilterBar({
           ))}
         </select>
       )}
+      <select
+        className="filter-select"
+        value={order}
+        onChange={(e) => onOrder(e.target.value as Order)}
+        aria-label="Order"
+        title="M06A: 'Relevance' orders the qualifying vacancies by a deterministic read-time relevance ranking (computed before pagination, never saved, no provider requests). Each row shows why it ranks where it does. The default 'Newest first' is unchanged."
+      >
+        {ORDERS.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
     </form>
   );
 }

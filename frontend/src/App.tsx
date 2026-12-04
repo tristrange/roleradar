@@ -11,7 +11,7 @@ import { EmptyState, ErrorBox, Loading } from "./components/Status";
 import { SummaryBar } from "./components/SummaryBar";
 import { ViewTabs } from "./components/ViewTabs";
 import { useFetch, useQueryState } from "./hooks";
-import type { AvailabilityMode, View, WorkMode } from "./types";
+import type { AvailabilityMode, Order, View, WorkMode } from "./types";
 
 const PAGE_SIZE = 20;
 
@@ -30,6 +30,8 @@ export default function App() {
     : "";
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
   const availability: AvailabilityMode = params.get("inspect") === "1" ? "inspect" : "discoverable";
+  // M06A: opt-in relevance ordering; the default keeps newest-ID-first.
+  const order: Order = params.get("order") === "relevance" ? "relevance" : "newest";
   const jobParam = params.get("job");
   const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
 
@@ -59,16 +61,17 @@ export default function App() {
       limit: PAGE_SIZE,
       offset,
       availability,
+      order,
     }),
-    [view, q, source, mode, offset, availability],
+    [view, q, source, mode, offset, availability, order],
   );
   const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
   const summary = useFetch(fetchSummary, []);
   const runs = useFetch(() => fetchRuns(10), []);
   const sources = useFetch(fetchSources, []);
   const detail = useFetch(
-    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId)),
-    [jobId],
+    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId, order)),
+    [jobId, order],
   );
 
   const setView = (v: View) => update({ view: v === "all" ? null : v, mode: null, page: null });
@@ -78,6 +81,8 @@ export default function App() {
   // Inspection mode is explicit and independent of the geographic view.
   const setAvailability = (a: AvailabilityMode) =>
     update({ inspect: a === "inspect" ? "1" : null, page: null });
+  // M06A: relevance ordering is opt-in and resets pagination like other filters.
+  const setOrder = (o: Order) => update({ order: o === "relevance" ? "relevance" : null, page: null });
 
   const areaNote =
     view === "local" && summary.data
@@ -127,6 +132,8 @@ export default function App() {
         onMode={setMode}
         availability={availability}
         onAvailability={setAvailability}
+        order={order}
+        onOrder={setOrder}
         summary={summary.data}
       />
       {areaNote && <p className="area-note">{areaNote}</p>}
