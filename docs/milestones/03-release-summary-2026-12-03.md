@@ -1,6 +1,6 @@
 # M03 release summary — identity and lifecycle — 2026-12-03
 
-M03 is implemented across three review batches: **M03A merged (`1ddb418`)**, **M03B merged (`ea185bb`)**, **M03C on `feat/m03c-operational-closeout` awaiting Codex review** (not merged). Brief: [03-identity-and-lifecycle.md](03-identity-and-lifecycle.md); decisions: [ADR 0004](../decisions/0004-reconcilable-identity-and-removal.md), [ADR 0005](../decisions/0005-availability-evidence.md); batch reports: [M03A](03a-identity-and-erasure-report-2026-12-03.md), [M03B](03b-availability-and-discovery-report-2026-12-03.md), [M03C](03c-operational-closeout-report-2026-12-03.md).
+M03 is implemented across three review batches: **M03A merged (`1ddb418`)**, **M03B merged (`ea185bb`)**, **M03C merged (`03f6839`)**. Brief: [03-identity-and-lifecycle.md](03-identity-and-lifecycle.md); decisions: [ADR 0004](../decisions/0004-reconcilable-identity-and-removal.md), [ADR 0005](../decisions/0005-availability-evidence.md); batch reports: [M03A](03a-identity-and-erasure-report-2026-12-03.md), [M03B](03b-availability-and-discovery-report-2026-12-03.md), [M03C](03c-operational-closeout-report-2026-12-03.md).
 
 ## What M03 delivered
 
@@ -23,12 +23,12 @@ Snapshot/status/availability fixture matrix (25 tests across `test_m03b_snapshot
 
 ## Operational evidence (actual, not implied)
 
-Recorded window 2026-12-02 16:51 → 2026-12-03 19:12 UTC (~26.4 h): 49 runs, 48 completed, 1 failed/interrupted, completion 98% (48/49), 0 retries, 47 ledger requests, 0 retention removals, Jobicy verification 1 batch / 53 IDs / 0 failures (reported separately). Longest observed gap 7.6 h. Documented interruptions: scheduler process absent 17:24–18:17 UTC (no cause assigned) and stopped since 19:12 UTC; all run/ledger evidence preserved. The seven-day evaluation remains open and non-blocking; the M03C launchd wrapper makes the single scheduler process survive session restarts once the owner starts it.
+Recorded window 2026-12-02 16:51 → 2026-12-03 19:12 UTC (~26.4 h): 49 runs, 48 completed, 1 failed/interrupted, completion 98% (48/49), 0 retries, 47 ledger requests, 0 retention removals, Jobicy verification 1 batch / 53 IDs / 0 failures (reported separately). Longest observed gap 7.6 h. Documented interruptions: scheduler process absent 17:24–18:17 UTC (no cause assigned) and stopped since 19:12 UTC; all run/ledger evidence preserved. The seven-day evaluation remains open and non-blocking; the M03C launchd wrapper supports a detached scheduler once installed and started. Installation and live behavior have yet to be verified.
 
 ## Verification (branch, 2026-12-03 UTC)
 
-ruff format 98 files, ruff check clean, mypy strict clean (37 files), **329 backend tests passed** (main baseline 312 + 17 M03C), frontend npm ci + typecheck + 19 tests + build green, clean PostgreSQL 17 migration to head run twice (no schema change in M03C). PR prepared for Codex review; not merged.
+ruff format 98 files, ruff check clean, mypy strict clean (37 files), **329 backend tests passed** (main baseline 312 + 17 M03C), frontend npm ci + typecheck + 19 tests + build green, clean PostgreSQL 17 migration to head run twice (no schema change in M03C). These were the implementation-branch results before Codex review and merge.
 
 ## Next
 
-M04 per the [draft brief](04-danish-employer-expansion.md): verified namespace/vendor/tenant/region mappings, Copenhagen-first employer registry, reusable ATS adapters, shared pacing, incremental relevant Danish yield, then deterministic ranking once coverage suffices.
+M04 per the [review brief](04-danish-employer-expansion.md): verified namespace/vendor/tenant/region mappings, Copenhagen-first employer registry, reusable ATS adapters, shared pacing, incremental relevant Danish yield, then deterministic ranking once coverage suffices.

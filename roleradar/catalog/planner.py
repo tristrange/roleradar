@@ -1,14 +1,27 @@
-"""Shared partition planner for vacancy identity (ADR 0004, M03A).
+"""Shared partition planner for vacancy identity (ADR 0004, M03A; ADR 0006, M04A).
 
 One planner serves ingestion, reconciliation, operator corrections and purge,
 so equivalent current facts and rejections always produce the same memberships
 regardless of ingestion order:
 
-1. Every occurrence gets its asserted posting keys from supported evidence:
-   its own board namespace (``<kind>-<board>``), an upstream board claim
-   (``<kind>-<board>:<id>``), a typed allowlisted ATS posting URL
-   (``[[matching.ats_posting_rules]]``), or a canonical listing URL that passes
-   the configured posting-level allowlist on a non-provider host (ADR 0003).
+1. Every occurrence gets its asserted posting keys from supported evidence,
+   resolved through the typed employer/board registry (ADR 0006):
+   - its own source namespace, ONLY when that namespace is a registered board
+     binding (config registry merged with the durable `board_bindings` rows —
+     a similar-looking unregistered key asserts no board identity);
+   - an upstream board claim, ONLY through an explicit per-aggregator
+     per-vendor decoder (``[[matching.upstream_claims]]``) whose
+     ``<tenant>:<id>`` parses under the vendor profile AND resolves to exactly
+     one registered board (a regionless claim that matches boards in several
+     regions stays unresolved);
+   - a typed ATS posting URL on a registered vendor posting host, strictly
+     validated (entire ID segment, exact host, https, no credentials/port,
+     allowed route shape; tracking query and the evidenced apply-route
+     variant canonicalized) and resolved to the exact registered
+     tenant/region board;
+   - or a canonical listing URL that passes the configured posting-level
+     allowlist (ADR 0003) on a non-provider host. The generic fallback NEVER
+     applies on an ATS posting host, so it cannot evade the registry.
    Sources with ``auto_match = false`` (e.g. Himalayas, whose URL-shaped
    external ID must be erased and has no permitted durable key) contribute no
    cross-source keys at all.
@@ -34,7 +47,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -52,11 +66,15 @@ from roleradar.models import (
     VacancyState,
     canonical_pair,
 )
+from roleradar.registry import (
+    BoardRef,
+    PostingHostProfile,
+    merge_persisted_boards,
+    parse_posting_url,
+    persisted_board_refs,
+)
 
-RULE_VERSION = "m03a.1"
-
-# Upstream ATS kinds whose external IDs embed "<board>:<id>" (board-scoped).
-BOARD_ATS_KINDS = frozenset({"ashby", "greenhouse", "lever"})
+RULE_VERSION = "m04a.1"
 
 _DEFAULT_URL_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p) for p in DEFAULT_CANONICAL_URL_PATTERNS
@@ -78,16 +96,97 @@ def host_of(url: str) -> str | None:
 
 
 @dataclass(frozen=True)
+class UpstreamClaimDecoder:
+    """One explicit per-aggregator per-vendor upstream-claim decoder (ADR 0006).
+
+    Parses a ``<tenant>:<id>`` claim under the vendor's selector/ID profiles.
+    The claim only becomes identity evidence when it resolves to exactly one
+    registered board (see MatchingConfig.resolve_board_any_region).
+    """
+
+    aggregator: str
+    vendor: str
+    tenant_pattern: re.Pattern[str]
+    id_pattern: re.Pattern[str]
+
+    def parse(self, claim: str) -> tuple[str, str] | None:
+        tenant, sep, ident = claim.partition(":")
+        if not sep or not tenant or not ident or ":" in ident:
+            return None
+        if self.tenant_pattern.fullmatch(tenant) is None:
+            return None
+        if self.id_pattern.fullmatch(ident) is None:
+            return None
+        return tenant, ident
+
+
+@dataclass(frozen=True)
 class MatchingConfig:
     """Everything the planner needs, assembled once per entry point."""
 
     provider_hosts: frozenset[str] = frozenset()
     # None means the built-in posting-level patterns (ADR 0003).
     canonical_url_patterns: tuple[re.Pattern[str], ...] | None = None
-    # Typed ATS posting-host rules: (vendor, host, compiled tenant/id pattern).
-    ats_rules: tuple[tuple[str, str, re.Pattern[str]], ...] = ()
+    # Typed ATS posting-host profiles from the registered vendor profiles
+    # (ADR 0006): strict host boundary, typed tenant/id route per region.
+    ats_profiles: tuple[PostingHostProfile, ...] = ()
     # None means every source is matchable; otherwise only these source keys.
     matchable_sources: frozenset[str] | None = None
+    # Source keys explicitly excluded from automatic matching (auto_match =
+    # false while their source entry exists). Persisted board bindings never
+    # re-add these (ADR 0006 preservation respects explicit exclusions).
+    non_matchable_sources: frozenset[str] = frozenset()
+    # Registered board bindings: namespace -> BoardRef (config registry; the
+    # planner merges the durable persisted bindings over these).
+    boards: Mapping[str, BoardRef] = field(default_factory=dict)
+    # (vendor, region, tenant) -> namespace; validated unique in the registry.
+    board_index: Mapping[tuple[str, str, str], str] = field(default_factory=dict)
+    # Explicit upstream-claim decoders (per aggregator + vendor).
+    upstream_decoders: tuple[UpstreamClaimDecoder, ...] = ()
+    # Configured source key -> ATS vendor served by that source's provider
+    # kind (None for non-ATS sources). Validated against durable board
+    # bindings under the writer lock before any request or write (ADR 0006).
+    source_vendors: Mapping[str, str | None] = field(default_factory=dict)
+
+    def resolve_board(self, vendor: str, region: str, tenant: str) -> str | None:
+        """The one registered namespace for (vendor, region, tenant), if any."""
+        return self.board_index.get((vendor, region, tenant))
+
+    def resolve_board_any_region(self, vendor: str, tenant: str) -> str | None:
+        """Unique registered namespace for (vendor, tenant) across regions.
+
+        A regionless upstream claim is ambiguous when the same tenant string
+        exists in several data planes (e.g. Lever global vs EU): it then
+        resolves to None and stays inspection evidence.
+        """
+        matches = {
+            ns for (v, _region, t), ns in self.board_index.items() if v == vendor and t == tenant
+        }
+        if len(matches) == 1:
+            return next(iter(matches))
+        return None
+
+    def with_persisted_boards(self, session: Session) -> MatchingConfig:
+        """Merge the durable `board_bindings` rows over the config view.
+
+        A persisted binding is authoritative for its namespace, so pausing,
+        blocking, retiring or removing a board from the config never changes
+        identity resolution of its already-collected data (ADR 0006).
+
+        A retained board also keeps its MATCHING eligibility when its fetch
+        config (source entry) was removed: persisted namespaces stay matchable
+        unless they are explicitly excluded (auto_match = false). Matching
+        eligibility is therefore preserved separately from fetch configuration.
+        """
+        persisted = persisted_board_refs(session)
+        if not persisted:
+            return self
+        boards, index = merge_persisted_boards(self.boards, persisted)
+        matchable = self.matchable_sources
+        if matchable is not None:
+            retained = frozenset(persisted) - self.non_matchable_sources
+            matchable = frozenset(matchable | retained)
+        return replace(self, boards=boards, board_index=index, matchable_sources=matchable)
 
 
 @dataclass(frozen=True, order=True)
@@ -146,44 +245,47 @@ def _valid_https_url(url: str) -> bool:
 def _posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> tuple[frozenset[PostingKey], bool]:
     """Asserted posting keys for one occurrence, plus an incompatibility flag.
 
-    An occurrence asserting two different strong (ATS) posting keys — e.g. an
-    Ashby mirror whose upstream claim says posting A while its verified
-    posting URL parses to posting B — is incompatible and excluded from
-    automatic linking.
+    M04A (ADR 0006): all board identity resolves through the registry — the
+    source namespace only asserts a board when registered, upstream claims
+    only through an explicit decoder with a unique registered resolution, and
+    ATS posting URLs only through the typed vendor host profiles with strict
+    validation. An occurrence asserting two different strong (ATS) posting
+    keys — e.g. an Ashby mirror whose upstream claim says posting A while its
+    verified posting URL parses to posting B — is incompatible and excluded
+    from automatic linking.
     """
     keys: set[PostingKey] = set()
-    for kind in sorted(BOARD_ATS_KINDS):
-        prefix = f"{kind}-"
-        if occ.source_key.startswith(prefix) and len(occ.source_key) > len(prefix):
-            # One source namespace always identifies the same board.
-            keys.add(PostingKey("ats_board", occ.source_key, occ.external_id))
-    if (
-        occ.upstream_source in BOARD_ATS_KINDS
-        and occ.upstream_external_id
-        and ":" in occ.upstream_external_id
-    ):
-        board, _, board_id = occ.upstream_external_id.partition(":")
-        board, board_id = board.strip(), board_id.strip()
-        if board and board_id:
-            keys.add(PostingKey("ats_board", f"{occ.upstream_source}-{board}", board_id))
+    # 1. The occurrence's own namespace, only when registered as a board.
+    if occ.source_key in mc.boards:
+        # One registered namespace identifies exactly one verified board.
+        keys.add(PostingKey("ats_board", occ.source_key, occ.external_id))
+    # 2. Upstream board claims via explicit per-aggregator per-vendor decoders.
+    if occ.upstream_source and occ.upstream_external_id:
+        for decoder in mc.upstream_decoders:
+            if decoder.aggregator != occ.source_key or decoder.vendor != occ.upstream_source:
+                continue
+            parsed = decoder.parse(occ.upstream_external_id)
+            if parsed is None:
+                continue
+            tenant, ident = parsed
+            namespace = mc.resolve_board_any_region(decoder.vendor, tenant)
+            if namespace is not None:
+                keys.add(PostingKey("ats_board", namespace, ident))
+    # 3. Typed ATS posting URLs on registered vendor posting hosts.
     url = occ.listing_url
     if url and _valid_https_url(url):
         host = host_of(url)
-        if host is not None:
-            # Typed, allowlisted ATS posting hosts (ADR 0004): full URL must
-            # match the vendor's tenant/id pattern. Board-scoped vendors
-            # normalize to the same key as the `<vendor>-<tenant>` namespace,
-            # so distinct supported representations corroborate one another.
-            for vendor, rule_host, pattern in mc.ats_rules:
-                if host == rule_host:
-                    matched = pattern.match(url)
-                    if matched is not None:
-                        tenant = matched.group("tenant")
-                        posting_id = matched.group("id")
-                        if vendor in BOARD_ATS_KINDS:
-                            keys.add(PostingKey("ats_board", f"{vendor}-{tenant}", posting_id))
-                        else:
-                            keys.add(PostingKey("ats_posting", f"{vendor}:{tenant}", posting_id))
+        profile = next((p for p in mc.ats_profiles if p.host == host), None) if host else None
+        if profile is not None:
+            parsed = parse_posting_url(profile, url)
+            if parsed is not None:
+                tenant, ident = parsed
+                namespace = mc.resolve_board(profile.vendor, profile.region, tenant)
+                if namespace is not None:
+                    keys.add(PostingKey("ats_board", namespace, ident))
+            # ATS posting hosts never fall through to the generic canonical
+            # URL fallback: a generic pattern cannot evade the registry.
+        elif host is not None and host not in mc.provider_hosts:
             # Generic canonical URL allowlist (ADR 0003): posting-level shape
             # AND host not owned by a configured provider (aggregator and
             # redirect hosts never merge). An explicitly EMPTY pattern list
@@ -193,7 +295,7 @@ def _posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> tuple[frozenset[
                 if mc.canonical_url_patterns is None
                 else mc.canonical_url_patterns
             )
-            if host not in mc.provider_hosts and any(p.match(url) for p in patterns):
+            if any(p.match(url) for p in patterns):
                 keys.add(PostingKey("canonical_url", "", url))
     strong = {(k.domain, k.scope, k.ident) for k in keys if k.domain != "canonical_url"}
     incompatible = len(strong) > 1
@@ -202,6 +304,8 @@ def _posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> tuple[frozenset[
 
 def plan_catalog(session: Session, mc: MatchingConfig) -> Plan:
     """Compute the full deterministic partition of the catalog (read-only)."""
+    # Durable bindings win over the config view for their namespaces (ADR 0006).
+    mc = mc.with_persisted_boards(session)
     occurrences = (
         session.execute(
             select(SourceOccurrence).order_by(

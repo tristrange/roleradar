@@ -87,8 +87,10 @@ from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.models import IngestionRun, RunOutcome, RunStatus
 from roleradar.providers.base import Provider, install_pacing_hooks
+from roleradar.registry import BoardBindingConflictError, sync_board_bindings
 
 __all__ = [
+    "BoardBindingConflictError",
     "InfrastructureError",
     "IngestionService",
     "LockBusyError",
@@ -224,6 +226,28 @@ class IngestionService:
             if wanted in {h.lower() for h in g.hosts}
         )
 
+    def _sync_bindings(self) -> None:
+        """M04A: persist/validate durable board bindings under the writer lock.
+
+        Raises BoardBindingConflictError (before any request or mutation) when
+        a populated namespace's durable binding conflicts with the reviewed
+        registry; database failures are infrastructure.
+        """
+        session = self._session_factory()
+        try:
+            sync_board_bindings(
+                session, self._matching.boards, self._now(), self._matching.source_vendors
+            )
+            session.commit()
+        except BoardBindingConflictError:
+            session.rollback()
+            raise
+        except SQLAlchemyError as exc:
+            session.rollback()
+            raise _infrastructure(exc) from exc
+        finally:
+            session.close()
+
     def run(
         self,
         provider: Provider,
@@ -269,6 +293,11 @@ class IngestionService:
             )
         if not 1 <= page_size <= 100:
             raise ValueError("page_size must be between 1 and 100")
+        # M04A (ADR 0006): sync/validate the durable board bindings BEFORE the
+        # run record is created — a config edit that reassigns a populated
+        # namespace fails here, before any provider request or catalog
+        # mutation, with an actionable diagnostic.
+        self._sync_bindings()
         requested_scope = scope_name
         if scope_name == NEXT_SCOPE:
             scope_name = self._next_scope_name(source_config)

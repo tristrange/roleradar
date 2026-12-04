@@ -1,6 +1,6 @@
 # ADR 0004. Reconcilable vacancy identity and source removal
 
-Status: accepted design for M03. Implementation pending.
+Status: accepted and merged in M03A (`1ddb418`). M04 proposes explicit board binding in [ADR 0006](0006-employer-board-identity.md).
 
 Date: 2026-12-03.
 

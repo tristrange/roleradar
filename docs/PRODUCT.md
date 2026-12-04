@@ -8,7 +8,7 @@ RoleRadar helps one person find roles worth applying for and check which sources
 - Look for early-career opportunities without relying on titles such as Junior. Required and preferred experience can differ. A missing experience requirement is unknown. Seniority and experience estimates will support ranking before they support exclusions.
 - Include Danish and English postings. Keep the original display title and location, and support search in both languages.
 - Include Copenhagen and nearby municipalities in the first local feed. Define the boundary with an editable municipality list. Set the initial nearby entries when building the feed and reviewing actual workplace locations. Broader provider filters can gather candidates. Use workplace evidence to decide local inclusion and keep unresolved locations inspectable.
-- Include fully remote openings where a person residing in Denmark can work. Keep ambiguous cases inspectable and mark the evidence. Hybrid roles belong in the local feed when the workplace fits.
+- Include fully remote openings where a person residing in Denmark can work. Keep ambiguous cases inspectable and mark the evidence. Hybrid roles belong in the local feed when the workplace fits. A verified workplace can remain useful when work mode is unknown, with an explicit label.
 
 ## What the user can do
 
@@ -26,5 +26,5 @@ Plan a public portfolio demo with synthetic vacancies, profile data, and applica
 
 | Decision | Working assumption | When the answer matters |
 | --- | --- | --- |
-| Background operation | Run on the user's Mac when it is awake. Start with explicit runs. | If missed runs while the Mac sleeps make the feed stale, choose a local catch-up schedule or an always-on host before changing hosting or cost. |
+| Background operation | Run on the user's Mac when it is awake. Start with explicit runs. | If missed runs while the Mac sleeps make the feed stale, review the measured freshness window and resume one eligible pass per source after wake. Hosting and recurring cost need a separate decision. |
 | Profile privacy | Keep the CV and application history local. Use an edited, structured profile first. | Before any hosted inference or external profile storage. |

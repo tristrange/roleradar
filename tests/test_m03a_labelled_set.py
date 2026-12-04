@@ -9,7 +9,6 @@ denominators; an abstained known positive counts as a false negative.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -21,23 +20,23 @@ from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.service import apply_page
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.models import SourceOccurrence
+from tests.conftest import (
+    GREENHOUSE_ACME_BOARD,
+    LEVER_ACME_BOARD,
+    registry_boards,
+    registry_mc,
+)
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.me", "jobicy.com", "himalayas.app", "jobs.ashbyhq.com"})
-ASHBY_ATS = (
-    (
-        "ashby",
-        "jobs.ashbyhq.com",
-        re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
-    ),
+MC = registry_mc(
+    hosts=HOSTS,
+    boards=registry_boards(GREENHOUSE_ACME_BOARD, LEVER_ACME_BOARD),
 )
-MC = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)
-MC_NO_HIM = MatchingConfig(
-    provider_hosts=HOSTS,
-    ats_rules=ASHBY_ATS,
-    matchable_sources=frozenset(
-        {"ashby-teton", "ashby-pandektes", "freehire", "jobicy", "careersdenmark"}
-    ),
+MC_NO_HIM = registry_mc(
+    hosts=HOSTS,
+    boards=registry_boards(GREENHOUSE_ACME_BOARD, LEVER_ACME_BOARD),
+    matchable=frozenset({"ashby-teton", "ashby-pandektes", "freehire", "jobicy", "careersdenmark"}),
 )
 
 U1 = "11111111-1111-4111-8111-111111111111"
@@ -279,10 +278,14 @@ CASES: list[Case] = [
                 ),
             ),
         ],
+        # M04A (ADR 0006): fh-1 asserts TWO different strong ATS posting keys
+        # (ashby claim teton:U1 + typed greenhouse URL acme:100) — a
+        # contradiction between validated claims, so it is quarantined and no
+        # pair links.
         {
-            (ref("ashby-teton", U1), ref("freehire", "fh-1")): "same",
-            (ref("freehire", "fh-1"), ref("jobicy", "j-1")): "same",
-            (ref("ashby-teton", U1), ref("jobicy", "j-1")): "same",
+            (ref("ashby-teton", U1), ref("freehire", "fh-1")): "different",
+            (ref("freehire", "fh-1"), ref("jobicy", "j-1")): "different",
+            (ref("ashby-teton", U1), ref("jobicy", "j-1")): "different",
         },
     ),
     Case(
@@ -479,6 +482,13 @@ CASES: list[Case] = [
             (ref("freehire", "fh-1"), ref("careersdenmark", "c-1")): "same",
             (ref("ashby-teton", U1), ref("careersdenmark", "c-1")): "same",
         },
+        # M04A: upstream claims need an explicit PER-AGGREGATOR decoder; this
+        # case registers one for careersdenmark as well as freehire.
+        mc=registry_mc(
+            hosts=HOSTS,
+            boards=registry_boards(GREENHOUSE_ACME_BOARD, LEVER_ACME_BOARD),
+            decoders=("freehire:ashby", "careersdenmark:ashby"),
+        ),
     ),
 ]
 

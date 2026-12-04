@@ -17,7 +17,6 @@ from sqlalchemy.engine import Engine
 
 from roleradar.api.app import create_app
 from roleradar.catalog.planner import (
-    MatchingConfig,
     OccKey,
     plan_catalog,
     reconcile,
@@ -33,23 +32,23 @@ from roleradar.models import (
     Vacancy,
     VacancyAlias,
 )
+from tests.conftest import GREENHOUSE_ACME_BOARD, registry_boards, registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 14, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.me", "jobicy.com", "himalayas.app", "jobs.ashbyhq.com"})
-ASHBY_ATS = (
-    (
-        "ashby",
-        "jobs.ashbyhq.com",
-        re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
-    ),
+MC = registry_mc(
+    hosts=HOSTS,
+    boards=registry_boards(GREENHOUSE_ACME_BOARD),
+    canonical=(re.compile(r"^https://acme-careers\.example\.com/jobs/\d+$"),),
+    decoders=("freehire:ashby", "jobicy:ashby"),
 )
-MC = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)
 # Himalayas excluded from automatic cross-source matching (auto_match=false).
-MC_NO_HIM = MatchingConfig(
-    provider_hosts=HOSTS,
-    ats_rules=ASHBY_ATS,
-    matchable_sources=frozenset({"ashby-teton", "freehire", "jobicy", "careersdenmark"}),
+MC_NO_HIM = registry_mc(
+    hosts=HOSTS,
+    boards=registry_boards(GREENHOUSE_ACME_BOARD),
+    canonical=(re.compile(r"^https://acme-careers\.example\.com/jobs/\d+$"),),
+    matchable=frozenset({"ashby-teton", "freehire", "jobicy", "careersdenmark"}),
 )
 
 UUID1 = "11111111-1111-4111-8111-111111111111"
@@ -96,7 +95,7 @@ def truncate(engine: Engine) -> None:
 def seed_triangle(session_factory, mc=MC):
     """A-B-C: A(ashby) shares board key with B(freehire upstream); B shares a
     canonical URL with C(jobicy). All three form one component."""
-    url = "https://boards.greenhouse.io/acme/jobs/100"
+    url = "https://acme-careers.example.com/jobs/100"
     apply(
         session_factory,
         "ashby-teton",
@@ -151,11 +150,11 @@ def test_partition_is_deterministic_across_all_ingestion_orders(
             1,
         ),
         "jobicy": (
-            [obs("j-1", "Role A (j)", listing_url="https://boards.greenhouse.io/acme/jobs/100")],
+            [obs("j-1", "Role A (j)", listing_url="https://acme-careers.example.com/jobs/100")],
             1,
         ),
         "careersdenmark": (
-            [obs("c-1", "Role A (c)", listing_url="https://boards.greenhouse.io/acme/jobs/100")],
+            [obs("c-1", "Role A (c)", listing_url="https://acme-careers.example.com/jobs/100")],
             1,
         ),
     }
@@ -168,7 +167,7 @@ def test_partition_is_deterministic_across_all_ingestion_orders(
                 "Role A (fh)",
                 upstream_source="ashby",
                 upstream_external_id=f"teton:{UUID1}",
-                listing_url="https://boards.greenhouse.io/acme/jobs/100",
+                listing_url="https://acme-careers.example.com/jobs/100",
             )
         ],
         1,
@@ -192,7 +191,7 @@ def test_out_of_group_candidate_not_hidden_behind_in_group_hit(session_factory) 
     candidate. X-Y are already grouped via a shared URL; Z arrives with a
     board claim linking to W (external), and Z also shares the URL — the whole
     component {X, Y, Z, W} must form, not stop at the first in-group hit."""
-    url_a = "https://boards.greenhouse.io/acme/jobs/201"
+    url_a = "https://acme-careers.example.com/jobs/201"
     apply(
         session_factory,
         "jobicy",
@@ -231,8 +230,8 @@ def test_two_existing_multi_member_groups_merge_into_one(session_factory) -> Non
     when ashby UUID1 arrives and f-1 carries its board claim: the planner
     considers ALL members of affected existing groups, including external
     ones."""
-    url_a = "https://boards.greenhouse.io/acme/jobs/301"
-    url_b = "https://boards.greenhouse.io/acme/jobs/302"
+    url_a = "https://acme-careers.example.com/jobs/301"
+    url_b = "https://acme-careers.example.com/jobs/302"
     apply(
         session_factory, "jobicy", [obs("j-1", "R", listing_url=url_a, work_mode=WorkMode.REMOTE)]
     )
@@ -308,7 +307,7 @@ def test_rejection_survives_replay_and_third_party_bridge(session_factory) -> No
     """A-B rejected. C arrives later carrying evidence linking to BOTH A and B
     (third-party bridge): the component still abstains; replay does not
     re-apply anything."""
-    url_a = "https://boards.greenhouse.io/acme/jobs/401"
+    url_a = "https://acme-careers.example.com/jobs/401"
     apply(
         session_factory,
         "ashby-teton",
@@ -534,7 +533,7 @@ def test_legacy_membership_without_positive_evidence_is_recomputed(session_facto
 def test_himalayas_excluded_from_auto_matching_but_acquisition_and_dedup_unaffected(
     session_factory,
 ) -> None:
-    url = "https://boards.greenhouse.io/acme/jobs/500"
+    url = "https://acme-careers.example.com/jobs/500"
     him_url = "https://himalayas.app/job/abc-123"  # URL-shaped external ID
     apply(
         session_factory,
@@ -572,7 +571,7 @@ def test_reconcile_detaches_himalayas_membership_that_relied_on_auto_matching(
     """A pre-existing Himalayas membership created under automatic matching is
     detached by reconciliation (himalayas cannot bridge groups), while its own
     single-source group is preserved."""
-    url = "https://boards.greenhouse.io/acme/jobs/501"
+    url = "https://acme-careers.example.com/jobs/501"
     him_url = "https://himalayas.app/job/xyz-789"
     # Ingest WITH matching enabled (legacy state): they merge.
     apply(
@@ -696,7 +695,7 @@ def test_split_destination_projection_is_refreshed_pr7_p2(session_factory) -> No
     first handle, B joins C's handle — the destination handle's projection
     (title, provenance, eligibility, discovery) must be refreshed, not left
     stale."""
-    url_c = "https://boards.greenhouse.io/acme/jobs/800"
+    url_c = "https://acme-careers.example.com/jobs/800"
     apply(
         session_factory,
         "ashby-teton",

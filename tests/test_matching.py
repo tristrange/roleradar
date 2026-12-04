@@ -21,7 +21,6 @@ from sqlalchemy.orm import sessionmaker
 
 from roleradar.api.app import create_app
 from roleradar.catalog.planner import (
-    MatchingConfig,
     OccKey,
     plan_catalog,
     reconcile,
@@ -31,19 +30,18 @@ from roleradar.catalog.planner import (
 from roleradar.catalog.service import apply_page
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.models import MatchEdge, MatchRejection, SourceOccurrence, Vacancy
-from tests.conftest import make_source_config
+from tests.conftest import (
+    GREENHOUSE_ACME_BOARD,
+    LEVER_ACME_BOARD,
+    make_source_config,
+    registry_boards,
+    registry_mc,
+)
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 13, 0, 0, tzinfo=UTC)
 HOSTS = frozenset({"freehire.me", "jobicy.com", "himalayas.app", "jobs.ashbyhq.com"})
-ASHBY_ATS = (
-    (
-        "ashby",
-        "jobs.ashbyhq.com",
-        re.compile(r"^https://jobs\.ashbyhq\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"),
-    ),
-)
-MC = MatchingConfig(provider_hosts=HOSTS, ats_rules=ASHBY_ATS)
+MC = registry_mc(hosts=HOSTS, boards=registry_boards(GREENHOUSE_ACME_BOARD, LEVER_ACME_BOARD))
 
 
 def obs(external_id: str, title: str, **kwargs) -> SourceObservation:
@@ -143,11 +141,20 @@ def test_upstream_board_id_match_merges_and_records_evidence(session_factory) ->
 
 
 def test_canonical_listing_url_match(session_factory) -> None:
-    url = "https://boards.greenhouse.io/acme/jobs/42"  # posting-level employer ATS URL
+    # ADR 0003: a posting-level employer URL on a NON-ATS host merges only when
+    # it passes an explicit canonical_url_patterns entry (ATS hosts are
+    # typed-only through the registry since M04A, ADR 0006).
+    url = "https://acme-careers.example.com/jobs/42"
+    mc = registry_mc(
+        hosts=HOSTS,
+        boards=registry_boards(GREENHOUSE_ACME_BOARD, LEVER_ACME_BOARD),
+        canonical=(re.compile(r"^https://acme-careers\.example\.com/jobs/\d+$"),),
+    )
     apply(
         session_factory,
         "jobicy",
         [obs("j-1", "Backend Engineer", listing_url=url, apply_url=url, work_mode=WorkMode.REMOTE)],
+        mc=mc,
     )
     apply(
         session_factory,
@@ -160,6 +167,7 @@ def test_canonical_listing_url_match(session_factory) -> None:
                 apply_url="https://ats.example.com/apply/42",
             )
         ],
+        mc=mc,
     )
     v, o, m = counts(session_factory)
     assert (v, o, m) == (1, 2, 1)
@@ -791,10 +799,11 @@ def test_posting_level_url_on_provider_host_never_merges(session_factory) -> Non
 
 
 def test_url_matching_disabled_with_empty_patterns(session_factory) -> None:
-    """Passing no patterns disables canonical-URL matching entirely; the
-    authoritative board-ID rule is unaffected."""
-    url = "https://boards.greenhouse.io/acme/jobs/42"
-    mc = MatchingConfig(provider_hosts=HOSTS, canonical_url_patterns=(), ats_rules=ASHBY_ATS)
+    """Passing no patterns disables canonical-URL matching entirely; the typed
+    ATS registry rule is unaffected (an ATS posting URL still resolves through
+    a registered board)."""
+    url = "https://acme-careers.example.com/jobs/42"
+    mc = registry_mc(hosts=HOSTS, canonical=())
     with session_factory() as session:
         apply_page(
             session,
@@ -852,10 +861,30 @@ base_url = "https://freehire.test/api"
         canonical_url_patterns(load_config(bad))
 
 
-def test_ats_posting_rules_config_validates_named_groups(tmp_path) -> None:
+def test_legacy_ats_posting_rules_superseded_by_registry(tmp_path) -> None:
+    """M04A (ADR 0006): matching.ats_posting_rules is superseded by the
+    [[boards]] registry. A legacy entry identical to the old built-in Ashby
+    rule is accepted and ignored; any custom rule is a config error because
+    typed ATS URL profiles now come from the registered vendor profiles."""
     from pathlib import Path
 
     from roleradar.config import load_config
+
+    ok = tmp_path / "ok.toml"
+    ok.write_text(
+        """
+[database]
+url = "postgresql+psycopg://u:p@127.0.0.1:5432/unused"
+[[matching.ats_posting_rules]]
+vendor = "ashby"
+host = "jobs.ashbyhq.com"
+pattern = "^https://jobs\\\\.ashbyhq\\\\.com/(?P<tenant>[^/]+)/(?P<id>[0-9a-fA-F-]{36})$"
+[sources.freehire]
+base_url = "https://freehire.test/api"
+page_size = 5
+"""
+    )
+    assert load_config(Path(ok)).matching.upstream_claims  # loads fine
 
     bad = tmp_path / "bad.toml"
     bad.write_text(
@@ -871,5 +900,5 @@ base_url = "https://freehire.test/api"
 page_size = 5
 """
     )
-    with pytest.raises(ValueError, match="must define named"):
+    with pytest.raises(ValueError, match=r"superseded by the .*boards.* registry"):
         load_config(Path(bad))

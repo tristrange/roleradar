@@ -150,6 +150,57 @@ same Python 3.13 and PostgreSQL 17 as local.
    stopped; apply to an existing catalog with `uv run alembic upgrade head`
    (verified on the M02D catalog via a disposable preview copy first, and on a
    clean database, run twice).
+
+   M04A (ADR 0006) adds the typed employer/board registry. **Config upgrade:**
+   add the `[[employers]]` / `[[boards]]` tables and the
+   `[[matching.upstream_claims]]` decoder to `config.toml` (copy the new
+   `config.example.toml`), register every board-scoped ATS source's namespace
+   in `[[boards]]` with `base_url` = the vendor endpoint origin and
+   `adapter.board` = the registered tenant, and drop any custom
+   `[[matching.ats_posting_rules]]` (a legacy entry identical to the old
+   built-in Ashby rule is accepted and ignored; anything else is a config
+   error). ATS hosts are removed from `matching.canonical_url_patterns`
+   (typed ATS URLs now resolve only through the registry). Migration
+   `0006_board_bindings` adds the durable `board_bindings` table, seeds the
+   two known live namespaces (`ashby-teton`, `ashby-pandektes`) from an
+   explicit allowlist, binds any other populated board-shaped namespace from
+   the reviewed config registry, and STOPS with a diagnostic if a populated
+   board-shaped namespace has no reviewed binding. Run upgrades with the
+   scheduler stopped (`ops/scheduler.sh ensure-stopped`), on a clean database
+   (twice) and on a populated preview copy first. New CLI:
+
+   ```sh
+   uv run roleradar boards list      # registry + durable binding state (read-only)
+   uv run roleradar boards verify    # under the writer lock, read-only check of
+                                     # the reviewed registry vs durable bindings;
+                                     # exit 2 on conflict
+   ```
+
+   Every writer command (`ingest`, `schedule`, `retention`, `reconcile-matches`,
+   `matches`) syncs `board_bindings` under the lock BEFORE any provider request
+   or catalog mutation; reassigning a populated namespace to another board is
+   a config error (exit 2). Staged boards (`ashby-toogoodtogo`, `ashby-corti`,
+   `ashby-light-inc`) ship `enabled = false`: `ingest --source` exits 2 with
+   zero requests and `ingest --all` skips them. Bounded M04A smoke recipe
+   (approved live boards only, scheduler stopped, isolated local database,
+   one unfiltered metadata-only GET per approved board, group spacing
+   respected, fixed request budget, stop at denial/429/schema drift, aggregate
+   counts only in reports):
+
+   ```sh
+   ops/scheduler.sh ensure-stopped
+   docker compose exec db psql -U roleradar -d postgres -c "CREATE DATABASE roleradar_m04a_smoke"
+   ROLERADAR_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_m04a_smoke \
+     uv run alembic upgrade head
+   ROLERADAR_DATABASE_URL=... uv run roleradar ingest --source ashby-teton --max-pages 1
+   ROLERADAR_DATABASE_URL=... uv run roleradar ingest --source ashby-pandektes --max-pages 1
+   ROLERADAR_DATABASE_URL=... uv run roleradar boards verify
+   ROLERADAR_DATABASE_URL=... uv run roleradar reconcile-matches --dry-run
+   ```
+
+   Rollback: `uv run alembic downgrade -1` drops `board_bindings` (the config
+   registry still resolves the two known namespaces, so partitions are
+   unchanged); re-apply with `uv run alembic upgrade head`.
 7. Run `uv run roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.

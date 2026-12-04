@@ -31,6 +31,14 @@ two-way partition, SIDE_* = comma-separated `source:external_id` lists).
 `probe-mcp` performs a scripted no-LLM MCP lookup (initialize/tools/list/
 search_jobs) and persists nothing. HTTP remains read-only.
 
+M04A adds `roleradar boards list` (registry + durable binding state, read-only)
+and `roleradar boards verify` (under the writer lock, read-only: the reviewed
+registry must match the durable `board_bindings`; exit 2 on conflict). Every
+writer command (ingest, schedule, retention, reconcile-matches, matches) syncs
+the durable board bindings under the lock BEFORE any provider request or
+catalog mutation; reassigning a populated namespace to a different board is a
+config error (exit 2) with an actionable diagnostic.
+
 Exit codes for ingest: 0 completed, 1 partial/failed, 2 disabled, unknown
 source/scope, unregistered provider kind, or other usage/config error, 3
 another ingestion run holds the lock, 4 the source's run cadence has not
@@ -73,6 +81,14 @@ from roleradar.ingestion.service import (
 )
 from roleradar.models import RunOutcome
 from roleradar.providers.base import build_provider
+from roleradar.registry import (
+    BoardBindingConflictError,
+    conflict_message,
+    source_binding_conflicts,
+    source_conflict_message,
+    sync_board_bindings,
+    verify_board_bindings,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -217,6 +233,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     probe.add_argument("--source", required=True, help="Source key of an MCP source")
     probe.add_argument("--max-pages", type=int, default=1, help="Search pages to fetch (default 1)")
+
+    boards = sub.add_parser(
+        "boards",
+        help="M04A employer/board registry (ADR 0006): inspect and verify the "
+        "typed registry against the durable bindings",
+    )
+    boards_sub = boards.add_subparsers(dest="boards_command", required=True)
+    boards_sub.add_parser(
+        "list", help="Show employers, boards and durable binding state (read-only)"
+    )
+    boards_sub.add_parser(
+        "verify",
+        help="Under the writer lock, verify the reviewed registry against the "
+        "durable bindings (read-only; exit 2 on conflict)",
+    )
     return parser
 
 
@@ -292,6 +323,11 @@ def _cmd_ingest(config: Config, args: argparse.Namespace) -> int:
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
+        except BoardBindingConflictError as exc:
+            # M04A: actionable failure BEFORE any provider request or catalog
+            # mutation (no requests were made).
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         except InfrastructureError as exc:
             print(
                 f"error: infrastructure failure ({exc.category}); run stopped, "
@@ -340,6 +376,10 @@ def _cmd_ingest_all(config: Config, args: argparse.Namespace) -> int:
         except LockBusyError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
+        except BoardBindingConflictError as exc:
+            # M04A: raised before any source ran; no requests were made.
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         except InfrastructureError as exc:
             print(
                 f"error: infrastructure failure ({exc.category}); the pass was stopped "
@@ -414,6 +454,14 @@ def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
             session = factory()
             try:
                 now = datetime.now(UTC)
+                # M04A: validate durable board bindings before any catalog
+                # mutation (a populated-namespace conflict exits 2 here).
+                try:
+                    sync_board_bindings(session, mc.boards, now, mc.source_vendors)
+                except BoardBindingConflictError as exc:
+                    session.rollback()
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
                 # Persist active policies first so retention stays enforceable
                 # for sources removed from configuration (M03B).
                 from roleradar.catalog.policies import upsert_source_policies
@@ -528,6 +576,12 @@ def _cmd_reconcile_matches(config: Config, args: argparse.Namespace) -> int:
             session = factory()
             try:
                 now = datetime.now(UTC)
+                try:
+                    sync_board_bindings(session, mc.boards, now, mc.source_vendors)
+                except BoardBindingConflictError as exc:
+                    session.rollback()
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
                 plan = plan_catalog(session, mc)
                 conflicts = sum(1 for g in plan.groups if g.abstained)
                 unsupported = len(plan.blocked)
@@ -577,6 +631,12 @@ def _cmd_matches(config: Config, args: argparse.Namespace) -> int:
                 session = factory()
                 try:
                     now = datetime.now(UTC)
+                    try:
+                        sync_board_bindings(session, mc.boards, now, mc.source_vendors)
+                    except BoardBindingConflictError as exc:
+                        session.rollback()
+                        print(f"error: {exc}", file=sys.stderr)
+                        return 2
                     cmd = args.matches_command
                     if cmd == "inspect":
                         report = inspect_group(session, args.vacancy, mc)
@@ -651,6 +711,116 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_boards(config: Config, args: argparse.Namespace) -> int:
+    """M04A registry inspection/verification (ADR 0006)."""
+    from roleradar.registry import populated_namespaces
+
+    if args.boards_command == "list":
+        engine = make_engine(config.database.url)
+        try:
+            from sqlalchemy import select
+
+            from roleradar.db import make_session_factory
+            from roleradar.models import BoardBinding
+
+            factory = make_session_factory(engine)
+            with factory() as session:
+                rows = {
+                    row.namespace: (
+                        row.vendor,
+                        row.tenant,
+                        row.region,
+                        row.populated,
+                        row.rule_version,
+                    )
+                    for row in session.execute(select(BoardBinding)).scalars()
+                }
+                populated = populated_namespaces(session)
+        finally:
+            engine.dispose()
+        print("employers (registry):")
+        for key in sorted(config.registry.employers):
+            employer = config.registry.employers[key]
+            aliases = f" aliases={list(employer.aliases)}" if employer.aliases else ""
+            print(f"  {key} — {employer.display_name}{aliases}")
+        print("boards (registry) and durable bindings:")
+        for ns in sorted(config.registry.boards):
+            board = config.registry.boards[ns]
+            row = rows.get(ns)
+            if row is None:
+                binding = "no durable binding yet"
+            else:
+                state = "populated" if row[3] or ns in populated else "unpopulated"
+                binding = f"durable binding {state}, rule_version={row[4]}"
+            src = config.sources.get(ns)
+            src_state = (
+                "no source entry (acquisition paused)"
+                if src is None
+                else (f"source enabled={src.enabled}")
+            )
+            print(
+                f"  {ns}: employer={board.employer} vendor={board.vendor} "
+                f"family={board.endpoint_family} region={board.region} tenant={board.tenant} "
+                f"state={board.state} snapshot_capable={board.snapshot_capable} | {src_state} | "
+                f"{binding}"
+            )
+        unbound = sorted(set(rows) - set(config.registry.boards))
+        if unbound:
+            print("durable bindings kept for namespaces no longer in config (evidence preserved):")
+            for ns in unbound:
+                vendor, tenant, region, populated_flag, _version = rows[ns]
+                print(
+                    f"  {ns}: vendor={vendor} tenant={tenant} region={region} "
+                    f"populated={populated_flag}"
+                )
+        return 0
+    # verify: read-only check under the writer lock; exit 2 on conflict.
+    engine = make_engine(config.database.url)
+    try:
+        from sqlalchemy import select
+
+        from roleradar.db import make_session_factory
+        from roleradar.ingestion.lock import IngestionLock, LockBusyError
+        from roleradar.models import BoardBinding
+
+        factory = make_session_factory(engine)
+        mc = matching_config(config)
+        try:
+            with IngestionLock(engine), factory() as session:
+                conflicts = verify_board_bindings(session, mc.boards)
+                source_conflicts = source_binding_conflicts(session, mc.source_vendors)
+                bound_rows = {
+                    row.namespace: (row.populated, row.rule_version)
+                    for row in session.execute(select(BoardBinding)).scalars()
+                }
+                session.rollback()
+        except LockBusyError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+    finally:
+        engine.dispose()
+    for ns in sorted(mc.boards):
+        board = config.registry.boards[ns]
+        bound = bound_rows.get(ns)
+        print(
+            f"board {ns}: vendor={board.vendor} tenant={board.tenant} region={board.region} "
+            f"state={board.state} -> "
+            + (
+                f"bound (populated={bound[0]}, rule_version={bound[1]})"
+                if bound is not None
+                else "not yet bound"
+            )
+        )
+    if conflicts:
+        print(conflict_message(conflicts), file=sys.stderr)
+    if source_conflicts:
+        print(source_conflict_message(source_conflicts), file=sys.stderr)
+    if conflicts or source_conflicts:
+        return 2
+    print("boards verify: OK — reviewed registry matches the durable bindings")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     config = load_config(args.config)
@@ -670,6 +840,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_matches(config, args)
     if args.command == "probe-mcp":
         return _cmd_probe_mcp(config, args)
+    if args.command == "boards":
+        return _cmd_boards(config, args)
     return 2
 
 

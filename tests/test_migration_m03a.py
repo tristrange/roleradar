@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 
 from alembic import command
-from roleradar.catalog.planner import MatchingConfig, reconcile
+from roleradar.catalog.planner import reconcile
 from roleradar.catalog.service import apply_page
 from roleradar.domain import ObservationPage, SourceObservation, WorkMode
 from roleradar.models import (
@@ -32,6 +32,7 @@ from roleradar.models import (
     VacancyAlias,
     VacancyState,
 )
+from tests.conftest import registry_mc
 
 NOW = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 18, 0, 0, tzinfo=UTC)
@@ -245,11 +246,9 @@ def test_populated_0003_upgrade_scrubs_and_migrates() -> None:
         command.upgrade(_alembic(MIG_URL), "head")
         command.upgrade(_alembic(MIG_URL), "head")  # idempotent at head
 
-        mc = MatchingConfig(
-            provider_hosts=frozenset(
-                {"himalayas.app", "freehire.me", "jobicy.com", "jobs.ashbyhq.com"}
-            ),
-            matchable_sources=frozenset({"ashby-teton", "freehire", "jobicy"}),
+        mc = registry_mc(
+            hosts=frozenset({"himalayas.app", "freehire.me", "jobicy.com", "jobs.ashbyhq.com"}),
+            matchable=frozenset({"ashby-teton", "freehire", "jobicy"}),
         )
         with sf() as s:
             # The schema migration scrubs restricted values from match evidence
