@@ -15,11 +15,12 @@ committed again behind a fresh cursor.
 The list is always fetched ungrouped and unfiltered: scope parameters are
 rejected (config validation), and the adapter itself only ever sends
 `mode=json`, `skip` and `limit` — never the documented `location`,
-`commitment`, `team`, `department`, `level` or `group` filters. Requests,
-rows, time and decoded payload size are bounded: requests/pages by the
-runner's budgets, rows per page by the validated `limit`, run time by the
-run budget, and the decoded payload by `_MAX_PAYLOAD_BYTES` read through a
-capped stream before JSON decoding.
+`commitment`, `team`, `department`, `level` or `group` filters. Redirects are
+never followed: a 3xx response fails the page instead of dispatching
+cross-origin. Requests, rows, time and decoded payload size are bounded:
+requests/pages by the runner's budgets, rows per page by the validated
+`limit`, run time by the run budget, and the decoded payload by
+`_MAX_PAYLOAD_BYTES` read through a capped stream before JSON decoding.
 
 M04B1 (ADR 0006): the board binding resolves through the typed registry —
 the source namespace must be a registered `[[boards]]` entry, `base_url`
@@ -28,6 +29,21 @@ region) and `adapter.board` the registered tenant (both validated at config
 load). The occurrence namespace is the registered board namespace because
 Lever posting IDs (strict UUIDs) are unique only per site AND per data
 plane: the same site string can exist on the global and the EU instance.
+
+M04E identity corrections (the M04E brief's Lever validation requirements):
+a strictly typed hosted posting URL whose UUID differs from the response
+posting ID is a row contradiction and is rejected with a fixed reason, and
+`applyUrl` is validated INDEPENDENTLY against the expected tenant, region
+and posting ID (a matching hosted URL cannot mask a foreign apply URL), so
+both fields are checked on their own, including when the other is absent.
+Untyped routes on a Lever host (non-UUID segment, extra path) and non-Lever
+URLs stay non-identity evidence and are never treated as contradictions.
+Cross-page observability keeps the repeated-page traversal guard (a whole
+repeated valid-UUID set, in any order, fails the page) and additionally
+tracks the cross-page ID overlap so a partially overlapping page — an
+evolving board — still advances by the raw page length without triggering
+the repeat failure; the overlap count is a bare diagnostic number and never
+carries identifiers or any inference about closure, absence or completeness.
 
 Field policy (allowed fields only; everything else — description bodies,
 lists, additional text, salary text, personal fields — is discarded at the
@@ -151,6 +167,14 @@ class LeverProvider:
         # repeated page would otherwise produce a fresh cursor that the
         # runner's `repeated_cursor` check cannot see.
         self._seen_page_ids: set[frozenset[str]] = set()
+        # M04E: cross-page ID overlap tracking. Distinct from a repeated page
+        # (the whole ID set seen before, in any order — a failed traversal)
+        # and from a duplicate within one page (rejected per row): a page
+        # with some previously seen IDs and some new IDs may reflect an
+        # evolving board and still advances by the raw page length. Only the
+        # bare overlap COUNT is kept (no identifiers, no closure inference).
+        self._seen_ids: set[str] = set()
+        self.last_page_overlap: int = 0
 
     def set_matching(self, matching: MatchingConfig | None) -> None:
         """Runner hook: typed ATS rules for region/tenant validation."""
@@ -200,13 +224,19 @@ class LeverProvider:
         # Unreachable when the registry validated base_url; stay conservative.
         return next(p for p in self._lever_profiles() if p.region == "global")
 
-    def _url_drift(self, url: str) -> str | None:
-        """Positive wrong-tenant / wrong-region evidence on a posting URL.
+    def _url_drift(self, url: str, external_id: str | None = None) -> str | None:
+        """Positive identity-contradiction evidence on a Lever posting URL.
 
-        Only a URL that STRICTLY parses as a Lever posting of another
-        registered tenant in the same data plane (or of this tenant in the
-        other data plane) counts; anything else on a Lever host is not
-        positive contradiction evidence.
+        Only a URL that STRICTLY parses as a Lever posting on a profiled host
+        counts; anything else on a Lever host (untyped route) or on a foreign
+        host is not positive contradiction evidence. Contradictions, checked
+        per field independently: the other data plane ("wrong region"), another
+        tenant ("wrong tenant" — even when that tenant is not registered), and
+        — when the response row's posting `external_id` is given — a typed
+        hosted/apply URL whose UUID differs from the response posting ID
+        ("posting url id mismatch"). Reasons are fixed strings; never row
+        values. Approved tracking query forms and the canonical `/apply`
+        route variant parse per the typed profile and are not drift.
         """
         host = _host_of(url)
         if host is None:
@@ -218,11 +248,13 @@ class LeverProvider:
                 parsed = parse_posting_url(profile, url)
                 if parsed is None:
                     return None
-                tenant, _ident = parsed
+                tenant, ident = parsed
                 if profile.region != expected_region:
                     return "wrong region"
                 if tenant != expected_tenant:
                     return "wrong tenant"
+                if external_id is not None and ident != external_id:
+                    return "posting url id mismatch"
                 return None
         return None
 
@@ -259,12 +291,21 @@ class LeverProvider:
         params = {"mode": "json", "skip": str(skip), "limit": str(limit)}
         try:
             with client.stream("GET", url, params=params) as response:
+                if response.is_redirect:
+                    # Never follow redirects: a 3xx would dispatch cross-origin
+                    # to an unapproved target. Fail the page instead.
+                    raise PermanentRequestError("redirects are not followed")
                 raise_for_status_safely(response)
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     body += chunk
                     if len(body) > _MAX_PAYLOAD_BYTES:
                         raise InvalidResponseError("response payload exceeds the decoded-size cap")
+                    # M04E: enforce the elapsed-time budget between streamed
+                    # chunks so a slow-drip response cannot run past the
+                    # deadline (the live lookup's 10 s cap must hold during
+                    # consumption, not only before dispatch).
+                    self._gate.enforce_deadline(client)
         except httpx.HTTPError as exc:
             raise transport_error(exc) from exc
         try:
@@ -304,11 +345,18 @@ class LeverProvider:
         # such page would otherwise yield a fresh cursor that the runner's
         # `repeated_cursor` check cannot detect. Fail the page (not retried);
         # earlier committed pages stay preserved and the run reports partial.
+        # M04E: a whole repeated ID set — even in a different order — remains
+        # a failed traversal, while a PARTIAL overlap (some IDs seen before,
+        # some new) may reflect an evolving board: it is counted in
+        # `last_page_overlap` (a bare number, no identifiers, no closure or
+        # completeness inference) and still advances by the raw page length.
         page_identity = frozenset(row_ids)
         if payload and page_identity:
             if page_identity in self._seen_page_ids:
                 raise InvalidResponseError("repeated page: posting traversal did not advance")
+            self.last_page_overlap = len(page_identity & self._seen_ids)
             self._seen_page_ids.add(page_identity)
+            self._seen_ids.update(row_ids)
         # No total and no hasNextPage in the contract: advance by the number
         # of rows actually received (forward progress), and only a fully
         # empty page terminates. A short page therefore triggers exactly one
@@ -339,11 +387,19 @@ class LeverProvider:
         if apply_url is not None and not is_http_url(apply_url):
             return "invalid apply url"
         if listing_url is not None:
-            drift = self._url_drift(listing_url)
+            drift = self._url_drift(listing_url, external_id)
             if drift is not None:
-                # Strictly parsed posting of another tenant or the other data
-                # plane: an identity contradiction, quarantined as a row
-                # rejection (safe reason, never row content).
+                # Strictly parsed posting of another tenant, the other data
+                # plane, or a UUID that contradicts the response posting ID:
+                # an identity contradiction, quarantined as a row rejection
+                # (safe fixed reason, never row content).
+                return drift
+        if apply_url is not None:
+            # M04E: the apply URL is validated independently — a matching
+            # hosted URL cannot mask an apply URL with another tenant,
+            # region or UUID (checked also when hostedUrl is absent).
+            drift = self._url_drift(apply_url, external_id)
+            if drift is not None:
                 return drift
 
         categories = row.get("categories")

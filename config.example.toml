@@ -477,6 +477,27 @@ request_window_seconds = 60
 min_request_interval_seconds = 30.0
 
 # ---------------------------------------------------------------------------
+# M04E mode-C live lookup allowlist (ADR 0007 C, docs/milestones/04e brief).
+# A DEDICATED reviewed allowlist, distinct from per-source `enabled`:
+# `enabled = false` on a Lever source above keeps preventing ALL
+# ingest/scheduler requests, while only the sources listed here may be
+# dispatched by the explicit user-initiated loopback action
+# `POST /live/lookup` (one board per click, one list page, <= page_limit rows,
+# hard dispatch_timeout_seconds cap end to end, shared lever-postings-api
+# pacing and request-ledger accounting under the writer lock). Lookup
+# results are transient: rendered in memory only, served with
+# `Cache-Control: no-store`, never written to the catalog, caches, browser
+# storage or logs — only allowlisted request accounting (provider_requests)
+# persists. SEB (`lever-seb`) and every other board stay rejected before any
+# network dispatch until individually reviewed and allowlisted here.
+# Rollback: remove the entry from `allow`.
+# ---------------------------------------------------------------------------
+[live_lookup]
+allow = ["lever-veo", "lever-inpay-2"]
+dispatch_timeout_seconds = 10.0
+page_limit = 100
+
+# ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
 # (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
 # raw location/geography evidence of a vacancy, so both English and Danish

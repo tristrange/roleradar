@@ -241,6 +241,16 @@ uv run roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
                           # served alone (--static-dir DIR to override)
 ```
 
+M04E mode-C live lookup (ADR 0007 C), served when `[live_lookup].allow` is
+non-empty: `GET /live/boards` lists the reviewed allowlisted boards and
+`POST /live/lookup` with body `{"source": "<key>"}` performs ONE bounded
+live page fetch (one list page per click, <=100 rows, hard 10 s dispatch cap,
+shared request-ledger pacing under the writer lock; cooldown/busy answer with
+zero dispatch). Responses are `Cache-Control: no-store` and transient — the
+backend persists only allowlisted `provider_requests` accounting, never
+provider content. These routes never fire on page load or filter changes;
+only the explicit dashboard button POSTs.
+
 `GET /jobs` accepts bounded filters used by the dashboard: `availability`
 (`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and

@@ -1,0 +1,52 @@
+[
+  {
+    "id": "aaaa0000-0000-4000-8000-000000000001",
+    "text": "ZZSYNTH-MARKER-TITLE Senior Backend Engineer",
+    "hostedUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000001",
+    "applyUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000001/apply",
+    "workplaceType": "hybrid",
+    "country": "DK",
+    "createdAt": 1779435981707,
+    "categories": {
+      "location": "Copenhagen",
+      "commitment": "Full Time",
+      "team": "Engineering",
+      "allLocations": ["Copenhagen", "Remote - Denmark"]
+    },
+    "description": "<p>ZZSYNTH-DESC-MARKER discarded description body.</p>",
+    "descriptionPlain": "ZZSYNTH-DESC-MARKER discarded.",
+    "lists": [{"text": "Requirements", "content": "ZZSYNTH-LIST-MARKER"}],
+    "additional": "ZZSYNTH-ADD-MARKER",
+    "salaryDescription": "ZZSYNTH-SALARY-MARKER"
+  },
+  {
+    "id": "aaaa0000-0000-4000-8000-000000000002",
+    "text": "ZZSYNTH-MARKER-TITLE Machine Learning Engineer",
+    "hostedUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000002?utm_source=careers",
+    "applyUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000002/apply",
+    "workplaceType": "remote",
+    "country": "DK",
+    "createdAt": 1779435981000,
+    "categories": {
+      "location": "Copenhagen",
+      "commitment": "Full-time",
+      "allLocations": ["Copenhagen"]
+    }
+  },
+  {
+    "id": "aaaa0000-0000-4000-8000-000000000003",
+    "text": "ZZSYNTH-MARKER-TITLE Contradictory row (hosted UUID mismatch)",
+    "hostedUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000099",
+    "applyUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000003/apply",
+    "workplaceType": "onsite",
+    "categories": {"location": "Aarhus", "commitment": "Intern", "allLocations": ["Aarhus"]}
+  },
+  {
+    "id": "aaaa0000-0000-4000-8000-000000000004",
+    "text": "ZZSYNTH-MARKER-TITLE Untyped apply route",
+    "hostedUrl": "https://jobs.lever.co/veo/aaaa0000-0000-4000-8000-000000000004",
+    "applyUrl": "https://apply.example-corp.com/forms/ZZSYNTH-APPLY-MARKER",
+    "workplaceType": "unspecified",
+    "categories": {"location": "Aarhus", "allLocations": ["Aarhus"]}
+  }
+]

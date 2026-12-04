@@ -4,6 +4,8 @@ import type {
   IngestionRunList,
   Job,
   JobList,
+  LiveBoardList,
+  LiveLookupResult,
   SourceHealthList,
   View,
   WorkMode,
@@ -19,8 +21,13 @@ export class ApiError extends Error {
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const resp = await fetch(path, { headers: { Accept: "application/json" } });
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    ...init,
+    headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+    // Live lookup responses must never be cached by the browser.
+    cache: "no-store",
+  });
   if (!resp.ok) {
     let detail = `${resp.status} ${resp.statusText}`;
     try {
@@ -35,6 +42,10 @@ async function getJson<T>(path: string): Promise<T> {
     throw new ApiError(resp.status, detail);
   }
   return (await resp.json()) as T;
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  return requestJson<T>(path);
 }
 
 export interface JobsQuery {
@@ -66,3 +77,12 @@ export const fetchSummary = (): Promise<CatalogSummary> => getJson<CatalogSummar
 export const fetchRuns = (limit = 10): Promise<IngestionRunList> =>
   getJson<IngestionRunList>(`/ingestion-runs?limit=${limit}`);
 export const fetchSources = (): Promise<SourceHealthList> => getJson<SourceHealthList>("/sources");
+
+// M04E mode-C live lookup: only ever dispatched by an explicit click.
+export const fetchLiveBoards = (): Promise<LiveBoardList> => getJson<LiveBoardList>("/live/boards");
+export const lookupLive = (source: string): Promise<LiveLookupResult> =>
+  requestJson<LiveLookupResult>("/live/lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source }),
+  });

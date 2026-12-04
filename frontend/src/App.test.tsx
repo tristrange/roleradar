@@ -8,13 +8,17 @@ import { ALL_JOBS, RUNS, SOURCES, SUMMARY, jsonResponse, queryJobs } from "./tes
 import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
-function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSummary } = {}) {
+function installMockApi(
+  options: { failJobsOnce?: boolean; summary?: CatalogSummary; liveDisabled?: boolean } = {},
+) {
   const calls: string[] = [];
   let jobsFailed = false;
   const summary = options.summary ?? SUMMARY;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+  const bodies: string[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     calls.push(url);
+    if (init?.body) bodies.push(String(init.body));
     if (url.startsWith("/catalog/summary")) return jsonResponse(summary);
     if (url.startsWith("/ingestion-runs")) return jsonResponse(RUNS);
     if (url.startsWith("/sources")) return jsonResponse(SOURCES);
@@ -32,11 +36,60 @@ function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSumm
       void path;
       return jsonResponse(queryJobs(new URLSearchParams(qs ?? "")));
     }
+    if (url.startsWith("/live/boards"))
+      return options.liveDisabled
+        ? jsonResponse({ detail: "Not Found" }, 404)
+        : jsonResponse(LIVE_BOARDS);
+    if (url.startsWith("/live/lookup")) return liveLookupResponse();
     return jsonResponse({ detail: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { calls, fetchMock };
+  return { calls, bodies, fetchMock };
 }
+
+/** Synthetic live-lookup boards (allowlist) for the mock API. */
+const LIVE_BOARDS = {
+  items: [
+    { key: "lever-veo", display_name: "Lever — Veo", site_url: "https://jobs.lever.co/veo" },
+    { key: "lever-inpay-2", display_name: "Lever — Inpay", site_url: "https://jobs.lever.co/inpay-2" },
+  ],
+};
+
+let liveLookupCalls = 0;
+let liveLookupScript: ((call: number) => { body: unknown; status?: number }) | null = null;
+
+function liveLookupResponse() {
+  liveLookupCalls += 1;
+  const call = liveLookupCalls;
+  if (liveLookupScript) {
+    const r = liveLookupScript(call);
+    return jsonResponse(r.body, r.status ?? 200);
+  }
+  return jsonResponse(LIVE_LOOKUP_OK);
+}
+
+const LIVE_LOOKUP_OK = {
+  status: "ok",
+  source: { key: "lever-veo", name: "Lever — Veo", url: "https://jobs.lever.co/veo" },
+  looked_up_at: "2026-12-04T12:00:00Z",
+  items: [
+    {
+      title: "Senior Backend Engineer (live)",
+      employer_label: "Veo",
+      location_text: "Copenhagen",
+      geography_text: "Copenhagen, DK",
+      work_mode: "hybrid",
+      employment_type: "Full Time",
+      listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+      apply_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
+    },
+  ],
+  rows_returned: 1,
+  rejected_count: 0,
+  bounded: false,
+  error_kind: null,
+  retry_after_seconds: null,
+};
 
 function jobsCalls(calls: string[]): string[] {
   return calls.filter((c) => c.startsWith("/jobs?") || c === "/jobs");
@@ -44,6 +97,8 @@ function jobsCalls(calls: string[]): string[] {
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
+  liveLookupCalls = 0;
+  liveLookupScript = null;
 });
 
 afterEach(() => {
@@ -336,5 +391,167 @@ describe("SourcesPanel", () => {
     // precision marker, never as a bare midnight UTC instant.
     expect(await screen.findByText(/2026-11-30 \(day precision\)/)).toBeInTheDocument();
     expect(screen.queryByText("2026-11-30 00:00 UTC")).not.toBeInTheDocument();
+  });
+
+  describe("M04E live lookup", () => {
+    function liveCalls(calls: string[]): string[] {
+      return calls.filter((c) => c.startsWith("/live/lookup"));
+    }
+
+    it("never dispatches a live request on page load or filter changes", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      // board list is read (read-only), but no lookup is dispatched
+      await waitFor(() => expect(calls).toContain("/live/boards"));
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await userEvent.type(screen.getByLabelText("Search text"), "python");
+      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+      expect(liveCalls(calls)).toEqual([]);
+    });
+
+    it("renders one explicit button per allowlisted board and dispatches one POST per click", async () => {
+      const { calls, bodies } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      const veo = await screen.findByRole("button", { name: /Look up Lever — Veo now/ });
+      const inpay = screen.getByRole("button", { name: /Look up Lever — Inpay now/ });
+      expect(veo).toBeInTheDocument();
+      expect(inpay).toBeInTheDocument();
+      // the saved catalog is labelled as the persisted view
+      expect(screen.getByText(/Local catalog — saved in your database/)).toBeInTheDocument();
+      await userEvent.click(veo);
+      await waitFor(() => expect(liveCalls(calls).length).toBe(1));
+      expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
+      // transient results: attribution, lookup time, title, workplace, mode,
+      // commitment and the original validated links
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
+      expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
+      const liveItem = screen.getByText("Senior Backend Engineer (live)").closest(".live-item") as HTMLElement;
+      expect(within(liveItem).getByText(/Copenhagen/)).toBeInTheDocument();
+      expect(within(liveItem).getByText("Hybrid")).toBeInTheDocument();
+      expect(within(liveItem).getByText("Full Time")).toBeInTheDocument();
+      const listing = screen.getByRole("link", { name: "Original listing" });
+      expect(listing).toHaveAttribute(
+        "href",
+        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+      );
+      expect(listing).toHaveAttribute("target", "_blank");
+      const apply = screen.getByRole("link", { name: "Apply on the source site" });
+      expect(apply).toHaveAttribute(
+        "href",
+        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
+      );
+      // the saved catalog list is still rendered below, unchanged
+      expect(screen.getByText("Engineer Role 25")).toBeInTheDocument();
+    });
+
+    it("shows cooldown distinctly and sends no further request for it", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      liveLookupScript = (call) =>
+        call === 1
+          ? { body: LIVE_LOOKUP_OK }
+          : {
+              body: {
+                ...LIVE_LOOKUP_OK,
+                status: "cooldown",
+                items: [],
+                rows_returned: 0,
+                retry_after_seconds: 27,
+              },
+            };
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
+      expect(await screen.findByText(/Cooling down/)).toBeInTheDocument();
+      expect(screen.getByText(/27s more/)).toBeInTheDocument();
+      expect(screen.getByText(/No request was sent/)).toBeInTheDocument();
+      expect(liveCalls(calls).length).toBe(2); // the cooldown itself was a click; nothing more
+    });
+
+    it("shows failure and empty states distinctly", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      liveLookupScript = (call) =>
+        call === 1
+          ? {
+              body: {
+                ...LIVE_LOOKUP_OK,
+                status: "error",
+                items: [],
+                rows_returned: 0,
+                error_kind: "throttled",
+                retry_after_seconds: 120,
+              },
+            }
+          : { body: { ...LIVE_LOOKUP_OK, status: "empty", items: [], rows_returned: 0 } };
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
+      expect(screen.getByText(/retry after about 120s/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(
+        await screen.findByText("The source returned no postings on this page."),
+      ).toBeInTheDocument();
+    });
+
+    it("shows a refused (non-allowlisted) lookup as an error without keeping results", async () => {
+      const { calls, bodies } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      liveLookupScript = () => ({
+        body: { detail: "source 'lever-seb' is not on the reviewed live lookup allowlist" },
+        status: 403,
+      });
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("403");
+      expect(screen.getByText(/Nothing was kept/)).toBeInTheDocument();
+      expect(liveCalls(calls).length).toBe(1);
+      expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
+    });
+
+    it("clears transient results on explicit clear and on navigation", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      // explicit clear
+      await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      // a superseding lookup replaces the previous result
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      // in-app navigation (view tab -> pushState) clears the transient view
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      // history traversal (popstate) clears it as well
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      window.history.pushState(null, "", "/?view=all");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      expect(liveCalls(calls).length).toBe(3); // navigation itself sent no request
+    });
+
+    it("hides the panel without an error when the live-lookup surface is disabled (404)", async () => {
+      const { calls } = installMockApi({ liveDisabled: true });
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await waitFor(() => expect(calls).toContain("/live/boards"));
+      // no panel, no error: a disabled capability is a normal state
+      expect(screen.queryByText("Live lookup")).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(liveCalls(calls)).toEqual([]);
+    });
   });
 });

@@ -2,6 +2,8 @@
 
 Depends on the reviewed M04A registry and migration. Branch from the reviewed base. Use [the ATS evidence](04-ats-evidence.md), [employer census](04-employer-census-2026-12-03.md) and [ADR 0006](../decisions/0006-employer-board-identity.md). Keep Lever and Greenhouse independently reviewable as B1 and B2. Ship the higher-value authorized vendor first.
 
+M04B1 is merged at `954ec4f`. The current Lever activation proposal is [M04E live lookup](04e-lever-live-lookup.md). Use the [source adoption review](04-source-adoption-review-2026-12-04.md) to decide whether to pursue B2.
+
 ## B1. Lever
 
 Veo is the initial target. Inpay provides a second global tenant with smaller yield. SEB is a real EU endpoint example and an optional test or future pilot. Verify its current Danish engineering yield before recurring collection. Use the documented public list on the selected instance with ungrouped JSON and no city, department or commitment filter. Prefer conservative page sizes and cap requests, rows, time and decoded payload size. Schedule per actual API host, sharing any provider-wide cap across instances if the provider documents one. Validate forward progress, stable IDs and links within each verified instance. Keep the public posting ID separate from any requisition or display name. Roll out positive-only while list ordering and full-scope bounds are unresolved.

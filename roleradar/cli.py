@@ -529,11 +529,20 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     from roleradar.db import make_session_factory
 
     engine = make_engine(config.database.url)
+    # M04E: the reviewed mode-C live lookup surface is served only when the
+    # [live_lookup] allowlist is non-empty; it stays fully independent of
+    # per-source `enabled` (ingest/scheduler gating is unchanged).
+    live_service = None
+    if config.live_lookup.allow:
+        from roleradar.live.service import build_live_lookup_service
+
+        live_service = build_live_lookup_service(config, engine)
     app = create_app(
         make_session_factory(engine),
         config.sources,
         area_municipalities=config.area.municipalities,
         static_dir=args.static_dir,
+        live_service=live_service,
     )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port
@@ -541,6 +550,11 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     print(
         f"serving read-only API on http://{host}:{port} (loopback only)"
         + (" with dashboard at /" if serving_ui else "")
+        + (
+            f" with live lookup for {len(live_service.boards())} allowlisted board(s)"
+            if live_service is not None
+            else ""
+        )
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
