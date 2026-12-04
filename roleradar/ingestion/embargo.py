@@ -51,6 +51,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
@@ -60,12 +61,20 @@ from sqlalchemy.orm import sessionmaker
 from roleradar.models import LiveEmbargo
 
 __all__ = [
+    "EmbargoPersistence",
     "EmbargoRecoveryUnreadableError",
     "EmbargoStorageError",
     "EmbargoStore",
     "embargo_scope",
     "parse_retry_after",
 ]
+
+# How a recorded provider embargo was persisted: "durable" (database row,
+# restart-safe), "recovery_marker" (fail-closed marker on disk, still
+# restart-safe, flushed into the DB on later locked paths), or "unresolved"
+# (no durable storage worked — in-process fail-closed only, NOT restart-safe,
+# intervention required).
+EmbargoPersistence = Literal["durable", "recovery_marker", "unresolved"]
 
 
 class EmbargoStorageError(Exception):
@@ -231,16 +240,43 @@ class EmbargoStore:
         with suppress(OSError):
             self._marker_path(scope_key).unlink()
 
+    def _read_marker_expiry(self, scope_key: str) -> datetime | None:
+        """The expiry of THIS scope's existing recovery marker file, if any.
+
+        Direct read of just this scope's marker — no housekeeping side
+        effects (unlike `load_recovery_markers`, which quarantines unreadable
+        files and deletes expired ones). An unreadable marker parses to None
+        and is handled by the fail-closed `unreadable_recovery_markers` path."""
+        if self._marker_dir is None:
+            return None
+        parsed = self._parse_marker(self._marker_path(scope_key))
+        return parsed[1] if parsed is not None else None
+
     def record_or_marker(self, scope_key: str, expires_at: datetime) -> bool:
         """`record()` the embargo; on a database failure write the fail-closed
         recovery marker instead and return False; on success clear any marker
         and return True.
+
+        The LATEST expiry is preserved across BOTH durable mechanisms: an
+        existing recovery marker for the scope may hold a longer embargo than
+        the new `expires_at` (or than the current database row), and a shorter
+        database or marker write must never replace it. The effective expiry
+        written to whichever mechanism lands is therefore
+        `max(expires_at, existing marker expiry)`, so clearing the marker
+        after a successful database write is always safe (the row holds at
+        least as long), and a marker rewrite on the database-failure path
+        keeps the longer marker expiry.
 
         When BOTH durable mechanisms fail (database write failed AND the
         marker write failed / no marker dir), raises `EmbargoStorageError` —
         the failure is never silently suppressed: the caller keeps the
         in-process fail-closed embargo and surfaces the unresolved storage
         failure (requiring intervention) instead of claiming durability."""
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        marker_expiry = self._read_marker_expiry(scope_key)
+        if marker_expiry is not None and marker_expiry > expires_at:
+            expires_at = marker_expiry  # never shrink a longer marker embargo
         try:
             self.record(scope_key, expires_at)
         except SQLAlchemyError:

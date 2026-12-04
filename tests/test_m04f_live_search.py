@@ -877,9 +877,14 @@ def test_search_writes_only_allowlisted_accounting(engine: Engine, session_facto
 
 
 def make_app(
-    engine: Engine, clock: DualClock, server: MockMcpServer, session_factory
+    engine: Engine,
+    clock: DualClock,
+    server: MockMcpServer,
+    session_factory,
+    *,
+    marker_dir=None,
 ) -> TestClient:
-    service = make_service(engine, clock, server)
+    service = make_service(engine, clock, server, marker_dir=marker_dir)
     app = create_app(session_factory, dict(SOURCES), now=clock.now, live_service=service)
     return TestClient(app)
 
@@ -963,6 +968,185 @@ def test_api_search_sources_and_search_flow(engine: Engine, session_factory) -> 
     client.get("/jobs")
     client.get("/sources")
     assert len(server.requests) == n
+
+
+# ---------------------------------------------------------------------------
+# Post-merge P2: HTTP-level embargo_persistence forwarding on /live/search
+# ---------------------------------------------------------------------------
+
+
+def _search_throttled_post(client: TestClient):
+    return client.post(
+        "/live/search",
+        json={"source": "careersdenmark", "query": "x", "area": "denmark", "pages": 1},
+    )
+
+
+def test_api_search_forwards_embargo_persistence_durable(engine: Engine, session_factory) -> None:
+    """HTTP-level regression: POST /live/search forwards
+    `outcome.embargo_persistence` — "durable" when the 429 Retry-After embargo
+    landed in `live_embargoes`."""
+    clock = DualClock()
+    server = _throttled_server()
+    client = make_app(engine, clock, server, session_factory)
+    resp = _search_throttled_post(client)
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "no-store, max-age=0"
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["retry_after_seconds"] == 300.0
+    assert body["embargo_persistence"] == "durable"
+    assert embargo_rows(engine)  # the durable row is really there
+
+
+def test_api_search_forwards_embargo_persistence_recovery_marker(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """... "recovery_marker" when the database write failed but the fail-closed
+    marker landed on disk (still restart-safe)."""
+    clock = DualClock()
+    server = _throttled_server()
+    client = make_app(engine, clock, server, session_factory, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    resp = _search_throttled_post(client)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["embargo_persistence"] == "recovery_marker"
+    assert embargo_rows(engine) == []  # the DB write failed...
+    assert len(list(tmp_path.glob("embargo-*.json"))) == 1  # ...but the marker is on disk
+
+
+def test_api_search_forwards_embargo_persistence_unresolved(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """... "unresolved" when NEITHER durable mechanism worked — surfaced to
+    the frontend as the not-restart-safe operational failure."""
+    clock = DualClock()
+    server = _throttled_server()
+    client = make_app(engine, clock, server, session_factory, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    def broken_marker(self, scope_key, expires_at):
+        raise OSError("disk unwritable")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    monkeypatch.setattr(EmbargoStore, "write_recovery_marker", broken_marker)
+    resp = _search_throttled_post(client)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error" and body["error_kind"] == "throttled"
+    assert body["embargo_persistence"] == "unresolved"
+    assert body["dispatched"] is True  # the 429 attempt itself was accounted
+    assert embargo_rows(engine) == []
+    assert list(tmp_path.glob("embargo-*")) == []
+
+
+def test_api_search_non_embargo_outcomes_carry_null_embargo_persistence(
+    engine: Engine, session_factory
+) -> None:
+    """The field is always present in the response model: null when no embargo
+    was recorded (ok and pacing cooldown alike)."""
+    clock = DualClock()
+    server = MockMcpServer([page([job(1, location="Copenhagen")])])
+    client = make_app(engine, clock, server, session_factory)
+    resp = client.post(
+        "/live/search",
+        json={"source": "careersdenmark", "query": "x", "area": "copenhagen", "pages": 1},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["embargo_persistence"] is None
+    # a second submission within the 2 s shared spacing: cooldown, zero dispatch
+    resp2 = client.post(
+        "/live/search",
+        json={"source": "careersdenmark", "query": "y", "area": "copenhagen", "pages": 1},
+    )
+    assert resp2.json()["status"] == "cooldown"
+    assert resp2.json()["embargo_persistence"] is None
+    assert resp2.json()["dispatched"] is False
+
+
+# ---------------------------------------------------------------------------
+# Post-merge P2: MCP row bounds enforced on oversized provider responses
+# (service level) and embargo latest-expiry preservation at the service
+# entry points.
+# ---------------------------------------------------------------------------
+
+
+def test_search_oversized_page_is_bounded_and_reported_at_service_level(
+    engine: Engine, session_factory
+) -> None:
+    """Service level: a provider page with MORE rows than the requested
+    per-page limit (25 > 10) is truncated to the limit; the outcome reports
+    the violation accurately (`capped`, `stop_reason="page_bound"`, provider-
+    sent `raw_rows`) and keeps `rows_returned` within the bound."""
+    clock = DualClock()
+    server = MockMcpServer([page([job(i, location="Copenhagen") for i in range(1, 26)])])
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="copenhagen", pages=2)
+    assert outcome.status == "ok"
+    assert outcome.capped is True
+    assert outcome.stop_reason == "page_bound"
+    assert outcome.raw_rows == 25  # provider-sent raw rows
+    assert outcome.rows_returned == 10  # truncated to the per-page limit
+    assert len(outcome.items) == 10
+    assert outcome.pages_fetched == 1  # no second page requested after the bound
+    assert len(server.search_arguments()) == 1
+
+
+def test_record_embargo_entry_point_preserves_a_longer_marker_embargo(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """Entry point `LiveLookupService._record_embargo`: a pre-existing LONGER
+    recovery marker (+600 s) survives a new SHORTER Retry-After (60 s) recorded
+    while the database works — the durable row keeps the longer expiry and the
+    public search path still cools down for the longer period."""
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)])])
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
+    scope = "careersdenmark-mcp"
+    long_expiry = clock.now() + timedelta(seconds=600)
+    writer = EmbargoStore(engine=None, now=clock.now, marker_dir=tmp_path)  # type: ignore[arg-type]
+    writer.write_recovery_marker(scope, long_expiry)
+    assert service._record_embargo(scope, 60.0) == "durable"
+    assert embargo_rows(engine) == [(scope, long_expiry)]  # not shrunk to now+60
+    assert list(tmp_path.glob("embargo-*.json")) == []  # marker flushed (row >= marker)
+    out = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert out.status == "cooldown" and out.dispatched is False
+    assert out.retry_after_seconds == pytest.approx(600.0, abs=2.0)  # the LONGER embargo holds
+    assert server.requests == []  # zero dispatch
+
+
+def test_pending_embargo_flush_preserves_a_longer_marker_embargo(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """Entry point `LiveLookupService._flush_pending_embargo_locked` (reached
+    through the public `search()`): a pending SHORTER embargo write (+60 s)
+    must not shrink a LONGER recovery marker (+600 s) already on disk — the
+    flush lands the longer expiry in the database, clears the marker, and the
+    search cools down for the longer period with zero dispatch."""
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)])])
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
+    scope = "careersdenmark-mcp"
+    long_expiry = clock.now() + timedelta(seconds=600)
+    writer = EmbargoStore(engine=None, now=clock.now, marker_dir=tmp_path)  # type: ignore[arg-type]
+    writer.write_recovery_marker(scope, long_expiry)
+    # a divergent shorter pending write (e.g. reloaded from an older marker)
+    service._pending_embargo[scope] = clock.now() + timedelta(seconds=60)
+    out = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert out.status == "cooldown" and out.dispatched is False
+    assert out.retry_after_seconds == pytest.approx(600.0, abs=2.0)  # the LONGER embargo holds
+    assert embargo_rows(engine) == [(scope, long_expiry)]
+    assert list(tmp_path.glob("embargo-*.json")) == []
+    assert server.requests == []  # zero dispatch while embargoed
 
 
 # ---------------------------------------------------------------------------

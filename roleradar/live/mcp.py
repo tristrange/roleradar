@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 
 import httpx2
 
-from roleradar.ingestion.embargo import EmbargoStore, embargo_scope
+from roleradar.ingestion.embargo import EmbargoPersistence, EmbargoStore, embargo_scope
 from roleradar.ingestion.ledger import RequestLedger
 from roleradar.providers.careersdenmark import (
     AccountingMcpTransport,
@@ -94,7 +94,7 @@ class McpLiveBoundary:
             return 0.0
         return max(0.0, (expiry - self._now()).total_seconds())
 
-    def record_throttle(self, retry_after_seconds: float) -> str:
+    def record_throttle(self, retry_after_seconds: float) -> EmbargoPersistence:
         """Persist a provider Retry-After embargo (absolute UTC expiry, latest
         active expiry preserved). Returns "durable" when the row landed in the
         database, "recovery_marker" when a database failure was covered by a

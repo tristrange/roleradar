@@ -367,3 +367,67 @@ clean, **40 vitest passed**, `vite build` OK. New coverage:
 `test_providers_careersdenmark.py` and `frontend/src/App.test.tsx` as listed
 above. The zero-durable-provider-content-writes test (full-table diff + marker
 scan) still passes: only `provider_requests` / `live_embargoes` change.
+
+## 9. Post-merge P2 integration fixes (branch `fix/m04f-p2-integration-fixes`, base `c214bee`)
+
+Three narrowly scoped findings from the post-merge review of PR #16, each
+reproduced before fixing (the new tests fail on `c214bee`, pass after):
+
+1. **Unresolved Codex P2 — `embargo_persistence` dropped at the API boundary.**
+   `POST /live/lookup` and `POST /live/search` built their response models
+   without forwarding `outcome.embargo_persistence`, so the frontend's
+   `unresolved` / `recovery_marker` warnings could never fire (the schemas and
+   the frontend types already declared the field). Fixed in
+   `roleradar/api/app.py` (both mappings) with the shared
+   `EmbargoPersistence` literal now defined in `roleradar/ingestion/embargo.py`
+   and used by the service outcomes, `McpLiveBoundary.record_throttle` and the
+   API schemas. HTTP-level regression tests post a synthetic 429 with
+   `Retry-After` through both endpoints and assert `durable`, `recovery_marker`
+   (DB write failed, marker on disk) and `unresolved` (both durable mechanisms
+   failed) reach the response body, plus `null` on ok/cooldown responses:
+   `test_api_lookup_forwards_embargo_persistence_*` (test_m04e_live.py) and
+   `test_api_search_forwards_embargo_persistence_*` (test_m04f_live_search.py).
+2. **MCP response row bounds enforced before acceptance.**
+   `_search_paged_async` checked the accumulated row count only AFTER
+   accepting a whole page, so an oversized provider response was accepted in
+   full (e.g. 25 rows on a limit-10 page, or 20 accepted against
+   `max_rows=15`). The per-page limit and the total action row bound are now
+   enforced BEFORE accepting a page: at most `min(limit, remaining max_rows)`
+   raw rows of the page are accepted (observations first, then rejected rows),
+   earlier valid pages are preserved, `raw_rows` still reports the
+   provider-sent count, and the violation is reported accurately with
+   `capped=True` and `stop_reason="page_bound"` (single page over the
+   per-page limit) or `"row_bound"` (total action bound); no further page is
+   requested after a bound violation. Regression tests:
+   `test_search_oversized_page_is_truncated_to_the_per_page_limit`,
+   `test_search_total_row_bound_is_enforced_within_a_later_page_keeping_earlier_pages`,
+   `test_search_first_page_oversized_past_the_total_bound_is_truncated`,
+   `test_search_oversized_page_truncation_counts_rejected_rows_toward_the_bound`
+   and `test_search_oversized_page_is_bounded_and_reported_at_service_level`
+   (test_m04f_transport.py / test_m04f_live_search.py);
+   `test_search_reports_capped_on_a_full_page` now uses an exactly-full page
+   (10 rows at limit 10, which still continues and caps).
+3. **`EmbargoStore.record_or_marker()` could shrink a longer recovery-marker
+   embargo.** Confirmed: with a longer marker on disk, a shorter new write
+   either landed a shorter DB row and then cleared the marker (DB direction),
+   or overwrote the marker with the shorter expiry (marker direction). The
+   store now reads the scope's existing marker expiry first and writes
+   `max(new expiry, marker expiry)` to whichever mechanism lands, so clearing
+   the marker after a successful DB write is always safe and the marker rewrite
+   on the DB-failure path keeps the longer expiry — latest-expiry preservation
+   now really spans both durable mechanisms, as the module docstring claimed.
+   Tests cover both storage directions at the store level
+   (`test_record_or_marker_preserves_*`, `test_record_or_marker_a_longer_new_expiry_still_extends_a_shorter_marker`)
+   and every entry point: `McpLiveBoundary.record_throttle` (probe-mcp) and
+   `LiveLookupService._record_embargo` / `_flush_pending_embargo_locked`
+   (reached through the public `search()`).
+
+No provider-facing request contract, privacy guarantee or request limit
+changed; no new provider requests, acquisition expansion, refactoring or
+M06A changes. The zero-durable-provider-content-writes tests still pass.
+
+**Verification after these fixes (2026-12-04 UTC):** `ruff format --check` and
+`ruff check` clean, `mypy` strict clean (46 files), **591 pytest passed,
+0 failed** (stale untracked `" 2"` duplicates excluded, as before; they fail
+identically on `c214bee`), frontend `tsc --noEmit` clean, **40 vitest passed**,
+`vite build` OK.

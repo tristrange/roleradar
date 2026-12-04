@@ -139,6 +139,7 @@ from roleradar.domain import (
     WorkMode,
 )
 from roleradar.ingestion.embargo import (
+    EmbargoPersistence,
     EmbargoRecoveryUnreadableError,
     EmbargoStorageError,
     EmbargoStore,
@@ -277,12 +278,9 @@ class LiveLookupOutcome:
     accounted_attempts: int = 0
     http_requests: int = 0
     tool_calls: int = 0
-    # How a recorded provider embargo was persisted: "durable" (database row,
-    # restart-safe), "recovery_marker" (fail-closed marker on disk, still
-    # restart-safe; retried into the DB later), "unresolved" (NO durable
-    # storage worked — in-process fail-closed only, NOT restart-safe,
-    # intervention required), or None when no embargo was recorded.
-    embargo_persistence: str | None = None
+    # How a recorded provider embargo was persisted — see EmbargoPersistence;
+    # None when no embargo was recorded.
+    embargo_persistence: EmbargoPersistence | None = None
 
 
 class LiveSearchValidationError(ValueError):
@@ -363,7 +361,7 @@ class LiveSearchOutcome:
     http_requests: int
     dispatched: bool = False
     # Persistence of a recorded provider embargo — see LiveLookupOutcome.
-    embargo_persistence: str | None = None
+    embargo_persistence: EmbargoPersistence | None = None
 
 
 def normalize_page(
@@ -628,7 +626,7 @@ class LiveLookupService:
                 wait = max(wait, (expiry - now0).total_seconds())
         return wait
 
-    def _record_embargo(self, scope: str, retry_after: float) -> str:
+    def _record_embargo(self, scope: str, retry_after: float) -> EmbargoPersistence:
         """Record a provider Retry-After embargo. Returns how it was persisted:
         "durable" (database row — restart-safe), "recovery_marker" (fail-closed
         marker on disk — still restart-safe, retried into the DB on later
@@ -1237,7 +1235,7 @@ class LiveLookupService:
         error_kind: str | None,
         retry_after: float | None,
         provider: CareersdenmarkProvider | None = None,
-        embargo_persistence: str | None = None,
+        embargo_persistence: EmbargoPersistence | None = None,
     ) -> LiveSearchOutcome:
         accounted = http_requests = tool_calls = 0
         dispatched = False
@@ -1324,7 +1322,7 @@ class LiveLookupService:
         retry_after: float | None = None,
         dispatched: bool = False,
         provider: Provider | None = None,
-        embargo_persistence: str | None = None,
+        embargo_persistence: EmbargoPersistence | None = None,
     ) -> LiveLookupOutcome:
         accounted = http_requests = tool_calls = 0
         if provider is not None:

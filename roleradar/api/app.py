@@ -808,6 +808,7 @@ def create_app(
                 accounted_attempts=outcome.accounted_attempts,
                 http_requests=outcome.http_requests,
                 tool_calls=outcome.tool_calls,
+                embargo_persistence=outcome.embargo_persistence,
             )
 
         # --------------------------------------------------------------
@@ -889,6 +890,7 @@ def create_app(
                 http_requests=outcome.http_requests,
                 tool_calls=outcome.tool_calls,
                 dispatched=outcome.dispatched,
+                embargo_persistence=outcome.embargo_persistence,
             )
 
     # Serve a built frontend SPA from the same loopback origin when present.

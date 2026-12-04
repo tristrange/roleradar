@@ -515,12 +515,12 @@ def test_charge_failure_before_transmission_is_a_closed_gate() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _run_search(engine: Engine, server: MockMcpServer, params=None, max_pages=2):
+def _run_search(engine: Engine, server: MockMcpServer, params=None, max_pages=2, max_rows=20):
     clock = DualClock()
     provider, accounting, _ = make_provider(engine, clock, server)
     try:
         return provider.search(
-            params or {"query": "x"}, max_pages=max_pages, page_rows=10, max_rows=20
+            params or {"query": "x"}, max_pages=max_pages, page_rows=10, max_rows=max_rows
         ), accounting
     finally:
         provider.close()
@@ -555,11 +555,90 @@ def test_search_stops_on_repeated_page(engine: Engine, session_factory) -> None:
 
 
 def test_search_reports_capped_on_a_full_page(engine: Engine, session_factory) -> None:
-    jobs = [job(i) for i in range(1, 12)]  # 11 rows on page 1 (limit 10)
+    jobs = [job(i) for i in range(1, 11)]  # exactly the limit (10) on page 1
     server = MockMcpServer([page(jobs, next_cursor="c2"), page([job(50)], next_cursor=None)])
     result, _ = _run_search(engine, server, max_pages=2)
     assert result.capped  # full page with continuation: more may exist
-    assert result.raw_rows == 12
+    assert result.stop_reason == "exhausted"  # page 2 had no continuation
+    assert result.pages_fetched == 2
+    assert result.raw_rows == 11
+    assert len(result.observations) == 11  # nothing truncated: 10 <= limit
+
+
+def test_search_oversized_page_is_truncated_to_the_per_page_limit(
+    engine: Engine, session_factory
+) -> None:
+    """Row-bound review finding: the requested per-page limit is enforced even
+    when the provider returns MORE rows than asked for. The oversized page is
+    truncated to the limit, reported as a bound violation (`capped`,
+    `stop_reason="page_bound"`), and no further page is requested."""
+    jobs = [job(i) for i in range(1, 26)]  # 25 rows on page 1 (limit 10)
+    server = MockMcpServer([page(jobs, next_cursor="c2"), page([job(99)], next_cursor=None)])
+    result, accounting = _run_search(engine, server, max_pages=2)
+    assert result.stop_reason == "page_bound"
+    assert result.capped
+    assert result.raw_rows == 25  # provider-sent raw rows, reported accurately
+    assert len(result.observations) == 10  # truncated to the requested per-page limit
+    assert [obs.external_id for obs in result.observations] == [str(i) for i in range(1, 11)]
+    assert result.pages_fetched == 1  # the action stops at the violation
+    assert accounting.tool_calls == 1  # no second page requested
+    assert len(server.search_arguments()) == 1
+
+
+def test_search_total_row_bound_is_enforced_within_a_later_page_keeping_earlier_pages(
+    engine: Engine, session_factory
+) -> None:
+    """The total action row limit is enforced BEFORE accepting a page: with
+    max_rows=15 and two full 10-row pages, only 5 rows of the second page are
+    accepted; the valid first page is preserved and the violation is reported
+    as `capped` + `stop_reason="row_bound"` (raw 10 <= limit 10, so not an
+    oversized page)."""
+    jobs1 = [job(i) for i in range(1, 11)]
+    jobs2 = [job(i) for i in range(11, 21)]
+    server = MockMcpServer([page(jobs1, next_cursor="c2"), page(jobs2, next_cursor="c3")])
+    result, _ = _run_search(engine, server, max_pages=2, max_rows=15)
+    assert result.stop_reason == "row_bound"
+    assert result.capped
+    assert result.pages_fetched == 2
+    assert result.raw_rows == 20  # provider sent 20 raw rows in total
+    assert len(result.observations) == 15  # but at most max_rows are accepted
+    assert [obs.external_id for obs in result.observations] == [str(i) for i in range(1, 16)]
+
+
+def test_search_first_page_oversized_past_the_total_bound_is_truncated(
+    engine: Engine, session_factory
+) -> None:
+    """A single oversized first page is also bounded by the TOTAL action limit
+    (here max_rows=5 < limit=10): only 5 rows are accepted, reported as
+    `row_bound` (the page was within the per-page request only in count, the
+    total bound is what binds)."""
+    jobs = [job(i) for i in range(1, 11)]  # 10 rows on page 1, limit 10
+    server = MockMcpServer([page(jobs, next_cursor="c2")])
+    result, _ = _run_search(engine, server, max_pages=1, max_rows=5)
+    assert result.stop_reason == "row_bound"
+    assert result.capped
+    assert result.raw_rows == 10
+    assert len(result.observations) == 5
+    assert result.pages_fetched == 1
+
+
+def test_search_oversized_page_truncation_counts_rejected_rows_toward_the_bound(
+    engine: Engine, session_factory
+) -> None:
+    """Rejected rows count toward the row bounds too: an oversized page of 8
+    valid + 5 invalid rows (raw 13 > limit 10) accepts only the first 10 raw
+    rows (8 observations + 2 rejected); the 3 excess rejected rows are dropped
+    and the violation is reported as `page_bound`."""
+    good = [job(i) for i in range(1, 9)]
+    bad = [{"title": f"no id {i}"} for i in range(1, 6)]  # missing id -> rejected
+    server = MockMcpServer([page(good + bad, next_cursor="c2")])
+    result, _ = _run_search(engine, server, max_pages=1)
+    assert result.stop_reason == "page_bound"
+    assert result.capped
+    assert result.raw_rows == 13
+    assert len(result.observations) == 8
+    assert len(result.rejected) == 2  # only the first 10 raw rows were accepted
+    assert result.pages_fetched == 1
 
 
 def test_search_stops_at_row_bound(engine: Engine, session_factory) -> None:
@@ -570,6 +649,7 @@ def test_search_stops_at_row_bound(engine: Engine, session_factory) -> None:
     assert result.stop_reason == "row_bound"
     assert result.capped
     assert result.raw_rows == 20
+    assert len(result.observations) == 20
 
 
 def test_search_page_limit_stops_after_max_pages(engine: Engine, session_factory) -> None:
@@ -834,3 +914,68 @@ def test_search_action_cancels_a_stalled_read_at_the_absolute_deadline(
         assert "timeout" in accounting.transport_errors
     finally:
         provider.close()
+
+
+# ---------------------------------------------------------------------------
+# Entry point: McpLiveBoundary.record_throttle must never replace a LONGER
+# recovery-marker embargo with a shorter database or marker expiry.
+# ---------------------------------------------------------------------------
+
+
+def _boundary_with_marker_dir(engine: Engine, clock: DualClock, marker_dir) -> McpLiveBoundary:
+    return McpLiveBoundary(
+        ledger=RequestLedger(engine, now=clock.now),
+        embargo=EmbargoStore(engine, now=clock.now, marker_dir=marker_dir),
+        source_key="careersdenmark",
+        host="careersdenmark.example",
+        endpoint_url=ENDPOINT,
+        groups=(),
+        min_interval_seconds=0.0,
+        window_cap=0,
+        window_seconds=60.0,
+        now=clock.now,
+        sleep=clock.sleep,
+    )
+
+
+def test_record_throttle_preserves_a_longer_marker_when_the_db_write_lands(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """DB direction via the probe-mcp entry point: a longer recovery marker
+    (+600 s) on disk survives a newly observed SHORTER Retry-After (60 s)
+    recorded while the database works — the durable row keeps +600 s."""
+    clock = DualClock()
+    boundary = _boundary_with_marker_dir(engine, clock, tmp_path)
+    scope = boundary.scope_key
+    long_expiry = clock.now() + timedelta(seconds=600)
+    writer = EmbargoStore(engine=None, now=clock.now, marker_dir=tmp_path)  # type: ignore[arg-type]
+    writer.write_recovery_marker(scope, long_expiry)
+    assert boundary.record_throttle(60.0) == "durable"
+    reader = EmbargoStore(engine, now=clock.now, marker_dir=tmp_path)
+    assert reader.active_expiry(scope) == long_expiry  # not shrunk to now+60
+    assert reader.load_recovery_markers() == {}  # marker flushed (row >= marker)
+
+
+def test_record_throttle_preserves_a_longer_marker_on_the_marker_path(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Marker direction via the probe-mcp entry point: with the database down,
+    the marker is rewritten with the LONGER of (existing marker +600 s, new
+    +60 s) — never shortened by the newer, shorter write."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    clock = DualClock()
+    boundary = _boundary_with_marker_dir(engine, clock, tmp_path)
+    scope = boundary.scope_key
+    long_expiry = clock.now() + timedelta(seconds=600)
+    writer = EmbargoStore(engine=None, now=clock.now, marker_dir=tmp_path)  # type: ignore[arg-type]
+    writer.write_recovery_marker(scope, long_expiry)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    assert boundary.record_throttle(60.0) == "recovery_marker"
+    reader = EmbargoStore(engine, now=clock.now, marker_dir=tmp_path)
+    assert reader.load_recovery_markers() == {scope: long_expiry}
+    assert reader.active_expiry(scope) == long_expiry
