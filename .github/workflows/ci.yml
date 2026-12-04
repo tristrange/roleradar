@@ -45,6 +45,9 @@ jobs:
       - name: Set up Python 3.13 and the locked environment
         run: uv sync --locked
 
+      - name: CLI smoke test (run from source; the project is not installed)
+        run: uv run python -m roleradar --help
+
       - name: Format check
         run: uv run ruff format --check
 

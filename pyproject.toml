@@ -23,8 +23,16 @@ dev = [
     "ruff>=0.9",
 ]
 
-[project.scripts]
-roleradar = "roleradar.cli:main"
+# RoleRadar is an application run from the source tree, not an installed
+# library: uv never installs the project into .venv, so no editable-install
+# .pth file is created. On macOS uv marks installed .pth files UF_HIDDEN and
+# CPython 3.13 point releases skip hidden .pth files in site.py, which made
+# `uv run roleradar ...` fail with ModuleNotFoundError after `uv sync`.
+# Run the CLI from the repository root with `uv run python -m roleradar ...`
+# (python -m puts the repository root first on sys.path) — see
+# docs/DEVELOPMENT.md.
+[tool.uv]
+package = false
 
 [build-system]
 requires = ["hatchling"]
