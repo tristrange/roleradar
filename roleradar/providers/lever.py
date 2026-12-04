@@ -91,8 +91,10 @@ from roleradar.domain import (
     WorkMode,
 )
 from roleradar.providers.base import (
+    GateAccounting,
     MinIntervalGate,
     MonotonicFn,
+    ProviderAccounting,
     SleepFn,
     is_http_url,
     raise_for_status_safely,
@@ -183,6 +185,12 @@ class LeverProvider:
     def set_remaining_budget(self, remaining: Callable[[], float]) -> None:
         """Runner hook: seconds left in the run budget; pacing stays within it."""
         self._gate.set_remaining_budget(remaining)
+
+    @property
+    def accounting(self) -> ProviderAccounting:
+        """Public accounting contract (M04F): the pacing gate's ledger records
+        (each sent request is charged immediately before transmission)."""
+        return GateAccounting(self._gate)
 
     # ------------------------------------------------------------------
     # Registry-resolved board view (ADR 0006)

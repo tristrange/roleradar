@@ -103,7 +103,7 @@ class FakeSession:
 
 
 def fake_session_factory(session: FakeSession):
-    def factory(url: str):
+    def factory(url: str, **kwargs: Any):
         @asynccontextmanager
         async def cm():
             yield session
@@ -207,12 +207,19 @@ def test_careersdenmark_ships_lookup_only_disabled() -> None:
     assert source.provider_kind == "careersdenmark"
 
 
-def test_cli_probe_mcp_scripted_no_llm(monkeypatch, capsys) -> None:
+def test_cli_probe_mcp_scripted_no_llm(monkeypatch, capsys, engine: Engine) -> None:
     import roleradar.providers.careersdenmark as cd
     from roleradar import cli
+    from tests.conftest import TEST_DATABASE_URL
 
     session = FakeSession()
-    monkeypatch.setattr(cd, "default_mcp_session", lambda url: fake_session_factory(session)(url))
+    monkeypatch.setattr(
+        cd, "default_mcp_session", lambda url, **kw: fake_session_factory(session)(url, **kw)
+    )
+    # The probe shares the request boundary with the live search: it runs
+    # under the writer lock against the (test) database and records only
+    # allowlisted accounting — never provider content.
+    monkeypatch.setenv("ROLERADAR_DATABASE_URL", TEST_DATABASE_URL)
     code = cli.main(
         [
             "--config",
@@ -227,10 +234,20 @@ def test_cli_probe_mcp_scripted_no_llm(monkeypatch, capsys) -> None:
     assert code == 0
     out = capsys.readouterr().out
     assert "initialize: protocol=2025-11-25" in out
-    assert "tools: search_jobs, get_job, list_filters, list_partner_jobs" in out
-    assert "search_jobs page 1: jobs=3 ids=[2488832, 2488833, None] next_cursor=yes" in out
-    assert "search_jobs page 2: jobs=1 ids=[2488900] next_cursor=no" in out
-    # The probe persisted nothing (it never touches the database).
+    # Aggregate-only output: counts and cursor presence, never IDs/titles.
+    assert "search_jobs page 1: jobs=3 next_cursor=yes" in out
+    assert "search_jobs page 2: jobs=1 next_cursor=no" in out
+    assert "2488832" not in out and "Trustpilot" not in out
+    assert "accounting: accounted_attempts=" in out
+    # Only allowlisted accounting rows may persist from the probe.
+    from sqlalchemy import select
+
+    from roleradar.models import ProviderRequest
+
+    with engine.connect() as conn:
+        rows = conn.execute(select(ProviderRequest)).all()
+    for row in rows:
+        assert row[1] == "careersdenmark"  # source_key only; no content columns exist
 
 
 def test_cli_probe_mcp_rejects_non_mcp_source(capsys) -> None:
@@ -253,10 +270,13 @@ def test_probe_mcp_returns_sanitized_lines(monkeypatch) -> None:
     import roleradar.providers.careersdenmark as cd
 
     session = FakeSession()
-    monkeypatch.setattr(cd, "default_mcp_session", lambda url: fake_session_factory(session)(url))
+    monkeypatch.setattr(
+        cd, "default_mcp_session", lambda url, **kw: fake_session_factory(session)(url, **kw)
+    )
     lines = probe_mcp(careers_cfg(), max_pages=1)
     assert any(line.startswith("initialize:") for line in lines)
-    assert any(line.startswith("tools:") for line in lines)
     assert lines[-1].startswith("search_jobs page 1:")
-    # Sanitized: no excerpt/body content in the output.
+    # Aggregate-only, sanitized: no tool list, IDs, titles, cursors or bodies.
+    assert not any(line.startswith("tools:") for line in lines)
+    assert all("2488832" not in line and "Trustpilot" not in line for line in lines)
     assert all("excerpt" not in line.lower() for line in lines)

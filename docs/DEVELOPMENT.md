@@ -256,6 +256,58 @@ backend persists only allowlisted `provider_requests` accounting, never
 provider content. These routes never fire on page load or filter changes;
 only the explicit dashboard button POSTs.
 
+M04F adds the Careers Denmark live SEARCH beside the board action, served when
+`[live_lookup].search_allow` is non-empty (currently `["careersdenmark"]`,
+whose `base_url` must be exactly `https://careersdenmark.dk/api/mcp` —
+validated at config load; `[sources.careersdenmark].enabled = false` still
+blocks ALL ingest/scheduler requests):
+
+- `GET /live/search-sources` lists the reviewed search sources (read-only).
+- `POST /live/search` with body `{"source", "query", "area", "pages"}` runs
+  ONE bounded search: a trimmed 1-120 character keyword term, `area`
+  (`copenhagen` = region `Hovedstaden` narrows retrieval + the editable
+  `[area]` municipality list filters display; `denmark` = broader discovery
+  excluding only explicit geographic mismatches, unresolved rows labelled),
+  `pages` 1-2 (<=10 rows/page, <=20 rows/action). The MCP session is
+  initialized once per action and `search_jobs` is called directly (no tool
+  discovery); a valid opaque `next_cursor` is followed only within the action
+  with the same arguments; the physical traffic is bounded at the transport
+  (POST-only to the pinned endpoint, no redirects, no background GET/DELETE,
+  <=4 HTTP attempts, 3 MiB aggregate decoded cap, 10 s action deadline, 2 s
+  spacing, shared `careersdenmark-mcp` group quota of 2,000 attempts/24 h).
+  Every physical attempt — initialize, the initialized notification, each tool
+  POST — is charged to the request ledger immediately before transmission and
+  reported separately from tool calls and observed HTTP requests
+  (`accounted_attempts` / `tool_calls` / `http_requests`; `dispatched` is the
+  compatibility flag "at least one attempt was accounted for"). Outcomes
+  distinguish `empty` (zero raw postings) from `all_rejected`, `partial`,
+  `filtered_empty`, plus `error`/`cooldown`/`busy`. Same no-store, transient,
+  in-memory-only rules; queries/cursors/results/session IDs never persist.
+- **Durable embargoes (M04F):** a valid `Retry-After` (seconds or HTTP-date)
+  on any live scope is persisted in `live_embargoes` (migration
+  `0007_live_embargoes`) as ONLY the scope key (request group / host / source)
+  + absolute UTC expiry, checked under the writer lock on every path sharing
+  the scope (board lookup, search, ingest preflight, `probe-mcp`), so an app
+  restart cannot reopen it; recording keeps the latest active expiry, store
+  failures fail closed, and a failed embargo write persists a fail-closed
+  RECOVERY MARKER on disk (`[live_lookup].embargo_marker_dir`, scope key +
+  absolute expiry only) BEFORE the writer lock is released, plus a
+  pending-recovery write retried on later locked paths — so even an immediate
+  restart cannot reopen an unresolved embargo. Rollback:
+  `uv run alembic downgrade -1` drops `live_embargoes`; disable the live
+  surface by emptying `[live_lookup].allow` / `search_allow`.
+- `roleradar probe-mcp --source careersdenmark` now shares the SAME boundary:
+  it runs under the writer lock, honors the durable embargo and shared pacing
+  (refused with exit 3 and zero requests when embargoed/cooldown), records a
+  429 Retry-After as the durable embargo under the same lock before returning
+  the sanitized failure, charges every physical attempt to the ledger, and
+  prints AGGREGATE-ONLY output (counts, protocol facts, accounting line —
+  never IDs, titles or cursors).
+- The live MCP transport bounds one action with an ABSOLUTE deadline that
+  cancels the whole action (every request's header wait, every response-chunk
+  read, and bounded cleanup), requests `Accept-Encoding: identity` and refuses
+  compressed responses so the 3 MiB aggregate cap counts DECODED bytes.
+
 `GET /jobs` accepts bounded filters used by the dashboard: `availability`
 (`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and

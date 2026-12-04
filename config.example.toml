@@ -476,6 +476,18 @@ max_requests_in_window = 20
 request_window_seconds = 60
 min_request_interval_seconds = 30.0
 
+# M04F: Careers Denmark MCP request group (host quota). The provider documents
+# 60 tool calls/minute and 2,000/day per IP; RoleRadar charges EVERY physical
+# HTTP attempt (MCP initialize + initialized notification + each search POST)
+# to this group, so the 2,000/24h window also keeps RoleRadar below 60 calls/min,
+# and the 2 s minimum interval keeps the existing Careers Denmark spacing.
+[[request_groups]]
+name = "careersdenmark-mcp"
+hosts = ["careersdenmark.dk"]
+max_requests_in_window = 2000
+request_window_seconds = 86400
+min_request_interval_seconds = 2.0
+
 # ---------------------------------------------------------------------------
 # M04E mode-C live lookup allowlist (ADR 0007 C, docs/milestones/04e brief).
 # A DEDICATED reviewed allowlist, distinct from per-source `enabled`:
@@ -494,8 +506,26 @@ min_request_interval_seconds = 30.0
 # ---------------------------------------------------------------------------
 [live_lookup]
 allow = ["lever-veo", "lever-inpay-2"]
+# M04F: the reviewed SEARCH allowlist — source-specific search actions
+# (POST /live/search) for lookup-only MCP sources whose base_url is exactly
+# the server-approved endpoint https://careersdenmark.dk/api/mcp (validated at
+# config load). Distinct from `enabled`: [sources.careersdenmark].enabled =
+# false keeps blocking ALL ingest/scheduler requests. One user-submitted
+# search is bounded: 1-2 pages of <=10 rows (<=20 rows/action), <=4 physical
+# HTTP attempts, 3 MiB aggregate cap, 10 s action deadline, shared
+# careersdenmark-mcp pacing/quota and durable Retry-After embargoes under the
+# writer lock. Results are transient (no-store, in-memory only). Rollback:
+# remove the entry.
+search_allow = ["careersdenmark"]
 dispatch_timeout_seconds = 10.0
 page_limit = 100
+search_page_rows = 10
+search_max_pages = 2
+search_max_rows = 20
+# Fail-closed embargo recovery markers (scope key + absolute expiry only),
+# written when an embargo database write fails so an app restart cannot
+# reopen it; relative paths resolve against this config file's directory.
+embargo_marker_dir = ".state/embargo-markers"
 
 # ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view

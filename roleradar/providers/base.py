@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import httpx
 
@@ -102,6 +102,7 @@ class MinIntervalGate:
         self._window_wait: Callable[[], float] | None = None
         self._record: Callable[[], None] | None = None
         self._last_recorded = False
+        self._recorded_count = 0
         self._groups: tuple[GroupPacing, ...] = ()
 
     def set_remaining_budget(self, remaining: Callable[[], float] | None) -> None:
@@ -166,6 +167,11 @@ class MinIntervalGate:
         Pure read, no side effects."""
         return self._last_recorded
 
+    def attempts_recorded(self) -> int:
+        """How many outgoing attempts this gate has ACCOUNTED (charged to the
+        ledger) so far. Pure read, no side effects."""
+        return self._recorded_count
+
     def remaining_budget(self) -> float | None:
         """Seconds left of the runner-installed budget, or None when unknown."""
         if self._remaining is None:
@@ -213,6 +219,7 @@ class MinIntervalGate:
             # The request is sent now: record it in the persistent ledger.
             self._record()
             self._last_recorded = True
+            self._recorded_count += 1
         if client is not None and self._remaining is not None:
             # The request timeout must account for time already spent in the
             # pacing wait (in-memory OR persisted cross-invocation pacing):
@@ -229,6 +236,59 @@ class MinIntervalGate:
 
 
 ProviderFactory = Callable[..., Provider]
+
+
+@runtime_checkable
+class ProviderAccounting(Protocol):
+    """The PUBLIC, testable accounting contract of a live adapter (M04F).
+
+    Every adapter usable from a live (mode-C) surface exposes its accounting
+    through a public `accounting` attribute returning this contract — the live
+    service never reaches into private `_gate` state and NEVER assumes a
+    charge for an adapter without accounting (`provider_accounting` returns
+    None then, and the outcome reports zero accounted attempts).
+
+    "Accounted attempt" means: the attempt was charged to the shared request
+    ledger immediately BEFORE the physical outbound request was transmitted.
+    An accounted attempt can still fail before transmission; a failure before
+    the charge point costs zero. Accounted attempts are reported separately
+    from logical tool calls (e.g. MCP `search_jobs` invocations) and from
+    observed HTTP requests (physical requests seen at the transport).
+    """
+
+    def attempts_recorded(self) -> int:
+        """Total attempts accounted (charged) for the current action."""
+        ...
+
+    def last_attempt_recorded(self) -> bool:
+        """Whether the most recent physical attempt was accounted (charged)."""
+        ...
+
+
+@dataclass(frozen=True)
+class GateAccounting:
+    """`ProviderAccounting` view over a provider's MinIntervalGate."""
+
+    gate: MinIntervalGate
+
+    def attempts_recorded(self) -> int:
+        return self.gate.attempts_recorded()
+
+    def last_attempt_recorded(self) -> bool:
+        return self.gate.last_attempt_recorded()
+
+
+def provider_accounting(provider: Provider) -> ProviderAccounting | None:
+    """The provider's public accounting contract, or None when the adapter has
+    no accounting (the caller must then report ZERO accounted attempts — never
+    an assumed charge)."""
+    acc = getattr(provider, "accounting", None)
+    if isinstance(acc, ProviderAccounting):
+        return acc
+    if isinstance(acc, MinIntervalGate):
+        return GateAccounting(acc)
+    return None
+
 
 _PROVIDER_FACTORIES: dict[str, ProviderFactory] = {}
 

@@ -593,3 +593,23 @@ class BoardBinding(Base):
     rule_version: Mapped[str] = mapped_column(String(20), nullable=False)
     populated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LiveEmbargo(Base):
+    """Durable, sanitized provider-enforced embargo (M04F, ADR 0007 C).
+
+    A provider `Retry-After` (HTTP 429) on a live lookup scope is persisted so
+    it survives an app restart: only the configured scope key (shared request
+    group name, host, or source key) and the ABSOLUTE UTC expiry are stored —
+    never response strings, posting IDs, query text or cursors. One row per
+    scope; `record` keeps the LATEST ACTIVE expiry. Checked under the same
+    writer lock on every path sharing the scope (live lookup, live search,
+    ingestion preflight, the `probe-mcp` diagnostic); rows are pruned once
+    expired. Read/write failures fail closed (the scope is treated as
+    embargoed and no dispatch happens unaccounted).
+    """
+
+    __tablename__ = "live_embargoes"
+
+    scope_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
