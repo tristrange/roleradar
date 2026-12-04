@@ -270,3 +270,100 @@ stale `" 2"` duplicates still excluded), frontend tsc clean, **36 vitest
 passed**, `vite build` OK. No live smoke was re-run (no provider-facing
 behavior changed beyond the bounds above; the owner-approved smoke results in
 section 3 stand).
+
+## 8. Post-merge focused review corrections (2026-12-04 UTC, this branch)
+
+Post-merge review of `1f1d4a0` (PR #15). Each reported issue was reproduced
+before fixing where practical. No provider-facing request contract changed, so
+the owner-approved live smoke was NOT repeated. All transport bounds, durable
+request accounting, disabled persistent acquisition (`enabled = false`, zero
+ingest/scheduler requests) and zero durable provider-content writes are
+preserved — the full-table before/after diff test still passes unchanged.
+
+1. **Geographic correctness** (`roleradar/live/geo.py`, `_map_search_result`).
+   Reproduced: the old `_NON_DENMARK_RE` bound `(?<!...)` only to the first
+   and `(?!...)` only to the last alternative, so short tokens matched inside
+   unrelated words ("Duke", "Medusa", "Osloer", "PolenStreet" were all false
+   mismatches). Fixed by wrapping the whole grouped alternation; removed a
+   duplicate `berlin` token. Added `workplace_excludes_denmark()`: multiple
+   valid workplace locations are alternatives (OR) — an explicit foreign
+   alternative ("Copenhagen / Stockholm", "Copenhagen, London, Berlin") no
+   longer excludes a vacancy with verified Copenhagen/Danish evidence, while
+   exclusively foreign locations ("Stockholm, Göteborg, Malmö") still do;
+   other Danish workplaces ("Aarhus, Danmark") and unresolved remote geography
+   ("Remote, worldwide") stay displayed. Remote/Denmark eligibility is never
+   inferred from a Danish workplace or a regional search — it stays unknown.
+   Semantics stay consistent with the catalog classifier
+   (`roleradar/catalog/geo.py`, same word-boundary rule, separate module); no
+   shared logic was changed — if M06A extracts a shared token list, coordinate
+   the change there. New `tests/test_live_geo.py` (word-boundary regressions,
+   multi-location matrix) plus service-level tests for Copenhagen/Stockholm,
+   Copenhagen/London/Berlin, exclusively Swedish, other Danish and unresolved
+   rows in both area views.
+2. **Durable embargo recovery** (`roleradar/ingestion/embargo.py`,
+   `LiveLookupService`, `McpLiveBoundary`, CLI probe, ingest preflight).
+   `record_or_marker()` no longer silently suppresses a failed recovery-marker
+   write when the database write also failed: it raises `EmbargoStorageError`,
+   and the outcome reports `embargo_persistence` — `"durable"` (DB row,
+   restart-safe), `"recovery_marker"` (marker on disk, still restart-safe,
+   retried into the DB later), or `"unresolved"` (NO durable storage worked:
+   in-process fail-closed embargo preserved and surfaced as a sanitized
+   operational failure requiring intervention — explicitly NOT restart-safe,
+   never claimed as such). Unreadable recovery markers are quarantined
+   (renamed `*.unreadable`, never deleted or treated as "no embargo") and make
+   every `active_expiry` read fail closed (`EmbargoRecoveryUnreadableError` →
+   sanitized `embargo_recovery_unreadable`, zero dispatch) until an operator
+   resolves the file; the ingestion preflight and `probe-mcp` fail closed the
+   same way. Latest-active-expiry preservation now spans both durable
+   mechanisms (DB row vs marker). New tests: DB-write failure, filesystem-write
+   failure (both fail → raised, nothing durable written), restart with a valid
+   marker, marker/DB latest-expiry merge, unreadable-marker quarantine, and the
+   service-level `unresolved`/`embargo_recovery_unreadable` outcomes. The
+   actual durability guarantees and limitations are documented in
+   `roleradar/ingestion/embargo.py`, `roleradar/live/service.py` and
+   [DEVELOPMENT.md](../DEVELOPMENT.md).
+3. **Listing vs application semantics.** `original_url` is now mapped as the
+   original LISTING link only (`listing_url`, preserved unchanged when it
+   validates); `apply_url` stays absent unless separate supported
+   application-link evidence exists (none is documented for search results).
+   Link validation now also rejects non-public hosts (localhost, private/
+   loopback/link-local IPs, `.local`/`.internal` names) and generic
+   career-page roots (`/careers`, `/jobs`, language roots) while keeping
+   specific posting paths; aggregator links, credentials and non-HTTPS were
+   already rejected. Listing URLs are never fetched to establish liveness.
+   Frontend no longer shows an "Apply" action for search rows.
+4. **Partial-result integrity** (`CareersdenmarkProvider._search_paged_async`).
+   Reproduced: parsing sat outside the tool-call exception boundary, so a
+   malformed second page escaped as a whole-action `InvalidResponseError` and
+   discarded the accepted first page. Parsing is now inside the boundary: a
+   later-page parse failure keeps the earlier pages, records a sanitized
+   failure kind (`page_failures`, e.g. `invalid_response`), stops with
+   `stop_reason="page_failed"`, and the service reports an explicit `partial`
+   outcome with `later_page_failed`; throttle/accounting/cancellation/deadline
+   failures stay terminal and never request further pages. New regression
+   tests: valid first page + malformed second page (transport and
+   service level, asserting no third page is requested), repeated page,
+   invalid cursor, malformed first page fails the action.
+5. **Frontend correctness** (`LiveLookupPanel`, `LiveSearchPanel`).
+   The 15-minute transient lifetime is now armed at lookup/search INITIATION
+   (click), not at response receipt — a slow response cannot extend it;
+   navigation clearing, late-response guards, `pageshow`/`visibilitychange`
+   re-checks, render guards and memory-only handling are unchanged. Unknown
+   employment type, seniority and remote eligibility are now displayed as
+   unknown badges on live search rows (never omitted, never inferred from a
+   Danish workplace label). The busy message no longer describes the
+   multi-request MCP action as "one bounded request". The UI surfaces
+   `embargo_persistence="unresolved"` as a not-restart-safe warning requiring
+   intervention. New vitest cases: initiation-armed deadline (held response +
+   clock past the deadline never renders), unknown badges, multi-request
+   loading copy, unresolved-embargo warning.
+
+**Verification after these corrections (2026-12-04 UTC):** `ruff format --check`
+and `ruff check` clean, `mypy` strict clean (46 files), **570 pytest passed,
+0 failed** (stale `" 2"` duplicates still excluded), frontend `tsc --noEmit`
+clean, **40 vitest passed**, `vite build` OK. New coverage:
+`tests/test_live_geo.py` plus new cases in `test_m04f_embargo.py`,
+`test_m04f_live_search.py`, `test_m04f_transport.py`,
+`test_providers_careersdenmark.py` and `frontend/src/App.test.tsx` as listed
+above. The zero-durable-provider-content-writes test (full-table diff + marker
+scan) still passes: only `provider_requests` / `live_embargoes` change.

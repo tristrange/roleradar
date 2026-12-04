@@ -613,6 +613,33 @@ def test_later_page_failure_is_reported_and_earlier_pages_kept(
         provider.close()
 
 
+def test_malformed_second_page_keeps_first_page_as_partial_and_stops(
+    engine: Engine, session_factory
+) -> None:
+    """Post-merge review: parsing happens INSIDE the tool-call exception
+    boundary, so a malformed LATER result no longer escapes the partial-result
+    handling — the valid first page is kept with a sanitized failure kind and
+    no further pages are requested."""
+    server = MockMcpServer(
+        [page([job(1)], next_cursor="c2"), {"jobs": "not-a-list", "next_cursor": "c3"}]
+    )
+    result, accounting = _run_search(engine, server, max_pages=2)
+    assert result.stop_reason == "page_failed"
+    assert result.page_failures == ("invalid_response",)  # sanitized kind only
+    assert result.pages_fetched == 1
+    assert len(result.observations) == 1  # first page preserved
+    assert result.observations[0].external_id == "1"
+    assert accounting.tool_calls == 2
+    assert len(server.search_arguments()) == 2  # never requests a third page
+
+
+def test_malformed_first_page_fails_the_whole_action(engine: Engine, session_factory) -> None:
+    server = MockMcpServer([{"unexpected": True}])
+    with pytest.raises(InvalidResponseError):
+        _run_search(engine, server, max_pages=2)
+    assert len(server.search_arguments()) == 1  # no retry / second page
+
+
 # ---------------------------------------------------------------------------
 # Absolute action deadline and decoded-bytes cap (review fixes)
 # ---------------------------------------------------------------------------

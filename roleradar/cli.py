@@ -730,7 +730,11 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
     import httpx2
     from sqlalchemy.exc import SQLAlchemyError
 
-    from roleradar.ingestion.embargo import EmbargoStore
+    from roleradar.ingestion.embargo import (
+        EmbargoRecoveryUnreadableError,
+        EmbargoStorageError,
+        EmbargoStore,
+    )
     from roleradar.ingestion.ledger import RequestLedger, host_of_url
     from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
     from roleradar.live.mcp import McpLiveBoundary
@@ -771,6 +775,13 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
                 )
                 try:
                     wait = boundary.embargo_wait()
+                except EmbargoRecoveryUnreadableError:
+                    print(
+                        "probe refused: unreadable embargo recovery marker(s) on disk; "
+                        "scope unknown — every scope fails closed until resolved "
+                        "(intervention required); no requests were made"
+                    )
+                    return 3
                 except SQLAlchemyError:
                     wait = None
                 if wait is None:
@@ -824,21 +835,31 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
                         retry_after = accounting.throttle_retry_after
                     if retry_after is None:
                         raise
-                    durable = boundary.record_throttle(float(retry_after))
                     scope = boundary.scope_key
-                    if durable:
-                        print(
-                            f"provider embargo recorded durably on scope {scope!r} "
-                            f"(about {int(retry_after)}s; survives restarts)"
-                        )
-                    else:
+                    try:
+                        persistence = boundary.record_throttle(float(retry_after))
+                    except EmbargoStorageError:
                         print(
                             f"warning: provider embargo on scope {scope!r} could NOT be "
-                            f"written to the database; a fail-closed recovery marker was "
-                            f"persisted — treat the scope as embargoed for about "
-                            f"{int(retry_after)}s",
+                            f"persisted to ANY durable storage (database and recovery "
+                            f"marker both failed) — held in process memory only for about "
+                            f"{int(retry_after)}s; NOT restart-safe; intervention required",
                             file=sys.stderr,
                         )
+                    else:
+                        if persistence == "durable":
+                            print(
+                                f"provider embargo recorded durably on scope {scope!r} "
+                                f"(about {int(retry_after)}s; survives restarts)"
+                            )
+                        else:
+                            print(
+                                f"warning: provider embargo on scope {scope!r} could NOT be "
+                                f"written to the database; a fail-closed recovery marker was "
+                                f"persisted — treat the scope as embargoed for about "
+                                f"{int(retry_after)}s",
+                                file=sys.stderr,
+                            )
                     print(
                         f"error: probe failed: throttled (HTTP 429); retry after about "
                         f"{int(retry_after)}s; no results were kept",

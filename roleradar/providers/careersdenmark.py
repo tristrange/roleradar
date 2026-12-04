@@ -18,8 +18,10 @@ pacing, durable embargo, per-attempt accounting) and it prints aggregate
 counts only — never job IDs, titles, cursors or bodies.
 
 Result mapping: `structuredContent.jobs[]` + `next_cursor`; identity is the
-numeric job `id`; `original_url` is the canonical employer posting link (kept
-unchanged as listing/apply); `posted_at` is date-only (day precision). The
+numeric job `id`; `original_url` is the canonical employer LISTING link (kept
+unchanged as `listing_url`; it is not automatically an apply URL, so
+`apply_url` stays absent without separate supported application-link
+evidence); `posted_at` is date-only (day precision). The
 `excerpt` body is never mapped or persisted (adverts are not redistributable),
 and neither are contact fields or raw payloads.
 
@@ -39,8 +41,10 @@ the cleanup — rather than only being checked between operations. `search()`
 follows a valid
 opaque `next_cursor` only within the one action, with the same arguments, and
 stops at exhaustion, an empty page, a malformed/repeated cursor, a repeated
-page or a row bound; rows are deduplicated in memory by provider namespace +
-ID.
+page or a row bound; a later page that fails (call or parsing) keeps the
+previously accepted pages as a partial result with a sanitized failure kind
+and never requests further pages; rows are deduplicated in memory by provider
+namespace + ID.
 """
 
 from __future__ import annotations
@@ -764,8 +768,26 @@ class CareersdenmarkProvider:
                 page_failures.append(failure.kind[:50])
                 stop_reason = "page_failed"
                 break
+            else:
+                # Parsing sits INSIDE the tool-call exception boundary: a
+                # malformed later result must not escape the partial-result
+                # handling (previously accepted pages are kept).
+                try:
+                    page = self._parse_result(result)
+                except BaseException as exc:
+                    cause = self._unwrap(exc)
+                    if pages == 0:
+                        # The first page failing (call OR parse) fails the action.
+                        raise cause from exc
+                    kind = (
+                        cause.kind[:50]
+                        if isinstance(cause, FetchError)
+                        else f"parse_error:{type(cause).__name__}"[:50]
+                    )
+                    page_failures.append(kind)  # sanitized kind only
+                    stop_reason = "page_failed"
+                    break
             pages += 1
-            page = self._parse_result(result)
             raw = len(page.observations) + len(page.rejected)
             raw_rows += raw
             if raw == 0:
@@ -881,10 +903,13 @@ class CareersdenmarkProvider:
             geography_text=location,
             # The row's upstream source attribution is preserved when supplied.
             upstream_source=require_str(job.get("source")),
-            # The canonical employer posting link is preserved unchanged as
-            # the outbound/apply route (attribution rule).
+            # `original_url` is evidence of the ORIGINAL LISTING link and is
+            # preserved unchanged as listing_url — it is NOT automatically a
+            # direct application URL: apply_url stays absent unless separate
+            # supported application-link evidence exists (none is documented
+            # for search results).
             listing_url=original_url,
-            apply_url=original_url,
+            apply_url=None,
             published_at=published[0] if published else None,
             published_at_precision=published[1] if published else None,
             # No documented search-result fields state work mode, employment

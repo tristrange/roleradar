@@ -90,7 +90,7 @@ const LIVE_SEARCH_OK = {
       employment_type: "Full-time",
       published_at: "2026-12-01",
       listing_url: "https://employer.example/jobs/1",
-      apply_url: "https://employer.example/jobs/1",
+      apply_url: null, // original_url is listing evidence, not an apply URL
       area_label: "area",
     },
   ],
@@ -109,6 +109,7 @@ const LIVE_SEARCH_OK = {
   http_requests: 3,
   tool_calls: 1,
   dispatched: true,
+  embargo_persistence: null,
 };
 
 function liveSearchResponse() {
@@ -160,6 +161,7 @@ const LIVE_LOOKUP_OK = {
   error_kind: null,
   retry_after_seconds: null,
   dispatched: true,
+  embargo_persistence: null,
 };
 
 function jobsCalls(calls: string[]): string[] {
@@ -893,6 +895,102 @@ describe("SourcesPanel", () => {
         expect(screen.queryByText(/Search failed \(throttled/)).not.toBeInTheDocument(),
       );
       expect(searchCalls(calls).length).toBe(n);
+    });
+
+    it("shows unknown employment type, seniority and remote eligibility instead of omitting them", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      liveSearchScript = () => ({
+        body: {
+          ...LIVE_SEARCH_OK,
+          items: [{ ...LIVE_SEARCH_OK.items[0], employment_type: null }],
+        },
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      const item = (
+        await screen.findByText("Senior Platform Engineer (live search)")
+      ).closest(".live-item") as HTMLElement;
+      // missing facts are labelled unknown, never omitted or inferred from the
+      // Danish workplace label
+      expect(within(item).getByText("employment type unknown")).toBeInTheDocument();
+      expect(within(item).getByText("seniority unknown")).toBeInTheDocument();
+      expect(within(item).getByText("remote eligibility unknown")).toBeInTheDocument();
+      expect(within(item).getByText("Mode unknown")).toBeInTheDocument();
+      expect(within(item).getByText("Copenhagen area")).toBeInTheDocument();
+    });
+
+    it("describes the busy search as a bounded multi-request action, not one request", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      let releaseHold: (() => void) | null = null;
+      liveSearchScript = () => ({
+        body: LIVE_SEARCH_OK,
+        hold: new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        }),
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      // one Search action is initialize + notification + search POST(s): several requests
+      expect(await screen.findByText(/one bounded multi-request action/)).toBeInTheDocument();
+      expect(screen.queryByText(/\(one bounded request\)/)).not.toBeInTheDocument();
+      releaseHold!();
+      await screen.findByText("Senior Platform Engineer (live search)");
+    });
+
+    it("arms the 15-minute transient lifetime at search initiation, not at response receipt", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      let releaseHold: (() => void) | null = null;
+      liveSearchScript = () => ({
+        body: LIVE_SEARCH_OK,
+        hold: new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        }),
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      // the response is still held: the deadline was already armed at initiation
+      const t0 = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 15 * 60 * 1000 + 1);
+      try {
+        await act(async () => {
+          releaseHold!();
+        });
+        // the late response must NOT render: expiry is measured from the click
+        expect(screen.queryByText("Senior Platform Engineer (live search)")).not.toBeInTheDocument();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it("warns when a provider embargo could not be persisted to any durable storage", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      liveSearchScript = () => ({
+        body: {
+          ...LIVE_SEARCH_OK,
+          status: "error",
+          items: [],
+          error_kind: "throttled",
+          retry_after_seconds: 90,
+          dispatched: true,
+          embargo_persistence: "unresolved",
+        },
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      expect(await screen.findByText(/NOT restart-safe/)).toBeInTheDocument();
+      expect(screen.getByText(/intervention/)).toBeInTheDocument();
     });
   });
 });

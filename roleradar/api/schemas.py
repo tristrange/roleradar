@@ -315,6 +315,11 @@ class LiveLookupResult(BaseModel):
     accounted_attempts: int = 0
     http_requests: int = 0
     tool_calls: int = 0
+    # How a recorded provider embargo was persisted: "durable" (database row,
+    # restart-safe), "recovery_marker" (fail-closed marker on disk, still
+    # restart-safe), "unresolved" (no durable storage worked — in-process
+    # fail-closed only, NOT restart-safe, intervention required), or None.
+    embargo_persistence: Literal["durable", "recovery_marker", "unresolved"] | None = None
 
 
 # --- M04F Careers Denmark live search (ADR 0007 C, source-specific action) ---
@@ -347,9 +352,11 @@ class LiveSearchRequest(BaseModel):
 class LiveSearchItem(BaseModel):
     """One transient live search row: allowed display fields only, upstream
     source credit, upstream posting date (separate from the observation
-    time) and only validated actionable original HTTPS listing links. Work
-    mode / Denmark eligibility / seniority stay unknown when the source
-    gives no evidence."""
+    time) and only validated actionable original HTTPS listing links
+    (`original_url` is listing evidence, not automatically an application URL:
+    `apply_url` stays absent without separate supported application-link
+    evidence). Work mode / Denmark eligibility / seniority stay unknown when
+    the source gives no evidence."""
 
     title: str
     employer_label: str | None
@@ -401,3 +408,5 @@ class LiveSearchResult(BaseModel):
     http_requests: int = 0
     tool_calls: int = 0
     dispatched: bool = False
+    # How a recorded provider embargo was persisted — see LiveLookupResult.
+    embargo_persistence: Literal["durable", "recovery_marker", "unresolved"] | None = None

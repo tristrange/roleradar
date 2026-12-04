@@ -217,7 +217,8 @@ def test_search_copenhagen_sends_query_and_region_and_accounts_each_http_attempt
     assert item.area_label == "area"
     assert item.upstream_source == "Synthetic ATS"
     assert item.published_at == datetime(2026, 12, 1, tzinfo=UTC)
-    assert item.listing_url == item.apply_url == "https://employer.example/jobs/1"
+    assert item.listing_url == "https://employer.example/jobs/1"
+    assert item.apply_url is None  # original_url is listing evidence, not an apply URL
     assert item.work_mode == "unknown"  # no documented evidence -> unknown
     # The trimmed query and the documented region narrowing are the only
     # search arguments sent, and only inside the search POST body.
@@ -284,6 +285,155 @@ def test_geography_false_positives_are_not_mismatches(engine: Engine, session_fa
     assert outcome.rows_returned == 2  # neither is an explicit non-DK statement
 
 
+def test_short_geo_tokens_inside_unrelated_words_are_not_mismatches(
+    engine: Engine, session_factory
+) -> None:
+    """Regression: the word-boundary assertions must apply to the WHOLE grouped
+    token set — "uk"/"usa"/"oslo" inside "Duke"/"Medusa"/"Osloer" never match."""
+    clock = DualClock()
+    server = MockMcpServer(
+        [
+            page(
+                [
+                    job(1, location="Duke University campus"),
+                    job(2, location="Medusa Hotels lobby"),  # "usa" inside "Medusa"
+                    job(3, location="Osloer Tea Room"),  # "oslo" inside a longer word
+                    job(4, location="The UK office"),  # genuine explicit mismatch
+                ]
+            )
+        ]
+    )
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert outcome.filtered_count == 1  # only the explicit UK row
+    kept = {i.location_text for i in outcome.items}
+    assert kept == {"Duke University campus", "Medusa Hotels lobby", "Osloer Tea Room"}
+
+
+def test_multi_location_workplaces_keep_danish_alternatives(
+    engine: Engine, session_factory
+) -> None:
+    """Multiple valid workplace locations are alternatives (OR): an explicit
+    foreign alternative never excludes a vacancy that also has verified
+    Copenhagen/Danish workplace evidence; exclusively foreign locations and
+    unresolved remote geography behave distinctly."""
+    clock = DualClock()
+    server = MockMcpServer(
+        [
+            page(
+                [
+                    job(1, location="Copenhagen / Stockholm"),
+                    job(2, location="Copenhagen, London, Berlin"),
+                    job(3, location="Stockholm, Göteborg, Malmö"),  # exclusively Swedish
+                    job(4, location="Aarhus, Danmark"),  # other Danish workplace
+                    job(5, location="Remote, worldwide"),  # unresolved remote geography
+                    job(6, location="Berlin, Germany"),
+                ]
+            )
+        ]
+    )
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert outcome.filtered_count == 2  # jobs 3 and 6: genuinely foreign-only
+    labels = {i.location_text: i.area_label for i in outcome.items}
+    assert labels == {
+        "Copenhagen / Stockholm": "area",
+        "Copenhagen, London, Berlin": "area",
+        "Aarhus, Danmark": "denmark",
+        "Remote, worldwide": "unresolved",
+    }
+    # A Danish workplace is NOT Denmark-eligibility evidence: the label says
+    # where the workplace is; remote eligibility stays unknown (work_mode).
+    assert all(i.work_mode == "unknown" for i in outcome.items)
+
+    # The Copenhagen-area view keeps multi-location rows with a Danish
+    # alternative and drops foreign-only ones.
+    clock.advance(3.0)
+    service2 = make_service(engine, clock, server)
+    out2 = service2.search("careersdenmark", query="x", area="copenhagen", pages=1)
+    kept2 = {i.location_text for i in out2.items}
+    assert kept2 == {"Copenhagen / Stockholm", "Copenhagen, London, Berlin"}
+    assert out2.filtered_count == 4
+
+
+def test_non_public_hosts_and_generic_career_pages_are_non_actionable(
+    engine: Engine, session_factory
+) -> None:
+    """Link-validation contract: the original listing link must be a safe
+    PUBLIC HTTPS URL on a non-aggregator host with a specific (non-generic)
+    path. Listing URLs are never fetched to establish liveness."""
+    clock = DualClock()
+    server = MockMcpServer(
+        [
+            page(
+                [
+                    job(1, original_url="https://localhost/jobs/1"),
+                    job(2, original_url="https://192.168.1.10/jobs/2"),
+                    job(3, original_url="https://169.254.169.254/latest/meta"),
+                    job(4, original_url="https://printer.local/jobs/4"),
+                    job(5, original_url="https://employer.example/careers"),  # generic career page
+                    job(6, original_url="https://employer.example/jobs"),  # generic root
+                    job(7, original_url="https://employer.example/en"),  # language root
+                    job(8, original_url="https://employer.example/careers/123"),  # specific posting
+                    job(9, original_url="https://employer.example/jobs/9"),
+                ]
+            )
+        ]
+    )
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    links = {item.listing_url for item in outcome.items if item.listing_url is not None}
+    assert links == {
+        "https://employer.example/careers/123",
+        "https://employer.example/jobs/9",
+    }
+    assert all(item.apply_url is None for item in outcome.items)
+    assert sum(1 for i in outcome.items if i.listing_url is None) == 7
+
+
+def test_valid_first_page_malformed_second_page_is_an_explicit_partial(
+    engine: Engine, session_factory
+) -> None:
+    """Regression: parsing happens inside the tool-call exception boundary, so
+    a malformed LATER page keeps the accepted first page as a partial outcome
+    with a sanitized reason — and no further pages are requested."""
+    clock = DualClock()
+    server = MockMcpServer(
+        [page([job(1, location="Copenhagen")], next_cursor="c2"), {"jobs": "not-a-list"}]
+    )
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="denmark", pages=2)
+    assert outcome.status == "partial"
+    assert outcome.later_page_failed is True
+    assert outcome.stop_reason == "page_failed"
+    assert outcome.rows_returned == 1  # the valid first page is preserved
+    assert outcome.items[0].title == "Synthetic Role"
+    assert outcome.pages_fetched == 1
+    assert len(server.search_arguments()) == 2  # no third page after the failure
+
+
+def test_repeated_page_and_invalid_cursor_stop_after_a_valid_first_page(
+    engine: Engine, session_factory
+) -> None:
+    # repeated page: page 2 repeats page 1's rows
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)], next_cursor="c2"), page([job(1)], next_cursor="c3")])
+    service = make_service(engine, clock, server)
+    outcome = service.search("careersdenmark", query="x", area="denmark", pages=2)
+    assert outcome.stop_reason == "repeated_page"
+    assert outcome.rows_returned == 1 and outcome.duplicate_count == 0  # page-level stop
+    assert len(server.search_arguments()) == 2
+
+    # invalid (non-string) cursor: stops distinctly as malformed_cursor
+    clock.advance(3.0)
+    server2 = MockMcpServer([page([job(2)], next_cursor=12345)])
+    service2 = make_service(engine, clock, server2)
+    out2 = service2.search("careersdenmark", query="x", area="denmark", pages=2)
+    assert out2.stop_reason == "malformed_cursor"
+    assert out2.rows_returned == 1
+    assert len(server2.search_arguments()) == 1  # no second page sent
+
+
 def test_unsafe_and_generic_links_are_non_actionable(engine: Engine, session_factory) -> None:
     clock = DualClock()
     server = MockMcpServer(
@@ -306,7 +456,8 @@ def test_unsafe_and_generic_links_are_non_actionable(engine: Engine, session_fac
     outcome = service.search("careersdenmark", query="x", area="denmark", pages=1)
     links = {item.listing_url for item in outcome.items if item.listing_url is not None}
     assert links == {"https://employer.example/j/6"}  # only the safe public HTTPS link
-    assert all(item.apply_url == item.listing_url for item in outcome.items)
+    # The listing link is never promoted to an apply URL without separate evidence.
+    assert all(item.apply_url is None for item in outcome.items)
     # Missing/unsafe/generic links are non-actionable (absent, not offered).
     assert sum(1 for i in outcome.items if i.listing_url is None) == 5
 
@@ -435,6 +586,7 @@ def test_429_records_a_durable_embargo_that_survives_a_fresh_instance_and_resume
     out = service.search("careersdenmark", query="x", area="denmark", pages=1)
     assert out.status == "error" and out.error_kind == "throttled"
     assert out.retry_after_seconds == 300.0
+    assert out.embargo_persistence == "durable"  # landed in live_embargoes
     assert out.dispatched is True  # init+initialized+429 POST were accounted
     rows = embargo_rows(engine)
     assert len(rows) == 1 and rows[0][0] == "careersdenmark-mcp"
@@ -489,11 +641,11 @@ def test_longer_embargo_is_preserved_over_a_shorter_one(engine: Engine, session_
 
 
 def test_embargo_write_failure_recovers_so_a_restart_cannot_reopen_it(
-    engine: Engine, session_factory, monkeypatch
+    engine: Engine, session_factory, monkeypatch, tmp_path
 ) -> None:
     clock = DualClock()
     server = _throttled_server()
-    service = make_service(engine, clock, server)
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
     # First embargo write fails (accounting store down at that moment).
     original_record = EmbargoStore.record
     calls = {"n": 0}
@@ -507,6 +659,7 @@ def test_embargo_write_failure_recovers_so_a_restart_cannot_reopen_it(
     monkeypatch.setattr(EmbargoStore, "record", flaky_record)
     out = service.search("careersdenmark", query="x", area="denmark", pages=1)
     assert out.status == "error" and out.error_kind == "throttled"
+    assert out.embargo_persistence == "recovery_marker"  # marker on disk, DB pending
     assert embargo_rows(engine) == []  # the write failed
     # In-memory embargo still holds for this runtime: cooldown, zero dispatch.
     again = service.search("careersdenmark", query="y", area="denmark", pages=1)
@@ -515,7 +668,7 @@ def test_embargo_write_failure_recovers_so_a_restart_cannot_reopen_it(
     assert len(embargo_rows(engine)) == 1
     # ...so a FRESH instance (restart) still sees the unresolved embargo.
     clock.advance(5.0)
-    fresh = make_service(engine, clock, server)
+    fresh = make_service(engine, clock, server, marker_dir=tmp_path)
     out2 = fresh.search("careersdenmark", query="z", area="denmark", pages=1)
     assert out2.status == "cooldown"
     assert len(server.requests) == 3  # zero dispatch throughout
@@ -543,6 +696,7 @@ def test_embargo_write_failure_marker_survives_an_immediate_restart(
     monkeypatch.setattr(EmbargoStore, "record", flaky_record)
     out = service.search("careersdenmark", query="x", area="denmark", pages=1)
     assert out.status == "error" and out.error_kind == "throttled"
+    assert out.embargo_persistence == "recovery_marker"
     assert embargo_rows(engine) == []  # the DB write failed...
     assert len(list(tmp_path.glob("embargo-*.json"))) == 1  # ...but the marker is on disk
 
@@ -571,6 +725,62 @@ def test_embargo_store_failure_fails_closed(engine: Engine, session_factory, mon
     assert out.status == "error" and out.error_kind == "accounting_unavailable"
     assert out.dispatched is False
     assert server.requests == [] and ledger_count(engine) == 0
+
+
+def test_embargo_unresolved_storage_failure_is_surfaced_and_fails_closed_in_process(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Post-merge review: when BOTH durable mechanisms fail (database write AND
+    recovery-marker write), the failure is NOT silently suppressed. The outcome
+    reports `embargo_persistence="unresolved"` (an operational failure requiring
+    intervention — NOT restart-safe), the in-process embargo still fails closed
+    (cooldown, zero dispatch), and nothing durable was written."""
+    from roleradar.ingestion.embargo import EmbargoStorageError
+
+    clock = DualClock()
+    server = _throttled_server()
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    def broken_marker(self, scope_key, expires_at):
+        raise OSError("disk unwritable")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    monkeypatch.setattr(EmbargoStore, "write_recovery_marker", broken_marker)
+    assert EmbargoStorageError is not None
+    out = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert out.status == "error" and out.error_kind == "throttled"
+    assert out.embargo_persistence == "unresolved"  # surfaced, not claimed durable
+    assert out.dispatched is True  # the 429 attempt itself was accounted
+    assert embargo_rows(engine) == []  # no DB row
+    assert list(tmp_path.glob("embargo-*")) == []  # no marker file
+    # The IN-PROCESS embargo still fails closed: cooldown, zero dispatch.
+    again = service.search("careersdenmark", query="y", area="denmark", pages=1)
+    assert again.status == "cooldown" and again.dispatched is False
+    assert again.retry_after_seconds == pytest.approx(300.0, abs=2.0)
+    assert len(server.requests) == 3  # zero new dispatch
+
+
+def test_unreadable_recovery_marker_fails_every_search_closed(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """Post-merge review: an unreadable recovery marker is quarantined (never
+    discarded as though no embargo existed) and the search fails closed with a
+    sanitized operational failure requiring intervention — zero dispatch."""
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)])])
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
+    bad = tmp_path / "embargo-0123456789abcdef.json"
+    bad.write_text("{corrupt", encoding="utf-8")
+    out = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert out.status == "error" and out.error_kind == "embargo_recovery_unreadable"
+    assert out.dispatched is False
+    assert server.requests == [] and ledger_count(engine) == 0
+    # the corrupt marker was quarantined, not deleted
+    assert (tmp_path / "embargo-0123456789abcdef.unreadable").exists()
+    assert not bad.exists()
 
 
 # ---------------------------------------------------------------------------

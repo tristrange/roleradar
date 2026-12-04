@@ -84,7 +84,11 @@ from roleradar.domain import (
     ThrottledError,
     TransportError,
 )
-from roleradar.ingestion.embargo import EmbargoStore, embargo_scope
+from roleradar.ingestion.embargo import (
+    EmbargoRecoveryUnreadableError,
+    EmbargoStore,
+    embargo_scope,
+)
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.models import IngestionRun, RunOutcome, RunStatus
@@ -364,6 +368,12 @@ class IngestionService:
         # A store failure fails closed the same way.
         try:
             embargo_wait = self._embargo_wait(host, groups, source_config.source_key)
+        except EmbargoRecoveryUnreadableError:
+            raise SourceCadenceError(
+                f"source {source_config.source_key!r}: unreadable embargo recovery marker(s) "
+                "on disk — every scope fails closed until resolved (intervention required); "
+                "no requests were made"
+            ) from None
         except SQLAlchemyError:
             embargo_wait = None
         if embargo_wait is None:

@@ -17,7 +17,8 @@ const UI_LIFETIME_MS = 15 * 60 * 1000;
 interface LiveState {
   sourceKey: string;
   result: LiveLookupResult;
-  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS at lookup time). */
+  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS armed at lookup
+   * INITIATION, when the click starts the action — not at response receipt). */
   expiresAt: number;
 }
 
@@ -140,10 +141,14 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
     setLive(null);
     setBusy(key);
     setError(null);
+    // The transient lifetime is ABSOLUTE from lookup INITIATION (not from
+    // response receipt): the deadline is armed when the click starts the
+    // action, so a slow response cannot extend the 15-minute window.
+    const expiresAt = Date.now() + UI_LIFETIME_MS;
     try {
       const result = await lookupLive(key);
       if (my !== seq.current) return; // cleared or superseded meanwhile
-      setLive({ sourceKey: key, result, expiresAt: Date.now() + UI_LIFETIME_MS });
+      setLive({ sourceKey: key, result, expiresAt });
     } catch (err) {
       if (my !== seq.current) return;
       const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);
@@ -272,6 +277,19 @@ function LiveResults({ state }: { state: LiveState }) {
           )}
         </p>
       )}
+      {r.embargo_persistence === "unresolved" && (
+        <p className="state state-error" role="alert">
+          The provider embargo could NOT be persisted to any durable storage (database and recovery
+          marker both failed). It is held in memory for this session only — NOT restart-safe — and
+          needs intervention (check the configured embargo marker directory).
+        </p>
+      )}
+      {r.embargo_persistence === "recovery_marker" && (
+        <p className="state state-empty">
+          The provider embargo was recorded via a fail-closed recovery marker on disk (restart-safe);
+          the database row is still pending and retried on later actions.
+        </p>
+      )}
       {r.status === "empty" && (
         <p className="state state-empty">The source returned no postings on this page.</p>
       )}
@@ -289,9 +307,9 @@ function LiveResults({ state }: { state: LiveState }) {
                   <span className={`badge badge-mode-${item.work_mode}`}>
                     {workModeLabel(item.work_mode)}
                   </span>{" "}
-                  {item.employment_type && (
-                    <span className="badge badge-unknown">{item.employment_type}</span>
-                  )}
+                  <span className="badge badge-unknown">
+                    {item.employment_type ?? "employment type unknown"}
+                  </span>
                 </div>
                 {(listing || apply) && (
                   <div className="live-links">

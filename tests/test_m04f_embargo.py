@@ -16,7 +16,13 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from roleradar.ingestion.embargo import EmbargoStore, embargo_scope, parse_retry_after
+from roleradar.ingestion.embargo import (
+    EmbargoRecoveryUnreadableError,
+    EmbargoStorageError,
+    EmbargoStore,
+    embargo_scope,
+    parse_retry_after,
+)
 from roleradar.models import LiveEmbargo
 
 NOW = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
@@ -165,6 +171,107 @@ def test_recovery_marker_file_contains_only_scope_and_expiry(tmp_path) -> None:
         "scope_key": "careersdenmark-mcp",
         "expires_at": expiry.isoformat(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Post-merge review: unresolved storage failure + unreadable markers
+# ---------------------------------------------------------------------------
+
+
+def test_record_or_marker_raises_when_db_and_marker_write_both_fail(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Neither durable mechanism works: the failure must NOT be silently
+    suppressed — `EmbargoStorageError` distinguishes it from a successful
+    durable recovery (True) or a marker-covered write (False)."""
+    clock = Clock()
+    expiry = clock() + timedelta(seconds=300)
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    def broken_marker(self, scope_key, expires_at):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    monkeypatch.setattr(EmbargoStore, "write_recovery_marker", broken_marker)
+    with pytest.raises(EmbargoStorageError):
+        store.record_or_marker("careersdenmark-mcp", expiry)
+    assert embargo_row_count(engine) == 0
+    assert list(tmp_path.glob("embargo-*")) == []  # nothing silently persisted
+
+
+def test_record_or_marker_raises_when_no_marker_dir_configured(
+    engine: Engine, session_factory, monkeypatch
+) -> None:
+    """No marker dir = no second durable mechanism: a database failure is an
+    unresolved storage failure, not a silent marker recovery."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock)  # marker_dir None
+
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    with pytest.raises(EmbargoStorageError):
+        store.record_or_marker("careersdenmark-mcp", clock() + timedelta(seconds=300))
+
+
+def test_unreadable_marker_is_quarantined_never_discarded_and_fails_closed(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """An unreadable recovery marker must NOT be deleted as though no embargo
+    existed: it is quarantined (kept on disk as `*.unreadable`) and every
+    `active_expiry` read fails closed until an operator resolves it."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    bad = tmp_path / "embargo-deadbeefcafe.json"
+    bad.write_text("{not valid json", encoding="utf-8")
+    # loading readable markers neither returns nor deletes the corrupt file
+    assert store.load_recovery_markers() == {}
+    quarantined = tmp_path / "embargo-deadbeefcafe.unreadable"
+    assert quarantined.exists() and not bad.exists()  # quarantined, NOT discarded
+    assert store.unreadable_recovery_markers() == [quarantined]
+    with pytest.raises(EmbargoRecoveryUnreadableError):
+        store.active_expiry("careersdenmark-mcp")
+    # operator intervention (remove the quarantined file) restores reads
+    quarantined.unlink()
+    assert store.unreadable_recovery_markers() == []
+    assert store.active_expiry("careersdenmark-mcp") is None
+
+
+def test_active_expiry_merges_marker_and_db_preserving_the_latest_active(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """The latest active expiry is preserved across BOTH durable mechanisms."""
+    clock = Clock()
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    # DB row earlier, marker later -> the marker wins.
+    store.record("g", clock() + timedelta(seconds=60))
+    store.write_recovery_marker("g", clock() + timedelta(seconds=300))
+    assert store.active_expiry("g") == NOW + timedelta(seconds=300)
+    # DB row later, marker earlier -> the row wins.
+    store.record("h", clock() + timedelta(seconds=300))
+    store.write_recovery_marker("h", clock() + timedelta(seconds=60))
+    assert store.active_expiry("h") == NOW + timedelta(seconds=300)
+
+
+def test_restart_with_a_valid_recovery_marker_holds_the_scope(
+    engine: Engine, session_factory, tmp_path
+) -> None:
+    """A fresh store instance (app restart) over a valid marker file sees the
+    unresolved embargo with no database row at all."""
+    clock = Clock()
+    expiry = clock() + timedelta(seconds=600)
+    writer = EmbargoStore(engine=None, now=clock, marker_dir=tmp_path)  # type: ignore[arg-type]
+    writer.write_recovery_marker("careersdenmark-mcp", expiry)
+    assert embargo_row_count(engine) == 0
+    fresh = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    assert fresh.load_recovery_markers() == {"careersdenmark-mcp": expiry}
+    assert fresh.active_expiry("careersdenmark-mcp") == expiry
+    clock.advance(601.0)
+    assert fresh.active_expiry("careersdenmark-mcp") is None  # expires normally
 
 
 def embargo_row_count(engine: Engine) -> int:

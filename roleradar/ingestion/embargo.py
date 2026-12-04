@@ -17,8 +17,28 @@ the writer lock. A fresh process loads the markers at startup (and every
 `active_expiry` read merges them), so an immediate restart cannot reopen an
 unresolved embargo either: the marker is flushed into the database at the
 start of the first later locked operation on that scope, and while it is
-unresolved the scope fails closed (no dispatch). If the accounting layer is
-down entirely, every path fails closed anyway.
+unresolved the scope fails closed (no dispatch).
+
+ACTUAL DURABILITY GUARANTEES AND THEIR LIMITATIONS (do not over-claim):
+
+- Best case: the embargo row is durable in `live_embargoes` — restart-safe.
+- If that database write fails but the marker file is writable: the marker is
+  durable on disk — still restart-safe; the first later locked path flushes
+  it into the database (latest active expiry preserved).
+- If BOTH durable mechanisms fail (database down AND marker write failed, or
+  no marker dir configured): `record_or_marker` raises
+  `EmbargoStorageError`. The caller keeps the embargo in PROCESS MEMORY only
+  (fail closed for this runtime) and retries the durable write on later locked
+  paths; the outcome is surfaced as `embargo_persistence="unresolved"`. This
+  case is NOT restart-safe — an app restart during it can reopen the scope
+  until the write lands — so it is reported as an operational failure
+  requiring intervention, never as restart-safe persistence.
+- An UNREADABLE recovery marker (corrupt/partial file) is never discarded as
+  though no embargo existed: it is QUARANTINED (renamed to `*.unreadable`,
+  kept on disk) and `active_expiry` raises `EmbargoRecoveryUnreadableError`,
+  failing every scope closed until an operator resolves the file. The marker
+  content is only ever a scope key + expiry, so quarantine loses no provider
+  data; intervention means inspecting/removing the quarantined file.
 """
 
 from __future__ import annotations
@@ -39,7 +59,26 @@ from sqlalchemy.orm import sessionmaker
 
 from roleradar.models import LiveEmbargo
 
-__all__ = ["EmbargoStore", "embargo_scope", "parse_retry_after"]
+__all__ = [
+    "EmbargoRecoveryUnreadableError",
+    "EmbargoStorageError",
+    "EmbargoStore",
+    "embargo_scope",
+    "parse_retry_after",
+]
+
+
+class EmbargoStorageError(Exception):
+    """Neither durable storage mechanism could persist an embargo (database
+    write AND recovery-marker write both failed, or no marker dir configured).
+    Sanitized operational failure requiring intervention; the embargo is held
+    in process memory only and is NOT restart-safe until a write lands."""
+
+
+class EmbargoRecoveryUnreadableError(Exception):
+    """A recovery marker exists but cannot be parsed. The affected scope is
+    unknown, so every read fails closed (raised by `active_expiry`) until an
+    operator resolves the quarantined marker file."""
 
 
 def embargo_scope(
@@ -110,9 +149,11 @@ class EmbargoStore:
 
     def write_recovery_marker(self, scope_key: str, expires_at: datetime) -> None:
         """Persist a recovery marker for `scope_key` (atomic replace). Raises
-        OSError on failure; callers treat that as best-effort only."""
+        OSError on failure (including when no marker dir is configured) — the
+        caller must NOT silently suppress that when the database write has
+        also failed."""
         if self._marker_dir is None:
-            return
+            raise OSError("embargo recovery marker dir is not configured")
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=UTC)
         self._marker_dir.mkdir(parents=True, exist_ok=True)
@@ -124,28 +165,43 @@ class EmbargoStore:
         )
         os.replace(tmp, path)
 
+    @staticmethod
+    def _parse_marker(path: Path) -> tuple[str, datetime] | None:
+        """(scope_key, expiry) of a well-formed marker file, else None."""
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            scope = payload["scope_key"]
+            expiry = datetime.fromisoformat(payload["expires_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(scope, str) or not scope:
+            return None
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        return scope, expiry
+
     def load_recovery_markers(self) -> dict[str, datetime]:
-        """All unexpired recovery markers as {scope_key: expiry}; expired or
-        malformed marker files are deleted (housekeeping)."""
+        """All unexpired readable recovery markers as {scope_key: expiry}.
+
+        Expired markers are deleted (housekeeping — the embargo is over).
+        UNREADABLE markers are NEVER deleted or treated as though no embargo
+        existed: they are quarantined (renamed to `*.unreadable`, kept on
+        disk) and surfaced via `unreadable_recovery_markers()` so every read
+        can fail closed until an operator resolves them."""
         if self._marker_dir is None or not self._marker_dir.is_dir():
             return {}
         now = self._now()
         markers: dict[str, datetime] = {}
         for path in sorted(self._marker_dir.glob("embargo-*.json")):
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                scope = payload["scope_key"]
-                expiry = datetime.fromisoformat(payload["expires_at"])
-            except (OSError, ValueError, KeyError, TypeError):
+            parsed = self._parse_marker(path)
+            if parsed is None:
+                # Quarantine, never discard: an unreadable marker may still
+                # hold an unresolved embargo (fail closed, see
+                # `unreadable_recovery_markers` / `active_expiry`).
                 with suppress(OSError):
-                    path.unlink()
+                    path.rename(path.with_suffix(".unreadable"))
                 continue
-            if not isinstance(scope, str) or not scope:
-                with suppress(OSError):
-                    path.unlink()
-                continue
-            if expiry.tzinfo is None:
-                expiry = expiry.replace(tzinfo=UTC)
+            scope, expiry = parsed
             if expiry <= now:
                 with suppress(OSError):
                     path.unlink()
@@ -153,6 +209,21 @@ class EmbargoStore:
             if scope not in markers or expiry > markers[scope]:
                 markers[scope] = expiry
         return markers
+
+    def unreadable_recovery_markers(self) -> list[Path]:
+        """All quarantined/unreadable recovery marker files. Their presence
+        means an unresolved embargo may exist whose scope cannot be read —
+        callers fail closed (`EmbargoRecoveryUnreadableError`) until an
+        operator resolves the files. Never empty when a marker is corrupt."""
+        if self._marker_dir is None or not self._marker_dir.is_dir():
+            return []
+        bad: list[Path] = []
+        for path in sorted(self._marker_dir.glob("embargo-*")):
+            if path.suffix == ".tmp":
+                continue  # an in-flight atomic write, not a marker yet
+            if path.suffix == ".unreadable" or self._parse_marker(path) is None:
+                bad.append(path)
+        return bad
 
     def clear_recovery_marker(self, scope_key: str) -> None:
         if self._marker_dir is None:
@@ -163,12 +234,24 @@ class EmbargoStore:
     def record_or_marker(self, scope_key: str, expires_at: datetime) -> bool:
         """`record()` the embargo; on a database failure write the fail-closed
         recovery marker instead and return False; on success clear any marker
-        and return True."""
+        and return True.
+
+        When BOTH durable mechanisms fail (database write failed AND the
+        marker write failed / no marker dir), raises `EmbargoStorageError` —
+        the failure is never silently suppressed: the caller keeps the
+        in-process fail-closed embargo and surfaces the unresolved storage
+        failure (requiring intervention) instead of claiming durability."""
         try:
             self.record(scope_key, expires_at)
         except SQLAlchemyError:
-            with suppress(OSError):
+            try:
                 self.write_recovery_marker(scope_key, expires_at)
+            except OSError as exc:
+                raise EmbargoStorageError(
+                    "embargo could not be persisted to any durable storage "
+                    "(database write and recovery-marker write both failed); "
+                    "held in process memory only — intervention required"
+                ) from exc
             return False
         self.clear_recovery_marker(scope_key)
         return True
@@ -177,9 +260,21 @@ class EmbargoStore:
         """The scope's latest still-active embargo expiry, or None.
 
         Merges durable rows with unexpired recovery markers (a marker means a
-        database write failed; the embargo still holds). Also prunes the
-        scope's expired rows (housekeeping; a prune failure still fails closed
-        by raising)."""
+        database write failed; the embargo still holds) and preserves the
+        latest active expiry across both. Also prunes the scope's expired rows
+        (housekeeping; a prune failure still fails closed by raising).
+
+        Raises `EmbargoRecoveryUnreadableError` when an unreadable recovery
+        marker exists: the affected scope is unknown, so this read fails closed
+        for every scope until an operator resolves the quarantined file."""
+        # Loading first also QUARANTINES unreadable marker files (rename to
+        # `*.unreadable`, never delete) before the fail-closed check below.
+        markers = self.load_recovery_markers()
+        if self.unreadable_recovery_markers():
+            raise EmbargoRecoveryUnreadableError(
+                "unreadable embargo recovery marker(s) present; scope unknown — "
+                "failing closed for every scope until resolved (intervention required)"
+            )
         now = self._now()
         session = self._session_factory()
         try:
@@ -198,7 +293,7 @@ class EmbargoStore:
                 session.commit()
         finally:
             session.close()
-        marker = self.load_recovery_markers().get(scope_key)
+        marker = markers.get(scope_key)
         if marker is not None and (row is None or marker > row):
             return marker
         return row

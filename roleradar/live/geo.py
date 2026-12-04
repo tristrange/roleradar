@@ -10,7 +10,17 @@ part of identity:
   address or a bare `Remote`/`Worldwide` is NOT a mismatch — it leaves remote
   eligibility unknown and the row stays displayed and labelled unresolved.
   Unrecognized text is never silently treated as a mismatch (unknown beats
-  unsupported — same conservative rule as the catalog geo classifier).
+  unsupported — same conservative rule as the catalog geo classifier in
+  `roleradar/catalog/geo.py`; the two modules stay separate, but share the
+  word-boundary semantics — coordinate any shared token list with M06A).
+- `workplace_excludes_denmark` combines the two: a vacancy is excluded only
+  when the workplace evidence names an explicit non-Denmark geography AND
+  carries NO verified Danish evidence (Copenhagen-area municipality match or
+  an explicit Denmark/Copenhagen token). Multiple valid workplace locations
+  are alternatives (OR): "Copenhagen / Stockholm" keeps the row, while
+  exclusively foreign locations ("Stockholm, Göteborg") exclude it. A Danish
+  workplace is never read as remote/Denmark ELIGIBILITY — eligibility stays a
+  separate unknown fact.
 """
 
 from __future__ import annotations
@@ -18,7 +28,12 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-__all__ = ["area_match", "danish_evidence", "explicit_geo_mismatch"]
+__all__ = [
+    "area_match",
+    "danish_evidence",
+    "explicit_geo_mismatch",
+    "workplace_excludes_denmark",
+]
 
 
 def area_match(
@@ -138,11 +153,14 @@ _NON_DENMARK_TOKENS = (
     "boston",
     "seattle",
     "austin",
-    "berlin",
 )
 
+# The lookarounds wrap the WHOLE grouped alternation: without the non-capturing
+# group around the joined tokens, `(?<!...)` would bind only to the first
+# alternative and `(?!...)` only to the last, so short tokens ("uk", "usa",
+# "oslo", ...) would match inside unrelated words ("Duke", "Medusa", ...).
 _NON_DENMARK_RE = re.compile(
-    r"(?<![\wä])" + "|".join(re.escape(t) for t in _NON_DENMARK_TOKENS) + r"(?![\wä])",
+    r"(?<![\wä])(?:" + "|".join(re.escape(t) for t in _NON_DENMARK_TOKENS) + r")(?![\wä])",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -168,3 +186,28 @@ def danish_evidence(text: str | None) -> bool:
     if not text:
         return False
     return _DENMARK_RE.search(text) is not None
+
+
+def workplace_excludes_denmark(
+    location_text: str | None,
+    geography_text: str | None,
+    municipalities: Sequence[str],
+) -> bool:
+    """True only when the workplace evidence is an EXPLICIT non-Denmark
+    geography WITHOUT any verified Danish workplace alternative.
+
+    Multiple valid workplace locations are alternatives (OR): a row that
+    also has a Copenhagen-area municipality match or an explicit
+    Denmark/Copenhagen token (e.g. "Copenhagen / Stockholm") is NOT excluded
+    — the vacancy can be performed at the Danish workplace. Genuinely
+    foreign-only evidence ("Stockholm, Göteborg, Malmö") IS excluded. A bare
+    `Remote`/`Worldwide` or unrecognized text is never excluded, and a Danish
+    workplace never implies remote or Denmark ELIGIBILITY (that stays a
+    separate unknown fact).
+    """
+    texts = [t for t in (location_text, geography_text) if t]
+    if not any(explicit_geo_mismatch(t) for t in texts):
+        return False
+    if any(danish_evidence(t) for t in texts):
+        return False
+    return not area_match(location_text, geography_text, municipalities)
