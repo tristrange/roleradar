@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchLiveBoards, lookupLive } from "../api";
 import { formatDateTime, safeUrl, workModeLabel } from "../format";
-import { useFetch } from "../hooks";
 import { Loading } from "./Status";
-import type { LiveLookupResult } from "../types";
+import type { LiveBoard, LiveLookupResult } from "../types";
 
 /** Proposed maximum UI lifetime of one live result set (M04E brief). */
 const UI_LIFETIME_MS = 15 * 60 * 1000;
@@ -17,17 +16,42 @@ interface LiveState {
  * M04E mode-C live lookup control (ADR 0007 C): one explicit click per
  * allowlisted board fetches ONE page from the source right now. Results are
  * transient — they live only in this component's state, are never written to
- * browser storage, and are cleared on navigation/reload, explicit clear, a
- * superseding lookup, or after the 15-minute UI lifetime. Nothing here fires
- * on page load, filter changes or background refresh.
+ * browser storage, and are cleared on ANY in-app navigation (view, page,
+ * filter, detail — `params` changes), history traversal, reload, explicit
+ * clear, a superseding lookup, or after the 15-minute UI lifetime. Nothing
+ * here fires on page load, filter changes or background refresh.
+ *
+ * When the backend has no live-lookup allowlist configured (default config,
+ * or the documented rollback), `/live/boards` does not exist (404): the
+ * panel then renders nothing, so a disabled capability is a normal operating
+ * state, not an error.
  */
-export function LiveLookupPanel({ navNonce }: { navNonce: number }) {
-  const boards = useFetch(fetchLiveBoards, []);
+export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
+  const [boards, setBoards] = useState<LiveBoard[] | null>(null);
+  const [boardsError, setBoardsError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
   const seq = useRef(0);
   const lifetimeTimer = useRef<number | null>(null);
+
+  // The server-resolved allowlist is read once; a 404 means the live-lookup
+  // surface is disabled (no [live_lookup] allowlist) — hide, don't error.
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveBoards()
+      .then((list) => {
+        if (!cancelled) setBoards(list.items);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) setBoards([]);
+        else setBoardsError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const clear = useCallback(() => {
     seq.current += 1; // invalidate any in-flight response (late-response guard)
@@ -40,11 +64,13 @@ export function LiveLookupPanel({ navNonce }: { navNonce: number }) {
     }
   }, []);
 
-  // Clear on navigation (browser back/forward). Reload clears naturally via
-  // component state; an explicit clear and a superseding lookup also clear.
+  // Clear on ANY navigation: `params` is a fresh URLSearchParams on every
+  // in-app navigation (view/page/filter/detail via pushState) and on every
+  // history traversal (popstate). Reload clears naturally via component
+  // state; an explicit clear and a superseding lookup also clear.
   useEffect(() => {
     clear();
-  }, [navNonce, clear]);
+  }, [params, clear]);
 
   // 15-minute maximum UI lifetime for one result set.
   useEffect(() => {
@@ -74,6 +100,9 @@ export function LiveLookupPanel({ navNonce }: { navNonce: number }) {
     }
   };
 
+  // Live-lookup surface disabled (no allowlist): render nothing.
+  if (boards !== null && boards.length === 0 && !boardsError) return null;
+
   return (
     <section className="live-panel" aria-label="Live lookup (transient)">
       <div className="live-head">
@@ -84,14 +113,14 @@ export function LiveLookupPanel({ navNonce }: { navNonce: number }) {
           The list below remains your saved local catalog.
         </p>
       </div>
-      {boards.error && (
+      {boardsError && (
         <div className="state state-error" role="alert">
-          live boards: {boards.error}
+          live boards: {boardsError}
         </div>
       )}
-      {boards.data && boards.data.items.length > 0 && (
+      {boards && boards.length > 0 && (
         <div className="live-controls" role="group" aria-label="Live lookup boards">
-          {boards.data.items.map((b) => (
+          {boards.map((b) => (
             <button
               key={b.key}
               type="button"

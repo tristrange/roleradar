@@ -301,6 +301,11 @@ class LeverProvider:
                     body += chunk
                     if len(body) > _MAX_PAYLOAD_BYTES:
                         raise InvalidResponseError("response payload exceeds the decoded-size cap")
+                    # M04E: enforce the elapsed-time budget between streamed
+                    # chunks so a slow-drip response cannot run past the
+                    # deadline (the live lookup's 10 s cap must hold during
+                    # consumption, not only before dispatch).
+                    self._gate.enforce_deadline(client)
         except httpx.HTTPError as exc:
             raise transport_error(exc) from exc
         try:

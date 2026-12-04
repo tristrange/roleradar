@@ -133,7 +133,7 @@ export default function App() {
       {remoteNote && <p className="area-note">{remoteNote}</p>}
       {inspectNote && <p className="area-note">{inspectNote}</p>}
 
-      <LiveLookupPanel navNonce={navNonce} />
+      <LiveLookupPanel params={params} />
 
       <main className="content">
         {jobs.data && (

@@ -156,6 +156,37 @@ class MinIntervalGate:
             wait = max(wait, group.window_wait())
         return wait
 
+    def remaining_budget(self) -> float | None:
+        """Seconds left of the runner-installed budget, or None when unknown."""
+        if self._remaining is None:
+            return None
+        return self._remaining()
+
+    def enforce_deadline(self, client: httpx.Client | None = None) -> None:
+        """Enforce the elapsed-time budget while a response is being consumed.
+
+        Raises RunBudgetExceededError once the remaining budget is exhausted,
+        and shrinks the client's per-read timeout to what is left, so a
+        slow-drip response (chunks arriving often enough to avoid the read
+        timeout) cannot run past the deadline. Adapters call this between
+        streamed chunks (M04E: the live lookup's 10 s cap must hold during
+        response consumption, not only before dispatch — otherwise the shared
+        writer lock is held past the deadline).
+        """
+        if self._remaining is None:
+            return
+        remaining = max(0.0, self._remaining())
+        if remaining <= 0:
+            raise RunBudgetExceededError("budget exhausted while reading the response")
+        if client is not None:
+            current = client.timeout
+            client.timeout = httpx.Timeout(
+                min(current.read if current.read is not None else remaining, remaining),
+                connect=min(
+                    current.connect if current.connect is not None else remaining, remaining
+                ),
+            )
+
     def respect(self, client: httpx.Client | None = None) -> None:
         wait = self.required_wait()
         if self._remaining is not None:

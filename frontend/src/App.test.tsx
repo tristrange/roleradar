@@ -8,7 +8,9 @@ import { ALL_JOBS, RUNS, SOURCES, SUMMARY, jsonResponse, queryJobs } from "./tes
 import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
-function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSummary } = {}) {
+function installMockApi(
+  options: { failJobsOnce?: boolean; summary?: CatalogSummary; liveDisabled?: boolean } = {},
+) {
   const calls: string[] = [];
   let jobsFailed = false;
   const summary = options.summary ?? SUMMARY;
@@ -34,7 +36,10 @@ function installMockApi(options: { failJobsOnce?: boolean; summary?: CatalogSumm
       void path;
       return jsonResponse(queryJobs(new URLSearchParams(qs ?? "")));
     }
-    if (url.startsWith("/live/boards")) return jsonResponse(LIVE_BOARDS);
+    if (url.startsWith("/live/boards"))
+      return options.liveDisabled
+        ? jsonResponse({ detail: "Not Found" }, 404)
+        : jsonResponse(LIVE_BOARDS);
     if (url.startsWith("/live/lookup")) return liveLookupResponse();
     return jsonResponse({ detail: "not found" }, 404);
   });
@@ -522,13 +527,31 @@ describe("SourcesPanel", () => {
       // a superseding lookup replaces the previous result
       await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
       expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      // navigation (history) clears the transient view
-      window.history.pushState(null, "", "/?view=local");
+      // in-app navigation (view tab -> pushState) clears the transient view
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      // history traversal (popstate) clears it as well
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      window.history.pushState(null, "", "/?view=all");
       window.dispatchEvent(new PopStateEvent("popstate"));
       await waitFor(() =>
         expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
       );
-      expect(liveCalls(calls).length).toBe(2); // navigation itself sent no request
+      expect(liveCalls(calls).length).toBe(3); // navigation itself sent no request
+    });
+
+    it("hides the panel without an error when the live-lookup surface is disabled (404)", async () => {
+      const { calls } = installMockApi({ liveDisabled: true });
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await waitFor(() => expect(calls).toContain("/live/boards"));
+      // no panel, no error: a disabled capability is a normal state
+      expect(screen.queryByText("Live lookup")).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(liveCalls(calls)).toEqual([]);
     });
   });
 });

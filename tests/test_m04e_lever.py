@@ -23,9 +23,9 @@ import json
 import httpx
 import pytest
 
-from roleradar.domain import InvalidResponseError, PermanentRequestError
+from roleradar.domain import InvalidResponseError, PermanentRequestError, RunBudgetExceededError
 from roleradar.providers.lever import LeverProvider
-from tests.conftest import json_response
+from tests.conftest import FakeClock, json_response
 from tests.test_providers_lever import make_client, make_provider, scope, static_transport
 
 U1 = "11111111-1111-4111-8111-111111111111"
@@ -294,3 +294,27 @@ def test_redirects_are_never_followed() -> None:
     provider, _ = make_provider()
     with pytest.raises(PermanentRequestError, match="redirect"):
         fetch(provider, "[]", status=302, headers={"location": "https://evil.example.com/veo"})
+
+
+def test_slow_drip_response_cannot_run_past_the_deadline() -> None:
+    """PR #12 review: the elapsed-time budget is enforced between streamed
+    chunks, so a slow-drip response (chunks frequent enough to avoid the read
+    timeout) fails instead of running past the deadline."""
+    clock = FakeClock()
+    provider, _ = make_provider(clock)
+    deadline = clock.monotonic() + 10.0
+    provider.set_remaining_budget(lambda: deadline - clock.monotonic())
+
+    class SlowDrip:
+        def __iter__(self):
+            for _ in range(20):
+                clock.advance(1.0)  # 1 s per chunk: crosses the 10 s deadline
+                yield b'{"i": 1},'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SlowDrip())
+
+    with pytest.raises(RunBudgetExceededError):
+        provider.fetch_page(make_client(httpx.MockTransport(handler)), scope(), None, 50)
+    # failed at the first chunk after the deadline, not after all 20 chunks
+    assert clock.monotonic() <= deadline + 1.0

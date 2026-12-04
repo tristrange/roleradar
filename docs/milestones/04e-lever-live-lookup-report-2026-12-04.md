@@ -200,6 +200,30 @@ Remove the entry from `[live_lookup].allow` in `config.toml` /
 `POST /live/lookup` route disappears when the allowlist is empty). No data
 rollback is needed because nothing provider-derived is persisted.
 
+## 5a. Addendum — PR #12 Codex review fixes (2026-12-04, commit after `908c86f`)
+
+All three P2 findings were addressed:
+
+1. **Deadline enforced during response streaming.** New `MinIntervalGate.enforce_deadline(client)`
+   raises `RunBudgetExceededError` once the remaining budget is exhausted and shrinks the client's
+   per-read timeout to what is left; `LeverProvider.fetch_page()` calls it between streamed chunks,
+   so a slow-drip response cannot exceed the 10 s lookup cap (or the run budget in ingestion) and
+   hold the shared writer lock past its deadline. Tests: `test_slow_drip_response_cannot_run_past_the_deadline`
+   (adapter) and `test_slow_drip_response_fails_at_the_ten_second_cap` (live service: sanitized
+   `timeout`, one dispatched attempt charged once, stopped at the chunk past the cap).
+2. **Transient state cleared on any in-app navigation.** The panel now observes the full
+   `URLSearchParams` object (fresh on every `pushState` navigation — view/page/filter/detail — and
+   on `popstate`), not just the popstate nonce, so catalog navigation, pagination and detail views
+   clear live results and invalidate pending responses. Test extended to cover a view-tab click and
+   a popstate.
+3. **Disabled live surface is not an error.** `GET /live/boards` returning 404 (no
+   `[live_lookup]` allowlist — default config or the documented rollback) now hides the panel
+   entirely instead of showing a persistent error. New test with a 404 mock.
+
+Re-verification after the fixes (2026-12-04 UTC): ruff format/check clean, mypy strict clean
+(41 files), **456 pytest passed** on the disposable migrated PostgreSQL (2 new tests), frontend
+typecheck clean, **26 vitest passed** (1 new), `npm run build` OK.
+
 ## 6. Remaining gates
 
 1. **Bounded live smoke, after owner rollout approval**: one click per approved

@@ -357,6 +357,33 @@ def test_lookup_capped_page_is_presented_as_bounded(engine: Engine, session_fact
     assert outcome2.status == "ok" and outcome2.bounded is False
 
 
+def test_slow_drip_response_fails_at_the_ten_second_cap(engine: Engine, session_factory) -> None:
+    """PR #12 review: a slow-drip Lever response cannot hold the shared writer
+    lock past the 10 s dispatch cap — the deadline is enforced while streaming,
+    the attempt is charged once, and the outcome is a sanitized timeout."""
+    clock, wall = FakeClock(), WallClock()
+    requests: list[httpx.Request] = []
+
+    class SlowDrip:
+        def __iter__(self):
+            for _ in range(20):
+                clock.advance(1.0)  # 1 s per chunk: crosses the 10 s deadline
+                yield b"0123456789"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=SlowDrip())
+
+    service = make_live_service(engine, httpx.MockTransport(handler), clock, wall)
+    start = clock.monotonic()
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "error"
+    assert outcome.error_kind == "timeout"
+    assert clock.monotonic() - start <= 11.0  # stopped at the chunk past the cap
+    assert len(requests) == 1  # one dispatched attempt...
+    assert len(ledger_rows(session_factory)) == 1  # ...charged exactly once
+
+
 def test_dispatch_is_capped_at_ten_seconds_end_to_end(engine: Engine, session_factory) -> None:
     transport, _ = static_handler(load_fixture("lever", "live_veo.json"))
     clock, wall = FakeClock(), WallClock()
