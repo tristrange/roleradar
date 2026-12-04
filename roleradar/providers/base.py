@@ -123,12 +123,19 @@ class MinIntervalGate:
         self._now = now
         self._groups = groups
 
-    def respect(self, client: httpx.Client | None = None) -> None:
+    def required_wait(self) -> float:
+        """Seconds of pacing wait required before the next request.
+
+        Pure computation, no side effects (no sleep, no ledger read mutation,
+        no budget clamp): the maximum of the in-memory interval, the
+        persisted last-request interval, the rolling-window wait and every
+        shared group's interval/window wait. The live lookup surface uses it
+        to answer a cooldown promptly with zero dispatch.
+        """
         now = self._monotonic()
-        last = self._last
         wait = 0.0
-        if last is not None and self._min > 0:
-            wait = max(wait, self._min - (now - last))
+        if self._last is not None and self._min > 0:
+            wait = max(wait, self._min - (now - self._last))
         if self._persisted_last is not None and self._min > 0:
             # Cross-invocation spacing: the persisted last request may be from
             # an earlier ingestion invocation, so pace from the wall clock.
@@ -147,12 +154,15 @@ class MinIntervalGate:
                     wait, group.min_interval_seconds - (self._now() - last_wall).total_seconds()
                 )
             wait = max(wait, group.window_wait())
+        return wait
+
+    def respect(self, client: httpx.Client | None = None) -> None:
+        wait = self.required_wait()
         if self._remaining is not None:
             wait = min(wait, max(0.0, self._remaining()))
         if wait > 0:
             self._sleep(wait)
-            now = self._monotonic()
-        self._last = now
+        self._last = self._monotonic()
         if self._remaining is not None and self._remaining() <= 0:
             # Recheck after the pacing wait: do not send a request once
             # the run budget is exhausted.
@@ -387,6 +397,17 @@ def install_pacing_hooks(
         now=now,
         groups=tuple(group_pacing),
     )
+
+
+def pacing_wait(provider: Provider) -> float:
+    """The provider gate's currently required pacing wait in seconds (0 when
+    the provider has no MinIntervalGate). Pure read: no sleep, no ledger
+    write. Used by the M04E live lookup surface to answer cooldowns promptly
+    with zero dispatch."""
+    gate = getattr(provider, "_gate", None)
+    if isinstance(gate, MinIntervalGate):
+        return gate.required_wait()
+    return 0.0
 
 
 def is_http_url(value: object) -> bool:

@@ -5,6 +5,14 @@ ingestion is an explicit CLI command. When `static_dir` points at a built
 frontend, the SPA is served from the same loopback origin; API routes take
 precedence and the frontend only talks to the JSON API.
 
+M04E (ADR 0007 C) adds one narrow, explicitly user-initiated live lookup
+action (`POST /live/lookup`, plus the server-resolved `GET /live/boards`
+list) for reviewed allowlisted boards only. It reuses the provider adapter,
+registry validation, the shared request ledger and pacing under the writer
+lock, but performs NO catalog mutation and persists only allowlisted request
+accounting. Lookup responses are transient (`Cache-Control: no-store`) and
+are never triggered by page load, filter changes or background refresh.
+
 M03B (ADR 0005) read path: every list/detail/summary response uses ONE clock
 and ONE coherent database snapshot (REPEATABLE READ) across totals, projected
 rows and detail evidence. Availability is projected per occurrence and per
@@ -28,8 +36,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
@@ -44,6 +53,11 @@ from roleradar.api.schemas import (
     IngestionRunOut,
     Job,
     JobList,
+    LiveBoardList,
+    LiveBoardOut,
+    LiveLookupItem,
+    LiveLookupRequest,
+    LiveLookupResult,
     OccurrenceOut,
     ProviderCredit,
     SourceCount,
@@ -67,6 +81,11 @@ from roleradar.config import (
 )
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
+from roleradar.live.service import (
+    LiveLookupService,
+    LiveSourceNotAllowedError,
+    UnknownLiveSourceError,
+)
 from roleradar.models import (
     IngestionRun,
     OccurrenceRemoval,
@@ -109,16 +128,42 @@ def create_app(
     area_municipalities: Sequence[str] = DEFAULT_AREA_MUNICIPALITIES,
     static_dir: Path | None = None,
     availability_defaults: AvailabilityDefaults | None = None,
+    live_service: LiveLookupService | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
         version="0.1.0",
         description=(
             "Read-only inspection API for the local vacancy catalog. "
-            "Loopback only. Ingestion runs via the `roleradar ingest` CLI."
+            "Loopback only. Ingestion runs via the `roleradar ingest` CLI. "
+            "M04E adds one explicit user-initiated live lookup action "
+            "(POST /live/lookup) for reviewed allowlisted boards; its "
+            "responses are transient (no-store) and never touch the catalog."
         ),
     )
     defaults = availability_defaults or AvailabilityDefaults()
+
+    def _require_local_origin(request: Request) -> None:
+        """Regular local-UI origin protection for a user-triggered outbound
+        action: when an Origin header is present it must be loopback (the SPA
+        is served from the same loopback origin). Absent (same-origin
+        fetch/script) is allowed."""
+        origin = request.headers.get("origin")
+        if origin is None:
+            return
+        try:
+            parts = urlsplit(origin)
+            host = (parts.hostname or "").lower()
+            port_ok = parts.port is None or 0 <= parts.port <= 65535
+        except ValueError:
+            raise HTTPException(status_code=403, detail="cross-origin request refused") from None
+        if parts.scheme != "http" or host not in ("127.0.0.1", "localhost", "::1") or not port_ok:
+            raise HTTPException(status_code=403, detail="cross-origin request refused")
+
+    def _no_store(response: Response) -> None:
+        # Live lookup responses must never enter a browser cache/storage.
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+        response.headers["Pragma"] = "no-cache"
 
     def credit(source_key: str) -> ProviderCredit:
         cfg = sources.get(source_key)
@@ -689,6 +734,71 @@ def create_app(
         current = now()
         with snapshot() as session:
             return _source_health(session, source_key, cfg, current)
+
+    # ------------------------------------------------------------------
+    # M04E mode-C live lookup (ADR 0007 C): one explicit action per click.
+    # Never triggered by page load, filter changes or background refresh —
+    # only this POST dispatches, and only for reviewed allowlisted boards.
+    # ------------------------------------------------------------------
+    if live_service is not None:
+
+        @app.get("/live/boards", response_model=LiveBoardList)
+        def live_boards(response: Response) -> LiveBoardList:
+            """Server-resolved list configuration: the reviewed allowlisted
+            boards (one board per click). Read-only, zero provider requests."""
+            _no_store(response)
+            return LiveBoardList(
+                items=[
+                    LiveBoardOut(key=b.key, display_name=b.display_name, site_url=b.site_url)
+                    for b in live_service.boards()
+                ]
+            )
+
+        @app.post("/live/lookup", response_model=LiveLookupResult)
+        def live_lookup(
+            payload: LiveLookupRequest, request: Request, response: Response
+        ) -> LiveLookupResult:
+            """One bounded live lookup for one allowlisted board.
+
+            The body carries only a source key (never a URL); the endpoint is
+            resolved server-side from registry-validated config. The response
+            is transient (`no-store`): results stay in the client's component
+            state only and are never persisted, cached or logged with content.
+            """
+            _no_store(response)
+            _require_local_origin(request)
+            try:
+                outcome = live_service.lookup(payload.source)
+            except UnknownLiveSourceError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            except LiveSourceNotAllowedError as exc:
+                # Unapproved board (e.g. SEB): rejected BEFORE network dispatch.
+                raise HTTPException(status_code=403, detail=str(exc)) from None
+            return LiveLookupResult(
+                status=outcome.status,  # type: ignore[arg-type]
+                source=ProviderCredit(
+                    key=outcome.source_key, name=outcome.source_name, url=outcome.source_url
+                ),
+                looked_up_at=outcome.looked_up_at,
+                items=[
+                    LiveLookupItem(
+                        title=item.title,
+                        employer_label=item.employer_label,
+                        location_text=item.location_text,
+                        geography_text=item.geography_text,
+                        work_mode=item.work_mode,
+                        employment_type=item.employment_type,
+                        listing_url=item.listing_url,
+                        apply_url=item.apply_url,
+                    )
+                    for item in outcome.items
+                ],
+                rows_returned=outcome.rows_returned,
+                rejected_count=outcome.rejected_count,
+                bounded=outcome.bounded,
+                error_kind=outcome.error_kind,
+                retry_after_seconds=outcome.retry_after_seconds,
+            )
 
     # Serve a built frontend SPA from the same loopback origin when present.
     # Mounted last so every API route above keeps precedence.

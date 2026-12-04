@@ -191,6 +191,29 @@ class RequestGroup(BaseModel):
     min_request_interval_seconds: float = 0.0
 
 
+class LiveLookupSettings(BaseModel):
+    """M04E mode-C live lookup allowlist (ADR 0007 C, the M04E brief).
+
+    A dedicated, reviewed allowlist DISTINCT from `enabled`: only sources
+    listed in `allow` may be dispatched by the explicit user-initiated
+    loopback lookup action (`POST /live/lookup`). `enabled = false` keeps
+    preventing `ingest`/scheduler requests entirely; allowlisting a source
+    never enables ingestion for it, and an unapproved board (e.g. SEB) is
+    rejected before any network dispatch. Each allowlisted key must be a
+    configured source whose namespace is a registered [[boards]] entry of a
+    board-scoped ATS vendor with an adapter, and whose board state is not
+    blocked/retired (validated at config load).
+    """
+
+    allow: list[str] = []
+    # Hard end-to-end cap for one dispatched lookup click (the M04E brief's
+    # 10-second pilot default).
+    dispatch_timeout_seconds: float = 10.0
+    # One list-page attempt per click, at most this many rows (the adapter's
+    # own page cap still applies).
+    page_limit: int = 100
+
+
 # Provider kinds whose documented fair use allows at most one automated pass
 # per hour across ALL configured instances (Jobicy). Configuring more than
 # one ENABLED instance of such a kind is rejected; use named scopes on the
@@ -303,6 +326,9 @@ class Config:
     # M03B: global availability defaults + shared provider/host request groups.
     availability: AvailabilityDefaults = field(default_factory=AvailabilityDefaults)
     request_groups: tuple[RequestGroup, ...] = ()
+    # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C). Independent of
+    # per-source `enabled` (which keeps gating ingest/scheduler requests).
+    live_lookup: LiveLookupSettings = field(default_factory=LiveLookupSettings)
 
     def source(self, source_key: str) -> SourceConfig:
         try:
@@ -733,6 +759,78 @@ def _check_source_board_links(sources: dict[str, SourceConfig], registry: BoardR
             )
 
 
+def _check_live_lookup(
+    raw: object, sources: dict[str, SourceConfig], registry: BoardRegistry
+) -> LiveLookupSettings:
+    """M04E (ADR 0007 C): validate the reviewed live lookup allowlist.
+
+    The allowlist is a distinct config surface from per-source `enabled`:
+    `enabled = false` continues to prevent ALL ingest/scheduler requests,
+    while only allowlisted sources may be dispatched by the explicit
+    user-initiated lookup action. Every allowlisted key must be a configured
+    source whose namespace is a registered board of a board-scoped ATS vendor
+    that has an adapter, and whose board state is not blocked/retired — SEB
+    and any other unapproved board are simply not allowlisted and are
+    rejected before network dispatch at runtime as well.
+    """
+    table = raw if isinstance(raw, dict) else {}
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("[live_lookup] must be a table")
+    allow_raw = table.get("allow", [])
+    if not isinstance(allow_raw, list) or not all(isinstance(k, str) and k for k in allow_raw):
+        raise ValueError("live_lookup.allow must be a list of source keys (strings)")
+    allow: list[str] = []
+    for key in allow_raw:
+        if not _KEY_RE_LOCAL.match(key):
+            raise ValueError(
+                f"live_lookup.allow entry {key!r} is not a valid source key "
+                "(^[a-z0-9][a-z0-9-]{0,49}$)"
+            )
+        if key in allow:
+            raise ValueError(f"live_lookup.allow lists {key!r} more than once")
+        source = sources.get(key)
+        if source is None:
+            raise ValueError(f"live_lookup.allow entry {key!r} is not a configured [sources.*] key")
+        vendor = ADAPTER_KIND_VENDORS.get(source.provider_kind)
+        board = registry.boards.get(key)
+        if vendor is None or board is None:
+            raise ValueError(
+                f"live_lookup.allow entry {key!r}: the mode-C live lookup pilot supports only "
+                "board-scoped ATS sources registered in [[boards]] with an adapter; register "
+                "the board first and review the source's use before allowlisting it"
+            )
+        if board.vendor != vendor:
+            raise ValueError(
+                f"live_lookup.allow entry {key!r}: board registered for vendor {board.vendor!r} "
+                f"but source kind {source.provider_kind!r} serves vendor {vendor!r}"
+            )
+        if board.state in ("blocked", "retired"):
+            raise ValueError(
+                f"live_lookup.allow entry {key!r}: board state is {board.state!r}; a blocked or "
+                "retired board can never be looked up live"
+            )
+        allow.append(key)
+    timeout = table.get("dispatch_timeout_seconds", LiveLookupSettings().dispatch_timeout_seconds)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not 0 < float(timeout) <= 60
+    ):
+        raise ValueError("live_lookup.dispatch_timeout_seconds must be a number in (0, 60]")
+    page_limit = table.get("page_limit", LiveLookupSettings().page_limit)
+    if (
+        isinstance(page_limit, bool)
+        or not isinstance(page_limit, int)
+        or not 1 <= page_limit <= 100
+    ):
+        raise ValueError("live_lookup.page_limit must be an integer between 1 and 100")
+    return LiveLookupSettings(
+        allow=allow,
+        dispatch_timeout_seconds=float(timeout),
+        page_limit=page_limit,
+    )
+
+
 def load_config(path: Path | None = None) -> Config:
     if path is None:
         env_path = os.environ.get(ENV_CONFIG)
@@ -863,6 +961,9 @@ def load_config(path: Path | None = None) -> Config:
     # M04A: typed employer/board registry (ADR 0006) + source↔board linkage.
     registry = parse_registry(raw.get("employers"), raw.get("boards"))
     _check_source_board_links(sources, registry)
+    # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C), validated after
+    # the registry so allowlisted keys are known registered boards.
+    live_lookup = _check_live_lookup(raw.get("live_lookup"), sources, registry)
     for claim in matching.upstream_claims:
         if not _KEY_RE_LOCAL.match(claim.aggregator):
             raise ValueError(
@@ -879,6 +980,7 @@ def load_config(path: Path | None = None) -> Config:
         registry=registry,
         availability=availability,
         request_groups=request_groups,
+        live_lookup=live_lookup,
     )
 
 

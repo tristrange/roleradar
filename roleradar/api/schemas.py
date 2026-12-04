@@ -236,3 +236,65 @@ class SourceHealthList(BaseModel):
 
 class Health(BaseModel):
     status: str
+
+
+# --- M04E mode-C live lookup (ADR 0007 C) -----------------------------------
+# Transient, user-initiated lookup responses. Served with
+# `Cache-Control: no-store`; results live only in the client's component
+# state and are never persisted by the backend.
+
+
+class LiveBoardOut(BaseModel):
+    """One reviewed, allowlisted live board (server-resolved list config)."""
+
+    key: str
+    display_name: str
+    site_url: str
+
+
+class LiveBoardList(BaseModel):
+    items: list[LiveBoardOut]
+
+
+class LiveLookupRequest(BaseModel):
+    """The lookup click: only a source KEY — never a URL. The endpoint is
+    resolved server-side from the registry-validated configuration."""
+
+    source: str = Field(min_length=1, max_length=50, pattern=r"^[a-z0-9][a-z0-9-]{0,49}$")
+
+
+class LiveLookupItem(BaseModel):
+    """One transient live result row (allowed display fields only; links are
+    offered only when validated as original typed posting/apply URLs)."""
+
+    title: str
+    employer_label: str | None
+    location_text: str | None
+    geography_text: str | None
+    work_mode: WorkMode
+    employment_type: str | None
+    listing_url: str | None
+    apply_url: str | None
+
+
+class LiveLookupResult(BaseModel):
+    """One bounded lookup outcome.
+
+    `status`: "ok" (page fetched; see items/rejected_count/bounded), "empty"
+    (well-formed page, no accepted rows), "error" (sanitized `error_kind`
+    only — never messages, payloads, IDs or raw exceptions), "cooldown"
+    (pacing or provider embargo; zero dispatch; sanitized
+    `retry_after_seconds`), "busy" (another writer holds the shared lock).
+    """
+
+    status: Literal["ok", "empty", "error", "cooldown", "busy"]
+    source: ProviderCredit
+    looked_up_at: datetime | None
+    items: list[LiveLookupItem] = []
+    rows_returned: int = 0
+    rejected_count: int = 0
+    # True when the single page hit the requested row limit (a capped,
+    # bounded result — never a certificate of complete traversal).
+    bounded: bool = False
+    error_kind: str | None = None
+    retry_after_seconds: float | None = None
