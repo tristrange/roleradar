@@ -32,7 +32,11 @@ charged to the shared request ledger immediately before sending, redirects are
 never followed, the SDK's background GET stream / DELETE session termination
 are refused before transmission (zero cost), and the action is capped at
 `LIVE_MAX_HTTP_ATTEMPTS` physical attempts and `LIVE_MAX_PAYLOAD_BYTES`
-aggregate decoded bytes under the action deadline. `search()` follows a valid
+aggregate DECODED bytes (compression is refused: `Accept-Encoding: identity`
+and any compressed response rejected) under an ABSOLUTE action deadline that
+cancels the complete action — every request, every response-chunk read and
+the cleanup — rather than only being checked between operations. `search()`
+follows a valid
 opaque `next_cursor` only within the one action, with the same arguments, and
 stops at exhaustion, an empty page, a malformed/repeated cursor, a repeated
 page or a row bound; rows are deduplicated in memory by provider namespace +
@@ -85,6 +89,9 @@ LIVE_MAX_PAGES = 2
 LIVE_MAX_ROWS = 20
 LIVE_MAX_HTTP_ATTEMPTS = 4
 LIVE_MAX_PAYLOAD_BYTES = 3 * 1024 * 1024
+# Upper bound for releasing the SDK session/streams at action close, so
+# teardown cannot mask the outcome or run unbounded under the action deadline.
+_CLEANUP_TIMEOUT_SECONDS = 2.0
 
 # A documented upstream `region` that covers a selected dashboard area can
 # narrow retrieval (M04F brief); Hovedstaden covers the Copenhagen area.
@@ -223,8 +230,12 @@ class McpTransportAccounting:
 
 class _CappedAsyncStream(httpx2.AsyncByteStream):
     """Response stream wrapper enforcing the aggregate decoded-size cap and
-    the action deadline while the response is being consumed (a slow-drip
-    response cannot run past the deadline)."""
+    the ABSOLUTE action deadline while the response is being consumed: each
+    outstanding chunk read is wrapped in the remaining action budget, so a
+    stalled read (no chunk arriving) is cancelled at the deadline instead of
+    being noticed only after the next chunk. With compression refused at the
+    transport (Accept-Encoding: identity), the counted bytes ARE the decoded
+    bytes the SDK parses."""
 
     def __init__(
         self,
@@ -240,14 +251,25 @@ class _CappedAsyncStream(httpx2.AsyncByteStream):
         self._max = max_payload_bytes
 
     async def __aiter__(self) -> Any:
-        async for chunk in self._inner:
+        iterator = self._inner.__aiter__()
+        while True:
+            remaining = self._remaining() if self._remaining is not None else None
+            if remaining is not None and remaining <= 0:
+                self._accounting.transport_errors.append("timeout")
+                raise RunBudgetExceededError("action deadline exceeded while reading the response")
+            try:
+                chunk = await asyncio.wait_for(anext(iterator), timeout=remaining)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                self._accounting.transport_errors.append("timeout")
+                raise RunBudgetExceededError(
+                    "action deadline exceeded while awaiting a response chunk"
+                ) from None
             self._accounting.payload_bytes += len(chunk)
             if self._accounting.payload_bytes > self._max:
                 self._accounting.transport_errors.append("invalid_response")
                 raise InvalidResponseError("aggregate decoded response exceeds the cap")
-            if self._remaining is not None and self._remaining() <= 0:
-                self._accounting.transport_errors.append("timeout")
-                raise RunBudgetExceededError("action deadline exceeded while reading the response")
             yield chunk
 
     async def aclose(self) -> None:
@@ -266,8 +288,13 @@ class AccountingMcpTransport(httpx2.AsyncBaseTransport):
       after transmission (the attempt was real and stays charged).
     - Every transmitted attempt is CHARGED (ledger record) immediately before
       sending; a charge failure raises before transmission (closed gate).
-    - The per-action attempt cap and the aggregate decoded-payload cap and the
-      wall-clock deadline are enforced around each request and while reading.
+    - The per-action attempt cap and the aggregate DECODED-payload cap and the
+      ABSOLUTE wall-clock action deadline are enforced around each request
+      (including the wait for response headers) and around every chunk read,
+      so a stalled or slow-drip response cannot hold the shared writer lock
+      past the deadline. Compression is refused (Accept-Encoding: identity and
+      any compressed response rejected), so the payload cap counts decoded
+      bytes — the bytes the SDK actually parses.
     """
 
     def __init__(
@@ -327,6 +354,10 @@ class AccountingMcpTransport(httpx2.AsyncBaseTransport):
             self._sleep(wait)
         if self._remaining is not None and self._remaining() <= 0:
             raise RunBudgetExceededError("action deadline exhausted during request pacing")
+        # Ask for an UNCOMPRESSED body so the aggregate cap below counts the
+        # DECODED bytes the SDK parses (a gzip body could expand far past the
+        # cap after the HTTP client's content decoder runs).
+        request.headers["Accept-Encoding"] = "identity"
         # Charge immediately BEFORE the physical outbound attempt. A charge
         # failure (ledger down) raises before anything is transmitted: closed
         # gate, zero dispatch — recorded so the SDK's cancellation cannot
@@ -339,7 +370,21 @@ class AccountingMcpTransport(httpx2.AsyncBaseTransport):
         self._accounting.accounted_attempts += 1
         self._accounting.mark_recorded()
         self._accounting.http_requests += 1
-        response = await self._inner.handle_async_request(request)
+        # The wait for response headers is bounded by the REMAINING action
+        # budget (not just the fixed client timeout set at action start), so a
+        # later request after initialization/pacing cannot run past the
+        # promised absolute deadline.
+        remaining = self._remaining() if self._remaining is not None else None
+        try:
+            response = await asyncio.wait_for(
+                self._inner.handle_async_request(request),
+                timeout=remaining if remaining is not None else None,
+            )
+        except TimeoutError:
+            self._accounting.transport_errors.append("timeout")
+            raise RunBudgetExceededError(
+                "action deadline exceeded while awaiting the response headers"
+            ) from None
         if 300 <= response.status_code < 400:
             # Never follow a redirect: the attempt was transmitted (charged),
             # but the redirect itself fails the request.
@@ -350,7 +395,17 @@ class AccountingMcpTransport(httpx2.AsyncBaseTransport):
             self._accounting.throttle_retry_after = retry_after
             self._accounting.transport_errors.append("throttled")
             raise McpThrottled(retry_after)
-        # Enforce the aggregate decoded cap + deadline while reading.
+        encoding = (response.headers.get("content-encoding") or "identity").strip().lower()
+        if encoding not in ("", "identity"):
+            # Refuse compressed responses: the advertised cap is defined on
+            # DECODED bytes, which the wrapper below can only count when the
+            # body arrives uncompressed.
+            self._accounting.transport_errors.append("invalid_response")
+            raise InvalidResponseError(
+                "compressed responses are refused (cap counts decoded bytes)"
+            )
+        # Enforce the aggregate decoded cap + absolute deadline while reading
+        # (each outstanding chunk read is wrapped in the remaining budget).
         response.stream = _CappedAsyncStream(
             typing.cast(httpx2.AsyncByteStream, response.stream),
             self._accounting,
@@ -394,6 +449,7 @@ class CareersdenmarkProvider:
         http_client: httpx2.AsyncClient | None = None,
         accounting: McpTransportAccounting | None = None,
         owns_http_client: bool = True,
+        remaining_budget: Callable[[], float] | None = None,
     ) -> None:
         self.source_key = config.source_key
         self._url = config.base_url
@@ -401,6 +457,10 @@ class CareersdenmarkProvider:
         self._http_client = http_client
         self._owns_http_client = owns_http_client and http_client is not None
         self._accounting = accounting or McpTransportAccounting()
+        # Remaining wall-clock budget of the whole action (monotonic seconds);
+        # used to wrap the complete action — reads included — in an absolute
+        # cancellation deadline.
+        self._remaining_budget = remaining_budget
         # Keep SDK logs free of queries, cursors, results and session IDs:
         # the `mcp` logger would otherwise DEBUG-log every JSON-RPC message.
         logging.getLogger("mcp").setLevel(logging.CRITICAL)
@@ -535,7 +595,25 @@ class CareersdenmarkProvider:
             return self._search_paged(params, limit, max_pages, max_rows)
         loop = asyncio.new_event_loop()
         try:
-            return loop.run_until_complete(self._search_action(params, limit, max_pages, max_rows))
+            coro = self._search_action(params, limit, max_pages, max_rows)
+            # ABSOLUTE cancellation deadline around the COMPLETE action —
+            # session setup, every request/read and cleanup — so a stalled
+            # response cannot hold the caller's writer lock past the promised
+            # action cap. The transport already bounds each individual
+            # request/read by the remaining budget; this is the backstop.
+            budget = self._remaining_budget() if self._remaining_budget is not None else None
+            if budget is not None:
+                if budget <= 0:
+                    self._accounting.transport_errors.append("timeout")
+                    raise RunBudgetExceededError("action deadline exhausted before the action")
+                try:
+                    return loop.run_until_complete(asyncio.wait_for(coro, timeout=budget))
+                except TimeoutError:
+                    self._accounting.transport_errors.append("timeout")
+                    raise RunBudgetExceededError(
+                        "absolute action deadline exceeded (action, reads and cleanup)"
+                    ) from None
+            return loop.run_until_complete(coro)
         finally:
             loop.close()
 
@@ -562,9 +640,16 @@ class CareersdenmarkProvider:
         finally:
             # A transport-level refusal (blocked side request) can surface
             # inside the SDK task group at close; never let teardown mask the
-            # action's real outcome.
+            # action's real outcome — and bound the teardown itself by the
+            # remaining action budget so cleanup cannot run unbounded.
+            remaining = self._remaining_budget() if self._remaining_budget is not None else None
+            cleanup = (
+                _CLEANUP_TIMEOUT_SECONDS
+                if remaining is None
+                else max(0.0, min(_CLEANUP_TIMEOUT_SECONDS, remaining))
+            )
             with suppress(BaseException):
-                await stack.aclose()
+                await asyncio.wait_for(stack.aclose(), timeout=cleanup)
 
     def _search_paged(
         self, params: dict[str, str], limit: int, max_pages: int, max_rows: int
@@ -578,6 +663,19 @@ class CareersdenmarkProvider:
             return await self._search_paged_async(session, params, limit, max_pages, max_rows)
 
         return self._loop.run_until_complete(run())
+
+    @staticmethod
+    def _is_cancellation(exc: BaseException) -> bool:
+        """Whether the exception (or any exception inside its groups) is a
+        CancelledError — i.e. the action was cancelled (absolute deadline)."""
+        seen: list[BaseException] = [exc]
+        while seen:
+            current = seen.pop(0)
+            if isinstance(current, asyncio.CancelledError):
+                return True
+            if isinstance(current, BaseExceptionGroup):
+                seen.extend(current.exceptions)
+        return False
 
     @staticmethod
     def _unwrap(exc: BaseException) -> BaseException:
@@ -653,6 +751,12 @@ class CareersdenmarkProvider:
                 translated = self._translate_transport_errors(cause)
                 if translated is not cause:
                     raise translated from cause
+                if self._is_cancellation(cause):
+                    # Cancelled by the ABSOLUTE action deadline (or another
+                    # external cancellation): propagate the cancellation so
+                    # the action-level wait_for converts it to the budget
+                    # error — never mask it as a page failure.
+                    raise cause from None
                 failure = FetchError(f"mcp call failed: {type(cause).__name__}", kind="mcp_error")
                 if pages == 0:
                     raise failure from cause  # the first page failing fails the action

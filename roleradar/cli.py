@@ -68,6 +68,7 @@ from sqlalchemy.engine import Engine
 from roleradar.catalog.planner import PlanStats
 from roleradar.config import (
     Config,
+    embargo_marker_dir,
     load_config,
     matching_config,
     source_tiers,
@@ -273,6 +274,7 @@ def _make_service(
         source_tiers=source_tiers(config),
         matching=matching_config(config),
         request_groups=config.request_groups,
+        embargo_marker_dir=embargo_marker_dir(config),
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -741,7 +743,7 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
     try:
         now = lambda: datetime.now(UTC)  # noqa: E731
         ledger = RequestLedger(engine, now=now)
-        embargo = EmbargoStore(engine, now=now)
+        embargo = EmbargoStore(engine, now=now, marker_dir=embargo_marker_dir(config))
         host = host_of_url(source_config.base_url)
         groups = tuple(
             (
@@ -802,12 +804,47 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
                     timeout=timeout,
                     remaining_budget=lambda: cap,
                 )
-                report = probe_mcp(
-                    source_config,
-                    max_pages=max(1, args.max_pages),
-                    http_client=client,
-                    accounting=accounting,
-                )
+                try:
+                    report = probe_mcp(
+                        source_config,
+                        max_pages=max(1, args.max_pages),
+                        http_client=client,
+                        accounting=accounting,
+                    )
+                except BaseException as exc:
+                    # M04F review fix: a 429 Retry-After observed by the
+                    # diagnostic must ALSO create the durable embargo (under
+                    # this writer lock) before the sanitized failure returns —
+                    # otherwise a later search/probe could dispatch during the
+                    # provider's still-active embargo after ordinary pacing.
+                    # (The SDK may wrap the transport raise in an exception
+                    # group, so also consult the accounting boundary flags.)
+                    retry_after = getattr(exc, "retry_after", None)
+                    if retry_after is None and "throttled" in accounting.transport_errors:
+                        retry_after = accounting.throttle_retry_after
+                    if retry_after is None:
+                        raise
+                    durable = boundary.record_throttle(float(retry_after))
+                    scope = boundary.scope_key
+                    if durable:
+                        print(
+                            f"provider embargo recorded durably on scope {scope!r} "
+                            f"(about {int(retry_after)}s; survives restarts)"
+                        )
+                    else:
+                        print(
+                            f"warning: provider embargo on scope {scope!r} could NOT be "
+                            f"written to the database; a fail-closed recovery marker was "
+                            f"persisted — treat the scope as embargoed for about "
+                            f"{int(retry_after)}s",
+                            file=sys.stderr,
+                        )
+                    print(
+                        f"error: probe failed: throttled (HTTP 429); retry after about "
+                        f"{int(retry_after)}s; no results were kept",
+                        file=sys.stderr,
+                    )
+                    return 1
                 for line in report:
                     print(line)
                 print(

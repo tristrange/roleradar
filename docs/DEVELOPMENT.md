@@ -289,15 +289,24 @@ blocks ALL ingest/scheduler requests):
   + absolute UTC expiry, checked under the writer lock on every path sharing
   the scope (board lookup, search, ingest preflight, `probe-mcp`), so an app
   restart cannot reopen it; recording keeps the latest active expiry, store
-  failures fail closed, and a failed embargo write is held in memory plus a
-  pending-recovery write retried on later locked paths. Rollback:
+  failures fail closed, and a failed embargo write persists a fail-closed
+  RECOVERY MARKER on disk (`[live_lookup].embargo_marker_dir`, scope key +
+  absolute expiry only) BEFORE the writer lock is released, plus a
+  pending-recovery write retried on later locked paths — so even an immediate
+  restart cannot reopen an unresolved embargo. Rollback:
   `uv run alembic downgrade -1` drops `live_embargoes`; disable the live
   surface by emptying `[live_lookup].allow` / `search_allow`.
 - `roleradar probe-mcp --source careersdenmark` now shares the SAME boundary:
   it runs under the writer lock, honors the durable embargo and shared pacing
-  (refused with exit 3 and zero requests when embargoed/cooldown), charges
-  every physical attempt to the ledger, and prints AGGREGATE-ONLY output
-  (counts, protocol facts, accounting line — never IDs, titles or cursors).
+  (refused with exit 3 and zero requests when embargoed/cooldown), records a
+  429 Retry-After as the durable embargo under the same lock before returning
+  the sanitized failure, charges every physical attempt to the ledger, and
+  prints AGGREGATE-ONLY output (counts, protocol facts, accounting line —
+  never IDs, titles or cursors).
+- The live MCP transport bounds one action with an ABSOLUTE deadline that
+  cancels the whole action (every request's header wait, every response-chunk
+  read, and bounded cleanup), requests `Accept-Encoding: identity` and refuses
+  compressed responses so the 3 MiB aggregate cap counts DECODED bytes.
 
 `GET /jobs` accepts bounded filters used by the dashboard: `availability`
 (`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,

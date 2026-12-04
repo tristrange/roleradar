@@ -123,6 +123,7 @@ def make_provider(
         monotonic=clock.monotonic,
         http_client=client,
         accounting=accounting,
+        remaining_budget=remaining_budget,
     )
     return provider, accounting, boundary
 
@@ -608,5 +609,201 @@ def test_later_page_failure_is_reported_and_earlier_pages_kept(
         assert accounting.tool_calls == 2  # but the call was made (and charged)
         assert len(result.observations) == 1  # first page kept
         assert all("boom" not in f for f in result.page_failures)
+    finally:
+        provider.close()
+
+
+# ---------------------------------------------------------------------------
+# Absolute action deadline and decoded-bytes cap (review fixes)
+# ---------------------------------------------------------------------------
+
+
+def test_stalled_chunk_read_is_cancelled_at_the_absolute_deadline() -> None:
+    """A response whose body stalls mid-read must be CANCELLED at the
+    remaining action budget, not noticed only after the next chunk arrives."""
+    import asyncio
+
+    clock = DualClock()
+    accounting = McpTransportAccounting()
+
+    class HangingStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"partial":'
+            await asyncio.sleep(60)  # the rest of the body never arrives
+            yield b"}"  # pragma: no cover
+
+        async def aclose(self) -> None:
+            return None
+
+    class Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                stream=HangingStream(),
+                headers={"content-type": "application/json"},
+                request=request,
+            )
+
+    transport = AccountingMcpTransport(
+        Inner(),
+        endpoint_url=ENDPOINT,
+        accounting=accounting,
+        charge=lambda: None,
+        pacing_wait=lambda: 0.0,
+        sleep=clock.sleep,
+        remaining_budget=lambda: 0.05,  # real seconds: wait_for uses loop time
+        now=clock.now,
+    )
+
+    async def drive() -> None:
+        resp = await transport.handle_async_request(httpx2.Request("POST", ENDPOINT))
+        with pytest.raises(RunBudgetExceededError):
+            await resp.aread()
+
+    asyncio.new_event_loop().run_until_complete(drive())
+    assert "timeout" in accounting.transport_errors
+    assert accounting.payload_bytes == len(b'{"partial":')
+
+
+def test_stalled_header_wait_is_cancelled_by_the_remaining_budget() -> None:
+    """The wait for response HEADERS is wrapped in the remaining action budget
+    (not just the fixed client timeout set at action start), so a later request
+    after initialization/pacing cannot hold the writer lock past the deadline."""
+    import asyncio
+
+    clock = DualClock()
+    accounting = McpTransportAccounting()
+    charged: list[int] = []
+
+    class Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            await asyncio.sleep(60)  # headers never arrive in the test
+            raise AssertionError("unreachable")  # pragma: no cover
+
+    transport = AccountingMcpTransport(
+        Inner(),
+        endpoint_url=ENDPOINT,
+        accounting=accounting,
+        charge=lambda: charged.append(1),
+        pacing_wait=lambda: 0.0,
+        sleep=clock.sleep,
+        remaining_budget=lambda: 0.05,
+        now=clock.now,
+    )
+
+    async def drive() -> None:
+        with pytest.raises(RunBudgetExceededError):
+            await transport.handle_async_request(httpx2.Request("POST", ENDPOINT))
+
+    asyncio.new_event_loop().run_until_complete(drive())
+    assert charged == [1]  # charged immediately before transmission
+    assert accounting.accounted_attempts == 1
+    assert "timeout" in accounting.transport_errors
+
+
+def test_compressed_responses_are_refused_and_identity_is_requested() -> None:
+    """The aggregate cap is defined on DECODED bytes: the transport requests
+    `Accept-Encoding: identity` and refuses any compressed response, so a gzip
+    body cannot expand far past the cap after the HTTP client's decoder runs."""
+    import asyncio
+
+    clock = DualClock()
+    accounting = McpTransportAccounting()
+    seen_headers: list[str] = []
+
+    class Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            from tests.m04f_helpers import ChunkStream
+
+            seen_headers.append(request.headers.get("accept-encoding", ""))
+            return httpx2.Response(
+                200,
+                stream=ChunkStream([b"\x1f\x8b compressed-body"]),
+                headers={"content-encoding": "gzip", "content-type": "application/json"},
+                request=request,
+            )
+
+    transport = AccountingMcpTransport(
+        Inner(),
+        endpoint_url=ENDPOINT,
+        accounting=accounting,
+        charge=lambda: None,
+        pacing_wait=lambda: 0.0,
+        sleep=clock.sleep,
+        remaining_budget=None,
+        now=clock.now,
+    )
+
+    async def drive() -> None:
+        with pytest.raises(InvalidResponseError):
+            await transport.handle_async_request(httpx2.Request("POST", ENDPOINT))
+
+    asyncio.new_event_loop().run_until_complete(drive())
+    assert seen_headers == ["identity"]
+    assert "invalid_response" in accounting.transport_errors
+    assert accounting.accounted_attempts == 1  # the attempt was real and stays charged
+
+
+def test_search_action_refuses_before_dispatch_when_the_deadline_is_gone(
+    engine: Engine, session_factory
+) -> None:
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)])])
+    provider, accounting, _ = make_provider(engine, clock, server, remaining_budget=lambda: -1.0)
+    try:
+        with pytest.raises(RunBudgetExceededError):
+            provider.search({"query": "x"}, max_pages=1, page_rows=10, max_rows=20)
+        assert server.requests == []  # refused before any dispatch
+        assert accounting.accounted_attempts == 0
+        assert "timeout" in accounting.transport_errors
+    finally:
+        provider.close()
+
+
+def test_search_action_cancels_a_stalled_read_at_the_absolute_deadline(
+    engine: Engine, session_factory
+) -> None:
+    """The COMPLETE action (setup, requests, reads, cleanup) runs under one
+    absolute cancellation deadline: a stalled search response is cancelled at
+    the budget instead of hanging the caller's writer lock."""
+    import asyncio
+
+    clock = DualClock()
+    server = MockMcpServer([page([job(1)])])
+
+    class HangingStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"jsonrpc": "2.0", "id": 1, "res'
+            await asyncio.sleep(60)  # the rest of the response never arrives
+            yield b'"}'  # pragma: no cover
+
+        async def aclose(self) -> None:
+            return None
+
+    def hook(record, body):
+        if record["jsonrpc_method"] == "tools/call":
+            return httpx2.Response(
+                200,
+                stream=HangingStream(),
+                headers={"content-type": "application/json"},
+            )
+        return None
+
+    server.hooks.append(hook)
+    provider, accounting, _ = make_provider(engine, clock, server, remaining_budget=lambda: 0.1)
+    try:
+        with pytest.raises(RunBudgetExceededError):
+            provider.search({"query": "x"}, max_pages=1, page_rows=10, max_rows=20)
+        # init + initialized + the stalled search POST + the SDK's
+        # notifications/cancelled POST on cancellation — every physical
+        # attempt charged before sending
+        assert [r["jsonrpc_method"] for r in server.requests] == [
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+            "notifications/cancelled",
+        ]
+        assert accounting.accounted_attempts == len(server.requests)
+        assert "timeout" in accounting.transport_errors
     finally:
         provider.close()

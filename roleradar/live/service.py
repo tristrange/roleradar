@@ -28,9 +28,11 @@ reviewed allowlist only (`[live_lookup].allow`, validated at config load):
   reopen it — and is checked under the same writer lock on every path sharing
   the scope (board lookup, Careers Denmark search, ingestion preflight,
   `probe-mcp`). Recording preserves the latest active expiry; store failures
-  fail closed, and a failed embargo WRITE is held in memory plus a
-  pending-recovery write retried on every later locked path, so an unresolved
-  embargo can never be silently reopened. Later clicks within an active
+  fail closed, and a failed embargo WRITE persists a fail-closed recovery
+  marker on disk before the boundary is released plus a pending-recovery
+  write retried on every later locked path, so an unresolved embargo can
+  never be silently reopened — not even across an immediate restart. Later
+  clicks within an active
   embargo return cooldown with zero dispatch. No response strings or IDs are
   persisted for pacing; only the allowlisted `provider_requests` rows (source,
   host, group, time) and the sanitized embargo row are retained.
@@ -92,6 +94,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -108,6 +111,7 @@ from roleradar.config import (
     LiveLookupSettings,
     RequestGroup,
     SourceConfig,
+    embargo_marker_dir,
     matching_config,
 )
 from roleradar.domain import (
@@ -391,6 +395,7 @@ class LiveLookupService:
         provider_factory: Callable[..., Provider] = build_provider,
         search_provider_factory: Callable[..., CareersdenmarkProvider] | None = None,
         mcp_inner_transport: httpx2.AsyncBaseTransport | None = None,
+        embargo_marker_dir: Path | None = None,
     ) -> None:
         self._engine = engine
         self._sources = dict(sources)
@@ -412,7 +417,7 @@ class LiveLookupService:
         )
         self._mcp_inner_transport = mcp_inner_transport
         self._ledger = RequestLedger(engine, now=self._now)
-        self._embargo_store = EmbargoStore(engine, now=self._now)
+        self._embargo_store = EmbargoStore(engine, now=self._now, marker_dir=embargo_marker_dir)
         # Provider-enforced embargo (Retry-After), keyed by scope (shared
         # request-group name, else host, else source key) so it is shared
         # across all boards/sources of the scope. The DURABLE row in
@@ -420,10 +425,14 @@ class LiveLookupService:
         # embargo restart-safe; the in-memory mirror covers the current
         # runtime and any write failure; `_pending_embargo` holds embargo
         # writes that failed to persist and are retried (fail closed) on
-        # every later locked path, so a restart cannot reopen an unresolved
-        # embargo. See the module docstring.
+        # every later locked path. A failed write ALSO persists a fail-closed
+        # recovery marker on disk before the boundary is released, and the
+        # markers are reloaded here at startup, so even an immediate restart
+        # cannot reopen an unresolved embargo. See the module docstring.
         self._embargo_memory: dict[str, datetime] = {}
-        self._pending_embargo: dict[str, datetime] = {}
+        self._pending_embargo: dict[str, datetime] = dict(
+            self._embargo_store.load_recovery_markers()
+        )
 
     # ------------------------------------------------------------------
     # Server-resolved list configuration
@@ -504,9 +513,7 @@ class LiveLookupService:
         expiry = self._pending_embargo.get(scope)
         if expiry is None:
             return True
-        try:
-            self._embargo_store.record(scope, expiry)
-        except SQLAlchemyError:
+        if not self._embargo_store.record_or_marker(scope, expiry):
             return False
         del self._pending_embargo[scope]
         return True
@@ -529,19 +536,20 @@ class LiveLookupService:
 
     def _record_embargo(self, scope: str, retry_after: float) -> None:
         """Record a provider Retry-After embargo: in-memory always, durable
-        when the store write succeeds; a failed write goes to the
-        pending-recovery set (retried on later locked paths, fail closed)."""
+        when the store write succeeds; a failed write persists a fail-closed
+        recovery marker on disk AND goes to the pending-recovery set (retried
+        on later locked paths, fail closed), so even an immediate restart
+        cannot reopen an unresolved embargo."""
         expiry = self._now() + timedelta(seconds=max(0.0, retry_after))
         current = self._embargo_memory.get(scope)
         if current is not None and current > expiry:
             expiry = current  # preserve the latest active expiry
         self._embargo_memory[scope] = expiry
-        try:
-            self._embargo_store.record(scope, expiry)
-        except SQLAlchemyError:
-            # Unresolved embargo write: hold it for recovery so a restart
-            # cannot reopen it; later locked paths fail closed until the
-            # recovery write lands.
+        if not self._embargo_store.record_or_marker(scope, expiry):
+            # Unresolved embargo write: the recovery marker is on disk before
+            # this boundary is released and the pending set retries the
+            # durable write on every later locked path (fail closed until it
+            # lands), so a restart cannot reopen the embargo.
             self._pending_embargo[scope] = expiry
 
     def _lookup_locked(
@@ -911,6 +919,7 @@ class LiveLookupService:
             monotonic=self._monotonic,
             http_client=http_client,
             accounting=accounting,
+            remaining_budget=lambda: deadline - self._monotonic(),
         )
         # Only documented search arguments needed for the action; a
         # documented upstream region narrows retrieval when it covers the
@@ -1224,4 +1233,5 @@ def build_live_lookup_service(
         client_factory=client_factory or httpx.Client,
         search_provider_factory=search_provider_factory,
         mcp_inner_transport=mcp_inner_transport,
+        embargo_marker_dir=embargo_marker_dir(config),
     )

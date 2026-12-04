@@ -104,6 +104,7 @@ def make_service(
     *,
     st: LiveLookupSettings | None = None,
     sources: dict[str, SourceConfig] | None = None,
+    marker_dir=None,
 ) -> LiveLookupService:
     return LiveLookupService(
         engine,
@@ -118,6 +119,7 @@ def make_service(
         monotonic=clock.monotonic,
         now=clock.now,
         mcp_inner_transport=server.transport(),
+        embargo_marker_dir=marker_dir,
     )
 
 
@@ -519,6 +521,43 @@ def test_embargo_write_failure_recovers_so_a_restart_cannot_reopen_it(
     assert len(server.requests) == 3  # zero dispatch throughout
 
 
+def test_embargo_write_failure_marker_survives_an_immediate_restart(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Review fix: the recovery marker must be persisted BEFORE the boundary is
+    released, so a restart IMMEDIATELY after the failed write (no intervening
+    lookup) still cannot dispatch during the provider's Retry-After period."""
+    clock = DualClock()
+    server = _throttled_server()
+    service = make_service(engine, clock, server, marker_dir=tmp_path)
+    # The embargo's database write fails (accounting store down at that moment).
+    original_record = EmbargoStore.record
+    calls = {"n": 0}
+
+    def flaky_record(self, scope_key, expires_at):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise SQLAlchemyError("embargo write failed")
+        return original_record(self, scope_key, expires_at)
+
+    monkeypatch.setattr(EmbargoStore, "record", flaky_record)
+    out = service.search("careersdenmark", query="x", area="denmark", pages=1)
+    assert out.status == "error" and out.error_kind == "throttled"
+    assert embargo_rows(engine) == []  # the DB write failed...
+    assert len(list(tmp_path.glob("embargo-*.json"))) == 1  # ...but the marker is on disk
+
+    # IMMEDIATE restart: a fresh service instance, no intervening lookup.
+    clock.advance(5.0)  # ordinary 2 s pacing has long expired
+    fresh = make_service(engine, clock, server, marker_dir=tmp_path)
+    out2 = fresh.search("careersdenmark", query="y", area="denmark", pages=1)
+    assert out2.status == "cooldown" and out2.dispatched is False
+    assert out2.retry_after_seconds == pytest.approx(295.0, abs=1.0)
+    assert len(server.requests) == 3  # zero new dispatch across the restart
+    # The first locked path of the fresh instance flushed the marker into the DB.
+    assert len(embargo_rows(engine)) == 1
+    assert list(tmp_path.glob("embargo-*.json")) == []  # marker cleared after landing
+
+
 def test_embargo_store_failure_fails_closed(engine: Engine, session_factory, monkeypatch) -> None:
     clock = DualClock()
     server = MockMcpServer([page([job(1)])])
@@ -737,6 +776,10 @@ def test_live_lookup_config_validation_for_search_allow(tmp_path) -> None:
     config = load_config(write_cfg(base))
     assert config.live_lookup.search_allow == ["careersdenmark"]
     assert config.sources["careersdenmark"].enabled is False
+    # the embargo recovery-marker dir is configured and resolved to an
+    # absolute path against the config file's directory
+    marker = Path(config.live_lookup.embargo_marker_dir or "")
+    assert marker.is_absolute() and marker.name == "embargo-markers"
 
     # wrong endpoint is rejected
     bad = base.replace(
@@ -860,6 +903,76 @@ def test_probe_mcp_shares_the_boundary_and_prints_aggregate_only(
             "--max-pages",
             "1",
         ]
+    )
+    assert code == 3
+    assert "embargo" in capsys.readouterr().out
+    assert len(server.requests) == n
+
+
+def test_probe_mcp_persists_a_429_retry_after_embargo_under_the_lock(
+    engine: Engine, session_factory, monkeypatch, capsys, tmp_path
+) -> None:
+    """Review fix: a Retry-After observed by the probe-mcp diagnostic must ALSO
+    create the durable embargo (while the writer lock is held) before the
+    sanitized failure returns; a later probe is then refused with zero
+    requests, and the provider's embargo survives a restart."""
+    from pathlib import Path
+
+    import roleradar.live.mcp as live_mcp
+    from roleradar import cli
+    from roleradar.providers.careersdenmark import AccountingMcpTransport
+    from tests.conftest import TEST_DATABASE_URL
+
+    server = _throttled_server()  # tools/call answers 429 Retry-After: 300
+    monkeypatch.setenv("ROLERADAR_DATABASE_URL", TEST_DATABASE_URL)
+
+    def fake_build_http_client(
+        self, accounting, *, timeout, remaining_budget=None, inner_transport=None
+    ):
+        transport = AccountingMcpTransport(
+            server.transport(),
+            endpoint_url=self._endpoint_url,
+            accounting=accounting,
+            charge=self.charge,
+            pacing_wait=lambda: 0.0,
+            sleep=lambda s: None,
+            remaining_budget=remaining_budget,
+            now=self._now,
+        )
+        return live_mcp.httpx2.AsyncClient(
+            transport=transport, timeout=timeout, follow_redirects=False
+        )
+
+    monkeypatch.setattr(live_mcp.McpLiveBoundary, "build_http_client", fake_build_http_client)
+    monkeypatch.setattr(live_mcp.McpLiveBoundary, "pacing_wait", lambda self: 0.0)
+
+    # Keep the fail-closed recovery markers in the tmp dir, not the repo.
+    cfg_text = (
+        Path("config.example.toml")
+        .read_text()
+        .replace(
+            'embargo_marker_dir = ".state/embargo-markers"',
+            f'embargo_marker_dir = "{tmp_path}"',
+        )
+    )
+    cfg_path = tmp_path / "cfg.toml"
+    cfg_path.write_text(cfg_text)
+
+    code = cli.main(
+        ["--config", str(cfg_path), "probe-mcp", "--source", "careersdenmark", "--max-pages", "1"]
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "throttled" in captured.err
+    assert "provider embargo recorded durably on scope 'careersdenmark-mcp'" in captured.out
+    assert len(server.requests) == 3  # initialize + initialized + the 429 POST
+    rows = embargo_rows(engine)
+    assert len(rows) == 1 and rows[0][0] == "careersdenmark-mcp"
+
+    # A later probe is refused by the durable embargo with zero new requests.
+    n = len(server.requests)
+    code = cli.main(
+        ["--config", str(cfg_path), "probe-mcp", "--source", "careersdenmark", "--max-pages", "1"]
     )
     assert code == 3
     assert "embargo" in capsys.readouterr().out

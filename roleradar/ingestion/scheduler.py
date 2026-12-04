@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from roleradar.catalog.planner import MatchingConfig
 from roleradar.catalog.retention import enforce_retention_for_all
-from roleradar.config import Config, HttpBudgets
+from roleradar.config import Config, HttpBudgets, embargo_marker_dir
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.ingestion.service import (
     NEXT_SCOPE,
@@ -102,6 +102,7 @@ def run_all_pass(
         source_tiers=source_tiers,
         matching=matching,
         request_groups=config.request_groups,
+        embargo_marker_dir=embargo_marker_dir(config),
     )
     session_factory: sessionmaker[Session] = service._session_factory
     passes: list[SourcePass] = []

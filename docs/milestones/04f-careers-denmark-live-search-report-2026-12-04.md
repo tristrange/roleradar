@@ -228,3 +228,45 @@ provider-derived is persisted.
    relevant yield vs the retained catalog.
 4. The cross-page overlap metric export for multi-page Lever acquisition
    remains deferred (M04E gate), unchanged.
+
+## 7. Codex review fixes on PR #15 (2026-12-04, same branch)
+
+All five review findings were fixed in-branch (commit after `86f56bc`); none
+deferred:
+
+1. **P1 — embargo recovery across an immediate restart.** A failed embargo
+   database write now persists a fail-closed recovery MARKER on disk
+   (`[live_lookup].embargo_marker_dir`, scope key + absolute UTC expiry only)
+   before the writer lock is released; markers are reloaded at service startup
+   and merged into every `active_expiry` read, and the first later locked path
+   flushes them into `live_embargoes` (clearing the marker). New test:
+   restart IMMEDIATELY after the failed write (no intervening lookup) still
+   returns cooldown with zero dispatch.
+2. **P1 — absolute action deadline.** The complete MCP action (session setup,
+   each request's header wait, every response-chunk read, and bounded
+   cleanup) now runs under one absolute cancellation deadline
+   (`asyncio.wait_for` on the remaining budget at each layer plus an
+   action-level wrap), so a stalled or slow-drip response cannot hold the
+   shared writer lock past the 10 s cap. Cancellation is propagated (never
+   masked as a page failure). Tests: stalled header wait, stalled chunk read,
+   stalled whole action (the SDK's `notifications/cancelled` POST is charged
+   like any physical attempt).
+3. **P2 — decoded-bytes cap.** The transport sends `Accept-Encoding: identity`
+   and refuses any compressed response, so the 3 MiB aggregate cap counts the
+   decoded bytes the SDK parses (a gzip body can no longer expand past it).
+4. **P2 — probe-mcp embargo persistence.** `probe-mcp` now records an observed
+   429 Retry-After under the writer lock via the shared boundary (durable row,
+   or recovery marker + fail-closed warning when the database write fails)
+   before returning the sanitized failure; a later probe is refused (exit 3,
+   zero requests). Test covers the recorded row and the refusal.
+5. **P2 — frontend busy state.** `LiveSearchPanel.clear()` now resets `busy`
+   (as the board-lookup panel does), so navigation during an in-flight search
+   re-enables the Search button; the late response is still discarded. New
+   vitest covers it.
+
+Re-verification after the fixes (2026-12-04 UTC): ruff format/check clean,
+mypy strict clean (46 files), **517 pytest passed** (464 baseline + 53 M04F,
+stale `" 2"` duplicates still excluded), frontend tsc clean, **36 vitest
+passed**, `vite build` OK. No live smoke was re-run (no provider-facing
+behavior changed beyond the bounds above; the owner-approved smoke results in
+section 3 stand).

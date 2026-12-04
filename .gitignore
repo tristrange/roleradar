@@ -19,6 +19,7 @@ uv.lock.tmp
 data/
 logs/
 *.log
+.state/
 
 # Editor / OS
 .DS_Store

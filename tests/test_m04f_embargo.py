@@ -111,3 +111,62 @@ def test_store_errors_propagate_for_fail_closed_callers(
     monkeypatch.setattr(EmbargoStore, "active_expiry", broken)
     with pytest.raises(SQLAlchemyError):
         store.active_expiry("g")
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed recovery markers (embargo DB write failed; restart safety)
+# ---------------------------------------------------------------------------
+
+
+def test_recovery_marker_roundtrip_and_record_or_marker(
+    engine: Engine, session_factory, monkeypatch, tmp_path
+) -> None:
+    clock = Clock()
+    expiry = clock() + timedelta(seconds=300)
+    store = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+
+    # Database write fails -> marker written, record_or_marker reports False.
+    def broken_record(self, scope_key, expires_at):
+        raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(EmbargoStore, "record", broken_record)
+    assert store.record_or_marker("careersdenmark-mcp", expiry) is False
+    assert embargo_row_count(engine) == 0  # nothing durable in the DB
+
+    # A FRESH store instance (app restart) over the same marker dir still sees
+    # the unresolved embargo via the marker — no DB row needed.
+    fresh = EmbargoStore(engine, now=clock, marker_dir=tmp_path)
+    assert fresh.load_recovery_markers() == {"careersdenmark-mcp": expiry}
+    assert fresh.active_expiry("careersdenmark-mcp") == expiry  # merged read
+
+    # Database back: record_or_marker lands the row durably and clears the marker.
+    monkeypatch.undo()
+    assert fresh.record_or_marker("careersdenmark-mcp", expiry) is True
+    assert fresh.load_recovery_markers() == {}
+    assert fresh.active_expiry("careersdenmark-mcp") == expiry
+    assert embargo_row_count(engine) == 1
+
+    # Expired markers are pruned on read and no longer hold the scope.
+    clock.advance(301.0)
+    assert fresh.active_expiry("careersdenmark-mcp") is None
+
+
+def test_recovery_marker_file_contains_only_scope_and_expiry(tmp_path) -> None:
+    clock = Clock()
+    store = EmbargoStore(engine=None, now=clock, marker_dir=tmp_path)  # type: ignore[arg-type]
+    expiry = clock() + timedelta(seconds=120)
+    store.write_recovery_marker("careersdenmark-mcp", expiry)
+    files = list(tmp_path.glob("embargo-*.json"))
+    assert len(files) == 1
+    import json
+
+    payload = json.loads(files[0].read_text())
+    assert payload == {
+        "scope_key": "careersdenmark-mcp",
+        "expires_at": expiry.isoformat(),
+    }
+
+
+def embargo_row_count(engine: Engine) -> int:
+    with Session(engine) as session:
+        return len(session.execute(select(LiveEmbargo)).scalars().all())

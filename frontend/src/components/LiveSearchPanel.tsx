@@ -54,6 +54,10 @@ export function LiveSearchPanel({
     seq.current += 1; // invalidate any in-flight response (late-response guard)
     setSearch(null);
     setError(null);
+    // Reset the busy state too: the panel stays mounted across navigation, and
+    // the in-flight request's `finally` skips setBusy(false) once its sequence
+    // no longer matches — without this the Search button would stay disabled.
+    setBusy(false);
     if (lifetimeTimer.current !== null) {
       window.clearTimeout(lifetimeTimer.current);
       lifetimeTimer.current = null;

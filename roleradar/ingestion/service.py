@@ -54,6 +54,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 from sqlalchemy import func, select, text
@@ -198,6 +199,7 @@ class IngestionService:
         source_tiers: dict[str, int] | None = None,
         matching: MatchingConfig | None = None,
         request_groups: tuple[RequestGroup, ...] = (),
+        embargo_marker_dir: Path | None = None,
     ) -> None:
         self._engine = engine
         self._http = http
@@ -210,7 +212,7 @@ class IngestionService:
         self._request_groups = request_groups
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
         self._ledger = RequestLedger(engine, now=now)
-        self._embargo_store = EmbargoStore(engine, now=now)
+        self._embargo_store = EmbargoStore(engine, now=now, marker_dir=embargo_marker_dir)
 
     def _embargo_wait(
         self, host: str | None, groups: tuple[tuple[str, int, float, float], ...], source_key: str

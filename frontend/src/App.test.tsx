@@ -72,7 +72,9 @@ const LIVE_SEARCH_SOURCES = {
 };
 
 let liveSearchCalls = 0;
-let liveSearchScript: ((call: number) => { body: unknown; status?: number }) | null = null;
+let liveSearchScript:
+  | ((call: number) => { body: unknown; status?: number; hold?: Promise<void> })
+  | null = null;
 
 const LIVE_SEARCH_OK = {
   status: "ok",
@@ -112,7 +114,11 @@ const LIVE_SEARCH_OK = {
 function liveSearchResponse() {
   liveSearchCalls += 1;
   const call = liveSearchCalls;
-  if (liveSearchScript) return jsonResponse(liveSearchScript(call).body, liveSearchScript(call).status ?? 200);
+  if (liveSearchScript) {
+    const r = liveSearchScript(call);
+    const respond = () => jsonResponse(r.body, r.status ?? 200);
+    return r.hold ? r.hold.then(respond) : respond();
+  }
   return jsonResponse(LIVE_SEARCH_OK);
 }
 
@@ -838,6 +844,34 @@ describe("SourcesPanel", () => {
         await waitFor(() => expect(screen.queryByText(expected)).not.toBeInTheDocument());
         await userEvent.clear(screen.getByLabelText(/Job keywords/));
       }
+    });
+
+    it("re-enables Search when navigation clears an in-flight search", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      let releaseHold: (() => void) | null = null;
+      liveSearchScript = () => ({
+        body: LIVE_SEARCH_OK,
+        hold: new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        }),
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      const button = screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ });
+      await userEvent.click(button);
+      // while the search is pending the button is disabled (busy)
+      await waitFor(() => expect(button).toBeDisabled());
+      // navigate while the search is still in flight: the clear must reset the
+      // busy state too, or the button would stay disabled until reload
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await waitFor(() => expect(button).not.toBeDisabled());
+      // the late response is discarded (superseded/cleared): nothing renders
+      releaseHold!();
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Platform Engineer (live search)")).not.toBeInTheDocument(),
+      );
     });
 
     it("shows an accounted error distinctly from a refused one and clears results on navigation", async () => {

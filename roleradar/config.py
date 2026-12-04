@@ -223,6 +223,11 @@ class LiveLookupSettings(BaseModel):
     search_page_rows: int = 10
     search_max_pages: int = 2
     search_max_rows: int = 20
+    # M04F review fix: directory for fail-closed embargo recovery markers
+    # (scope key + absolute expiry only), written when an embargo's database
+    # write fails so an app restart cannot reopen the embargo. A relative
+    # path resolves against the config file's directory. Optional.
+    embargo_marker_dir: str | None = None
 
 
 # Provider kinds whose documented fair use allows at most one automated pass
@@ -897,6 +902,9 @@ def _check_live_lookup(
         raise ValueError(
             f"live_lookup.search_max_rows must be an integer between 1 and {2 * MAX_TOOL_LIMIT}"
         )
+    marker_dir = table.get("embargo_marker_dir")
+    if marker_dir is not None and (not isinstance(marker_dir, str) or not marker_dir.strip()):
+        raise ValueError("live_lookup.embargo_marker_dir must be a non-empty path string")
     return LiveLookupSettings(
         allow=allow,
         search_allow=search_allow,
@@ -905,7 +913,14 @@ def _check_live_lookup(
         search_page_rows=search_page_rows,
         search_max_pages=search_max_pages,
         search_max_rows=search_max_rows,
+        embargo_marker_dir=marker_dir,
     )
+
+
+def embargo_marker_dir(config: Config) -> Path | None:
+    """The configured fail-closed embargo recovery-marker directory, or None."""
+    raw = config.live_lookup.embargo_marker_dir
+    return Path(raw) if raw else None
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -1041,6 +1056,13 @@ def load_config(path: Path | None = None) -> Config:
     # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C), validated after
     # the registry so allowlisted keys are known registered boards.
     live_lookup = _check_live_lookup(raw.get("live_lookup"), sources, registry)
+    # M04F review fix: resolve a relative embargo marker dir against the config
+    # file's directory so all processes share the same recovery markers.
+    if live_lookup.embargo_marker_dir is not None:
+        marker = Path(live_lookup.embargo_marker_dir)
+        if not marker.is_absolute():
+            marker = path.resolve().parent / marker
+        live_lookup.embargo_marker_dir = str(marker)
     for claim in matching.upstream_claims:
         if not _KEY_RE_LOCAL.match(claim.aggregator):
             raise ValueError(

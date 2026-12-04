@@ -8,7 +8,10 @@ durable embargo or per-attempt accounting:
 - **Embargo**: the durable `EmbargoStore` scope (shared request-group name,
   else host, else source key) is checked under the writer lock on every path;
   a valid `Retry-After` is recorded as an absolute UTC expiry so a restart
-  cannot reopen it. Reads/writes fail closed on database errors.
+  cannot reopen it — and when that database write fails, a fail-closed
+  recovery marker (scope key + expiry only) is persisted before the lock is
+  released, so even an immediate restart cannot reopen it. Reads/writes fail
+  closed on database errors.
 - **Pacing**: the source's minimum interval plus every shared request group's
   interval and rolling window (ledger-backed, cross-invocation), e.g. the
   host quota of at most 2,000 attempts per rolling 24 h for careersdenmark.dk
@@ -89,12 +92,13 @@ class McpLiveBoundary:
             return 0.0
         return max(0.0, (expiry - self._now()).total_seconds())
 
-    def record_throttle(self, retry_after_seconds: float) -> None:
+    def record_throttle(self, retry_after_seconds: float) -> bool:
         """Persist a provider Retry-After embargo (absolute UTC expiry, latest
-        active expiry preserved). Raises SQLAlchemyError on write failure —
-        the caller then holds the embargo in memory plus a pending-recovery
-        write so a restart cannot reopen an unresolved embargo."""
-        self._embargo.record(
+        active expiry preserved). Returns True when the row is durable; on a
+        database failure a fail-closed recovery marker is written instead and
+        False is returned (the caller reports the unresolved persistence, and
+        every later read still fails closed via the marker)."""
+        return self._embargo.record_or_marker(
             self.scope_key, self._now() + timedelta(seconds=max(0.0, retry_after_seconds))
         )
 
