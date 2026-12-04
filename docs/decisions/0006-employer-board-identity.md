@@ -1,6 +1,6 @@
 # ADR 0006. Bind ATS posting identity to verified employer boards
 
-Status proposed for M04. This supersedes the source-key naming convention and implicit ATS upstream mapping in ADR 0004. Its partitioning, correction, stable-handle and erasure guarantees and the lifecycle contract in ADR 0005 still govern the catalog.
+Status accepted and merged in M04A (`c90f0fe`). [ADR 0007](0007-source-use-by-acquisition-mode.md) proposes mode-specific adoption for future source uses. This supersedes the source-key naming convention and implicit ATS upstream mapping in ADR 0004. Its partitioning, correction, stable-handle and erasure guarantees and the lifecycle contract in ADR 0005 still govern the catalog.
 
 ## Decision
 

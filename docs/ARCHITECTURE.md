@@ -84,7 +84,11 @@ Represent work mode and eligibility independently. Work mode can be remote, hybr
 
 The local feed applies the configured municipality list to normalized workplace evidence. Keep that list independent of acquisition filters, which can return a wider set of candidates. M04D proposes admitting verified workplace matches with unknown mode and an explicit label while preserving independent remote eligibility. [Product scope](PRODUCT.md#the-job-search).
 
-M06A follows the first useful employer expansion using the existing discovery projection. Build an explainable baseline before model inference. Match role, seniority and experience claims, eligibility, and required versus preferred skills. Later, compare lexical search and ranking with a local model on the same held-out examples. Cache enrichment by vacancy content revision, model, and prompt or schema version. Deduplicate first and send only data permitted by the source and user. Store derived claims with evidence and their version.
+M06A starts on the existing qualifying discovery projection while source expansion proceeds independently. Build explainable bilingual ranking over lawful metadata with separate occupation, seniority/suitability, employment type and geographic evidence. Preserve unknowns. Later compare an authorized model or text extraction with the same held-out examples. Any persisted enrichment needs source coverage for derived claims and erasure. [Initial M06A brief](milestones/06a-initial-personalized-ranking.md)
+
+## Source acquisition modes
+
+[ADR 0007](decisions/0007-source-use-by-acquisition-mode.md) proposes independent use gates for the existing persistent catalog, a policy-bounded metadata cache, and explicit live lookup. A live API action reuses provider parsing and request accounting, with an in-memory projection beside catalog discovery. Its results have no catalog identity or lifecycle authority. A future approved temporary cache would require a durable retention deadline separate from provider expiry, read suppression and ADR 0004 cleanup. The scheduler continues to use only persistently enabled sources. [M04E pilot](milestones/04e-lever-live-lookup.md)
 
 ## Operation
 

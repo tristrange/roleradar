@@ -2,6 +2,8 @@
 
 **Reviewed 2026-12-03.** This documentation review covers public posting interfaces, their stated audience, and the evidence they can supply. Employer-to-board links, live response behavior and relevant Danish yield are documented in the [employer census](04-employer-census-2026-12-03.md). The [M04 brief](04-danish-employer-expansion.md), [source register](../SOURCES.md#direct-employer-boards), and [availability ADR](../decisions/0005-availability-evidence.md) govern adoption.
 
+The [December 4 adoption review](04-source-adoption-review-2026-12-04.md) updates the mode and priority decisions for Lever, Ashby and Teamtailor. The interface findings below record the earlier evidence.
+
 ## Adoption gates
 
 | Interface | Evidence and next decision |
