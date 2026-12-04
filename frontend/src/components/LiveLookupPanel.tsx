@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, fetchLiveBoards, lookupLive } from "../api";
+import { ApiError, fetchLiveBoards, fetchLiveSearchSources, lookupLive } from "../api";
 import { formatDateTime, safeUrl, workModeLabel } from "../format";
+import { LiveSearchPanel } from "./LiveSearchPanel";
 import { Loading } from "./Status";
-import type { LiveBoard, LiveLookupResult } from "../types";
+import type { LiveBoard, LiveLookupResult, LiveSearchSource } from "../types";
 
 /** Maximum UI lifetime of one live result set (M04E brief), as an ABSOLUTE
  * deadline (epoch ms). The deadline — not a lone timer — is the source of
@@ -39,6 +40,7 @@ interface LiveState {
 export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
   const [boards, setBoards] = useState<LiveBoard[] | null>(null);
   const [boardsError, setBoardsError] = useState<string | null>(null);
+  const [searchSources, setSearchSources] = useState<LiveSearchSource[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
@@ -46,7 +48,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
   const lifetimeTimer = useRef<number | null>(null);
   const liveRef = useRef<LiveState | null>(null);
 
-  // The server-resolved allowlist is read once; a 404 means the live-lookup
+  // The server-resolved allowlists are read once; a 404 means the live-lookup
   // surface is disabled (no [live_lookup] allowlist) — hide, don't error.
   useEffect(() => {
     let cancelled = false;
@@ -58,6 +60,13 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) setBoards([]);
         else setBoardsError(err instanceof Error ? err.message : String(err));
+      });
+    fetchLiveSearchSources()
+      .then((list) => {
+        if (!cancelled) setSearchSources(list.items);
+      })
+      .catch(() => {
+        if (!cancelled) setSearchSources([]); // 404 or error: search hidden
       });
     return () => {
       cancelled = true;
@@ -142,7 +151,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
         err instanceof ApiError && (err.status === 403 || err.status === 404 || err.status === 422);
       setError(
         `Live lookup request failed (${detail}).${
-          refused ? " Refused before dispatch — no request was sent." : ""
+          refused ? " Refused before any request — nothing was sent or charged." : ""
         } Nothing was kept.`,
       );
       setLive(null);
@@ -151,8 +160,9 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
     }
   };
 
-  // Live-lookup surface disabled (no allowlist): render nothing.
-  if (boards !== null && boards.length === 0 && !boardsError) return null;
+  // Live-lookup surface disabled (neither allowlist present): render nothing.
+  if (boards !== null && boards.length === 0 && searchSources.length === 0 && !boardsError)
+    return null;
 
   // Render guard: an expired result set is never displayed, even if no timer
   // or event has fired yet (suspension, sleep, BFCache restore).
@@ -194,6 +204,9 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
           )}
         </div>
       )}
+      {/* M04F: source-specific live search (Careers Denmark) beside the board
+          action, in the same transient live lookup area. */}
+      <LiveSearchPanel params={params} sources={searchSources} />
       {busy && <Loading label={`Fetching one page from ${busy}…`} />}
       {error && (
         <div className="state state-error" role="alert">
@@ -244,15 +257,17 @@ function LiveResults({ state }: { state: LiveState }) {
               {r.retry_after_seconds != null
                 ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
                 : ""}
-              ). The attempt was dispatched and accounted for; no results are kept.
+              ). The attempt was accounted for (charged to the request ledger:{" "}
+              {r.accounted_attempts} attempt{r.accounted_attempts === 1 ? "" : "s"}, {r.http_requests}{" "}
+              HTTP request{r.http_requests === 1 ? "" : "s"}); no results are kept.
             </>
           ) : (
             <>
-              Lookup refused before dispatch ({r.error_kind ?? "error"}
+              Lookup refused before any request ({r.error_kind ?? "error"}
               {r.retry_after_seconds != null
                 ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
                 : ""}
-              ). No request was sent and nothing was charged; no results are kept.
+              ). Nothing was sent or charged; no results are kept.
             </>
           )}
         </p>

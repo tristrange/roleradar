@@ -6,6 +6,9 @@ import type {
   JobList,
   LiveBoardList,
   LiveLookupResult,
+  LiveSearchArea,
+  LiveSearchResult,
+  LiveSearchSourceList,
   SourceHealthList,
   View,
   WorkMode,
@@ -85,4 +88,19 @@ export const lookupLive = (source: string): Promise<LiveLookupResult> =>
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source }),
+  });
+
+// M04F mode-C live search: only ever dispatched by an explicit Search submit.
+export const fetchLiveSearchSources = (): Promise<LiveSearchSourceList> =>
+  getJson<LiveSearchSourceList>("/live/search-sources");
+export const searchLive = (req: {
+  source: string;
+  query: string;
+  area: LiveSearchArea;
+  pages: number;
+}): Promise<LiveSearchResult> =>
+  requestJson<LiveSearchResult>("/live/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
   });

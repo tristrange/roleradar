@@ -58,6 +58,11 @@ from roleradar.api.schemas import (
     LiveLookupItem,
     LiveLookupRequest,
     LiveLookupResult,
+    LiveSearchItem,
+    LiveSearchRequest,
+    LiveSearchResult,
+    LiveSearchSourceList,
+    LiveSearchSourceOut,
     OccurrenceOut,
     ProviderCredit,
     SourceCount,
@@ -83,6 +88,7 @@ from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
 from roleradar.live.service import (
     LiveLookupService,
+    LiveSearchValidationError,
     LiveSourceNotAllowedError,
     UnknownLiveSourceError,
 )
@@ -798,6 +804,90 @@ def create_app(
                 bounded=outcome.bounded,
                 error_kind=outcome.error_kind,
                 retry_after_seconds=outcome.retry_after_seconds,
+                dispatched=outcome.dispatched,
+                accounted_attempts=outcome.accounted_attempts,
+                http_requests=outcome.http_requests,
+                tool_calls=outcome.tool_calls,
+            )
+
+        # --------------------------------------------------------------
+        # M04F Careers Denmark live search (ADR 0007 C): one explicit,
+        # user-initiated search POST per submission for reviewed search
+        # sources only. Never triggered by page load, filter changes or
+        # background refresh; the query leaves only with this action.
+        # --------------------------------------------------------------
+
+        @app.get("/live/search-sources", response_model=LiveSearchSourceList)
+        def live_search_sources(response: Response) -> LiveSearchSourceList:
+            """Server-resolved search allowlist (read-only, zero requests)."""
+            _no_store(response)
+            return LiveSearchSourceList(
+                items=[
+                    LiveSearchSourceOut(key=s.key, display_name=s.display_name, site_url=s.site_url)
+                    for s in live_service.search_sources()
+                ]
+            )
+
+        @app.post("/live/search", response_model=LiveSearchResult)
+        def live_search(
+            payload: LiveSearchRequest, request: Request, response: Response
+        ) -> LiveSearchResult:
+            """One bounded live search for one allowlisted search source.
+
+            The body carries only a source key (never a URL); the endpoint is
+            the exact pinned, config-validated URL resolved server-side. The
+            response is transient (`no-store`): results stay in the client's
+            component state only and are never persisted, cached or logged
+            with content — queries, cursors, results and session IDs never
+            leave memory."""
+            _no_store(response)
+            _require_local_origin(request)
+            try:
+                outcome = live_service.search(
+                    payload.source, query=payload.query, area=payload.area, pages=payload.pages
+                )
+            except UnknownLiveSourceError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            except LiveSourceNotAllowedError as exc:
+                # Unapproved source: rejected BEFORE network dispatch.
+                raise HTTPException(status_code=403, detail=str(exc)) from None
+            except LiveSearchValidationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+            return LiveSearchResult(
+                status=outcome.status,  # type: ignore[arg-type]
+                source=ProviderCredit(
+                    key=outcome.source_key, name=outcome.source_name, url=outcome.source_url
+                ),
+                looked_up_at=outcome.looked_up_at,
+                items=[
+                    LiveSearchItem(
+                        title=item.title,
+                        employer_label=item.employer_label,
+                        upstream_source=item.upstream_source,
+                        location_text=item.location_text,
+                        work_mode=item.work_mode,
+                        employment_type=item.employment_type,
+                        published_at=item.published_at,
+                        listing_url=item.listing_url,
+                        apply_url=item.apply_url,
+                        area_label=item.area_label,
+                    )
+                    for item in outcome.items
+                ],
+                raw_rows=outcome.raw_rows,
+                rows_returned=outcome.rows_returned,
+                rejected_count=outcome.rejected_count,
+                duplicate_count=outcome.duplicate_count,
+                filtered_count=outcome.filtered_count,
+                pages_fetched=outcome.pages_fetched,
+                capped=outcome.capped,
+                later_page_failed=outcome.later_page_failed,
+                stop_reason=outcome.stop_reason,
+                error_kind=outcome.error_kind,
+                retry_after_seconds=outcome.retry_after_seconds,
+                accounted_attempts=outcome.accounted_attempts,
+                http_requests=outcome.http_requests,
+                tool_calls=outcome.tool_calls,
                 dispatched=outcome.dispatched,
             )
 

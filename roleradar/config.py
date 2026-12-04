@@ -192,26 +192,37 @@ class RequestGroup(BaseModel):
 
 
 class LiveLookupSettings(BaseModel):
-    """M04E mode-C live lookup allowlist (ADR 0007 C, the M04E brief).
+    """Mode-C live lookup allowlists (ADR 0007 C; M04E brief + M04F brief).
 
     A dedicated, reviewed allowlist DISTINCT from `enabled`: only sources
     listed in `allow` may be dispatched by the explicit user-initiated
-    loopback lookup action (`POST /live/lookup`). `enabled = false` keeps
-    preventing `ingest`/scheduler requests entirely; allowlisting a source
-    never enables ingestion for it, and an unapproved board (e.g. SEB) is
-    rejected before any network dispatch. Each allowlisted key must be a
-    configured source whose namespace is a registered [[boards]] entry of a
-    board-scoped ATS vendor with an adapter, and whose board state is not
-    blocked/retired (validated at config load).
+    loopback board-lookup action (`POST /live/lookup`), and only sources in
+    `search_allow` by the source-specific search action (`POST /live/search`,
+    M04F Careers Denmark). `enabled = false` keeps preventing
+    `ingest`/scheduler requests entirely; allowlisting a source never enables
+    ingestion for it, and an unapproved source (e.g. SEB) is rejected before
+    any network dispatch. Each `allow` key must be a configured source whose
+    namespace is a registered [[boards]] entry of a board-scoped ATS vendor
+    with an adapter, and whose board state is not blocked/retired. Each
+    `search_allow` key must be a configured MCP search source whose base_url
+    is EXACTLY the server-approved pinned endpoint (validated at config load).
     """
 
     allow: list[str] = []
+    # M04F: reviewed search sources for `POST /live/search` (source-specific
+    # search action beside the board action). Keep distinct from `enabled`.
+    search_allow: list[str] = []
     # Hard end-to-end cap for one dispatched lookup click (the M04E brief's
     # 10-second pilot default).
     dispatch_timeout_seconds: float = 10.0
     # One list-page attempt per click, at most this many rows (the adapter's
     # own page cap still applies).
     page_limit: int = 100
+    # M04F search bounds: rows per search page (provider cap is 25/call), max
+    # logical pages per action, max rows per action.
+    search_page_rows: int = 10
+    search_max_pages: int = 2
+    search_max_rows: int = 20
 
 
 # Provider kinds whose documented fair use allows at most one automated pass
@@ -810,6 +821,42 @@ def _check_live_lookup(
                 "retired board can never be looked up live"
             )
         allow.append(key)
+    # M04F: the reviewed SEARCH allowlist — source-specific search actions for
+    # lookup-only MCP sources with an exact pinned endpoint. The board
+    # registry/binding rules belong to the board `allow` entries only.
+    search_raw = table.get("search_allow", [])
+    if not isinstance(search_raw, list) or not all(isinstance(k, str) and k for k in search_raw):
+        raise ValueError("live_lookup.search_allow must be a list of source keys (strings)")
+    from roleradar.providers.careersdenmark import (
+        CAREERSDENMARK_MCP_URL,
+        MAX_TOOL_LIMIT,
+    )
+
+    search_allow: list[str] = []
+    for key in search_raw:
+        if not _KEY_RE_LOCAL.match(key):
+            raise ValueError(
+                f"live_lookup.search_allow entry {key!r} is not a valid source key "
+                "(^[a-z0-9][a-z0-9-]{0,49}$)"
+            )
+        if key in search_allow or key in allow:
+            raise ValueError(f"live_lookup lists {key!r} more than once")
+        source = sources.get(key)
+        if source is None:
+            raise ValueError(
+                f"live_lookup.search_allow entry {key!r} is not a configured [sources.*] key"
+            )
+        if source.provider_kind != "careersdenmark":
+            raise ValueError(
+                f"live_lookup.search_allow entry {key!r}: only the reviewed MCP search kind "
+                f"'careersdenmark' is supported for live search (kind is {source.provider_kind!r})"
+            )
+        if source.base_url != CAREERSDENMARK_MCP_URL:
+            raise ValueError(
+                f"live_lookup.search_allow entry {key!r}: base_url must be exactly the "
+                f"server-approved endpoint {CAREERSDENMARK_MCP_URL!r} (got {source.base_url!r})"
+            )
+        search_allow.append(key)
     timeout = table.get("dispatch_timeout_seconds", LiveLookupSettings().dispatch_timeout_seconds)
     if (
         isinstance(timeout, bool)
@@ -824,10 +871,40 @@ def _check_live_lookup(
         or not 1 <= page_limit <= 100
     ):
         raise ValueError("live_lookup.page_limit must be an integer between 1 and 100")
+    defaults = LiveLookupSettings()
+    search_page_rows = table.get("search_page_rows", defaults.search_page_rows)
+    if (
+        isinstance(search_page_rows, bool)
+        or not isinstance(search_page_rows, int)
+        or not 1 <= search_page_rows <= MAX_TOOL_LIMIT
+    ):
+        raise ValueError(
+            f"live_lookup.search_page_rows must be an integer between 1 and {MAX_TOOL_LIMIT}"
+        )
+    search_max_pages = table.get("search_max_pages", defaults.search_max_pages)
+    if (
+        isinstance(search_max_pages, bool)
+        or not isinstance(search_max_pages, int)
+        or not 1 <= search_max_pages <= 2
+    ):
+        raise ValueError("live_lookup.search_max_pages must be an integer between 1 and 2")
+    search_max_rows = table.get("search_max_rows", defaults.search_max_rows)
+    if (
+        isinstance(search_max_rows, bool)
+        or not isinstance(search_max_rows, int)
+        or not 1 <= search_max_rows <= 2 * MAX_TOOL_LIMIT
+    ):
+        raise ValueError(
+            f"live_lookup.search_max_rows must be an integer between 1 and {2 * MAX_TOOL_LIMIT}"
+        )
     return LiveLookupSettings(
         allow=allow,
+        search_allow=search_allow,
         dispatch_timeout_seconds=float(timeout),
         page_limit=page_limit,
+        search_page_rows=search_page_rows,
+        search_max_pages=search_max_pages,
+        search_max_rows=search_max_rows,
     )
 
 

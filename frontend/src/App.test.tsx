@@ -40,7 +40,12 @@ function installMockApi(
       return options.liveDisabled
         ? jsonResponse({ detail: "Not Found" }, 404)
         : jsonResponse(LIVE_BOARDS);
+    if (url.startsWith("/live/search-sources"))
+      return options.liveDisabled
+        ? jsonResponse({ detail: "Not Found" }, 404)
+        : jsonResponse(LIVE_SEARCH_SOURCES);
     if (url.startsWith("/live/lookup")) return liveLookupResponse();
+    if (url.startsWith("/live/search")) return liveSearchResponse();
     return jsonResponse({ detail: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -54,6 +59,62 @@ const LIVE_BOARDS = {
     { key: "lever-inpay-2", display_name: "Lever — Inpay", site_url: "https://jobs.lever.co/inpay-2" },
   ],
 };
+
+/** Synthetic live-search allowlist (M04F). */
+const LIVE_SEARCH_SOURCES = {
+  items: [
+    {
+      key: "careersdenmark",
+      display_name: "Careers Denmark (MCP)",
+      site_url: "https://careersdenmark.dk",
+    },
+  ],
+};
+
+let liveSearchCalls = 0;
+let liveSearchScript: ((call: number) => { body: unknown; status?: number }) | null = null;
+
+const LIVE_SEARCH_OK = {
+  status: "ok",
+  source: { key: "careersdenmark", name: "Careers Denmark (MCP)", url: "https://careersdenmark.dk" },
+  looked_up_at: "2026-12-04T12:00:00Z",
+  items: [
+    {
+      title: "Senior Platform Engineer (live search)",
+      employer_label: "Synthetic ApS",
+      upstream_source: "Synthetic ATS",
+      location_text: "Copenhagen",
+      work_mode: "unknown",
+      employment_type: "Full-time",
+      published_at: "2026-12-01",
+      listing_url: "https://employer.example/jobs/1",
+      apply_url: "https://employer.example/jobs/1",
+      area_label: "area",
+    },
+  ],
+  raw_rows: 1,
+  rows_returned: 1,
+  rejected_count: 0,
+  duplicate_count: 0,
+  filtered_count: 0,
+  pages_fetched: 1,
+  capped: false,
+  later_page_failed: false,
+  stop_reason: "exhausted",
+  error_kind: null,
+  retry_after_seconds: null,
+  accounted_attempts: 3,
+  http_requests: 3,
+  tool_calls: 1,
+  dispatched: true,
+};
+
+function liveSearchResponse() {
+  liveSearchCalls += 1;
+  const call = liveSearchCalls;
+  if (liveSearchScript) return jsonResponse(liveSearchScript(call).body, liveSearchScript(call).status ?? 200);
+  return jsonResponse(LIVE_SEARCH_OK);
+}
 
 let liveLookupCalls = 0;
 let liveLookupScript:
@@ -103,6 +164,8 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   liveLookupCalls = 0;
   liveLookupScript = null;
+  liveSearchCalls = 0;
+  liveSearchScript = null;
 });
 
 afterEach(() => {
@@ -499,7 +562,7 @@ describe("SourcesPanel", () => {
       expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
       expect(screen.getByText(/retry after about 120s/)).toBeInTheDocument();
       // a dispatched failure is accounted for, not refused
-      expect(screen.getByText(/dispatched and accounted for/)).toBeInTheDocument();
+      expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
       expect(
         await screen.findByText("The source returned no postings on this page."),
@@ -521,9 +584,9 @@ describe("SourcesPanel", () => {
         },
       });
       await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText(/Lookup refused before dispatch \(accounting_unavailable/)).toBeInTheDocument();
-      expect(screen.getByText(/No request was sent and nothing was charged/)).toBeInTheDocument();
-      expect(screen.queryByText(/dispatched and accounted for/)).not.toBeInTheDocument();
+      expect(await screen.findByText(/Lookup refused before any request \(accounting_unavailable/)).toBeInTheDocument();
+      expect(screen.getByText(/Nothing was sent or charged/)).toBeInTheDocument();
+      expect(screen.queryByText(/accounted for \(charged to the request ledger/)).not.toBeInTheDocument();
     });
 
     it("shows a refused (non-allowlisted) lookup as an error without keeping results", async () => {
@@ -697,6 +760,105 @@ describe("SourcesPanel", () => {
       } finally {
         nowSpy.mockRestore();
       }
+    });
+  });
+
+  describe("M04F Careers Denmark live search", () => {
+    function searchCalls(calls: string[]): string[] {
+      return calls.filter((c) => c === "/live/search"); // POST only, not the -sources list read
+    }
+
+    it("renders the search form and never dispatches a search on load or filter changes", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await waitFor(() => expect(calls).toContain("/live/search-sources"));
+      expect(screen.getByLabelText(/Job keywords/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Area")).toBeInTheDocument();
+      expect(screen.getByLabelText("Pages")).toBeInTheDocument();
+      expect(screen.getByText(/sent to Careers Denmark \(MCP\) only when you press Search/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await userEvent.type(screen.getByLabelText("Search text"), "python");
+      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+      expect(searchCalls(calls)).toEqual([]); // typing in the catalog filter never searches live
+      // the query term is not pushed into the URL
+      expect(window.location.search).not.toContain("live");
+    });
+
+    it("sends the query/area/pages only in the search POST body on Search and renders transient results", async () => {
+      const { calls, bodies } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "software engineer");
+      await userEvent.selectOptions(screen.getByLabelText("Area"), "denmark");
+      await userEvent.selectOptions(screen.getByLabelText("Pages"), "2");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      await waitFor(() => expect(searchCalls(calls).length).toBe(1));
+      const body = JSON.parse(bodies.at(-1) ?? "{}");
+      expect(body).toEqual({ source: "careersdenmark", query: "software engineer", area: "denmark", pages: 2 });
+      // the query never enters the URL
+      expect(window.location.search).toBe("");
+      // transient results: attribution, upstream source credit, accounting
+      expect(await screen.findByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+      expect(screen.getByText(/via Synthetic ATS/)).toBeInTheDocument();
+      const searchItem = screen
+        .getByText("Senior Platform Engineer (live search)")
+        .closest(".live-item") as HTMLElement;
+      expect(within(searchItem).getByText("Copenhagen area")).toBeInTheDocument();
+      expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
+      expect(screen.getByText(/1 shown of 1 raw/)).toBeInTheDocument();
+      expect(screen.getByText(/3 accounted attempts, 1 tool call, 3 HTTP requests/)).toBeInTheDocument();
+      expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
+      expect(screen.getByText(/posted 2026-12-01 \(upstream\)/)).toBeInTheDocument();
+      const link = screen.getByRole("link", { name: "Original listing" });
+      expect(link).toHaveAttribute("href", "https://employer.example/jobs/1");
+      // the saved catalog is still the persisted view below
+      expect(screen.getByText(/Local catalog — saved in your database/)).toBeInTheDocument();
+    });
+
+    it("shows the distinct search outcomes", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      const cases: Array<[Record<string, unknown>, RegExp]> = [
+        [{ status: "empty", items: [], raw_rows: 0, rows_returned: 0 }, /zero postings for this search/],
+        [{ status: "all_rejected", items: [], raw_rows: 4, rejected_count: 4, rows_returned: 0 }, /every row was rejected/],
+        [{ status: "filtered_empty", items: [], raw_rows: 2, filtered_count: 2, rows_returned: 0 }, /none match the selected area/],
+        [{ status: "cooldown", items: [], retry_after_seconds: 30, dispatched: false, accounted_attempts: 0 }, /Cooling down/],
+      ];
+      for (const [patch, expected] of cases) {
+        liveSearchScript = () => ({ body: { ...LIVE_SEARCH_OK, ...patch } });
+        await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+        await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+        expect(await screen.findByText(expected)).toBeInTheDocument();
+        // clear between cases
+        await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+        await waitFor(() => expect(screen.queryByText(expected)).not.toBeInTheDocument());
+        await userEvent.clear(screen.getByLabelText(/Job keywords/));
+      }
+    });
+
+    it("shows an accounted error distinctly from a refused one and clears results on navigation", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await screen.findByLabelText(/Job keywords/);
+      liveSearchScript = () => ({
+        body: { ...LIVE_SEARCH_OK, status: "error", items: [], error_kind: "throttled", retry_after_seconds: 90, dispatched: true },
+      });
+      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+      expect(await screen.findByText(/Search failed \(throttled/)).toBeInTheDocument();
+      expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
+      // in-app navigation clears the transient search results, no request sent
+      const n = searchCalls(calls).length;
+      await userEvent.click(screen.getByRole("button", { name: "Local" }));
+      await waitFor(() =>
+        expect(screen.queryByText(/Search failed \(throttled/)).not.toBeInTheDocument(),
+      );
+      expect(searchCalls(calls).length).toBe(n);
     });
   });
 });

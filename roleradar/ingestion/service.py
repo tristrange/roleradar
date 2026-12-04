@@ -83,6 +83,7 @@ from roleradar.domain import (
     ThrottledError,
     TransportError,
 )
+from roleradar.ingestion.embargo import EmbargoStore, embargo_scope
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.models import IngestionRun, RunOutcome, RunStatus
@@ -209,6 +210,19 @@ class IngestionService:
         self._request_groups = request_groups
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
         self._ledger = RequestLedger(engine, now=now)
+        self._embargo_store = EmbargoStore(engine, now=now)
+
+    def _embargo_wait(
+        self, host: str | None, groups: tuple[tuple[str, int, float, float], ...], source_key: str
+    ) -> float | None:
+        """M04F: seconds until the scope's durable provider embargo expires
+        (0 when none), or None when the store is unreadable (fail closed).
+        Raises nothing itself; SQLAlchemyError is caught by the caller."""
+        scope = embargo_scope(host, groups, source_key)
+        expiry = self._embargo_store.active_expiry(scope)
+        if expiry is None:
+            return 0.0
+        return max(0.0, (expiry - self._now()).total_seconds())
 
     def _groups_for_host(self, host: str | None) -> tuple[tuple[str, int, float, float], ...]:
         """Configured shared request groups containing `host`, as gate tuples."""
@@ -329,6 +343,7 @@ class IngestionService:
         # request groups the called host belongs to (zero effect on refused
         # runs).
         host = host_of_url(source_config.base_url)
+        groups = self._groups_for_host(host)
         install_pacing_hooks(
             provider,
             ledger=self._ledger,
@@ -337,8 +352,28 @@ class IngestionService:
             window_seconds=source_config.request_window_seconds,
             host=host,
             now=self._now,
-            groups=self._groups_for_host(host),
+            groups=groups,
         )
+        # M04F: a durable provider-enforced embargo (Retry-After) on the
+        # scope (shared request group, else host, else source) is checked
+        # here under the same writer lock on every ingestion path, exactly
+        # like on the live lookup/search paths and the probe diagnostic: an
+        # active embargo refuses the run with zero requests (sanitized).
+        # A store failure fails closed the same way.
+        try:
+            embargo_wait = self._embargo_wait(host, groups, source_config.source_key)
+        except SQLAlchemyError:
+            embargo_wait = None
+        if embargo_wait is None:
+            raise SourceCadenceError(
+                f"source {source_config.source_key!r}: request accounting is unavailable "
+                "(embargo store); no requests were made"
+            )
+        if embargo_wait > 0:
+            raise SourceCadenceError(
+                f"source {source_config.source_key!r}: provider embargo active for about "
+                f"{int(embargo_wait)}s more; no requests were made"
+            )
         set_matching = getattr(provider, "set_matching", None)
         if callable(set_matching):
             set_matching(self._matching)

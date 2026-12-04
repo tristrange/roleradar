@@ -1,0 +1,230 @@
+# M04F completion report — Careers Denmark interactive live search — 2026-12-04 UTC
+
+Implementation branch: `docs/m04f-careers-denmark-live-search`, base `a110a7f` (main
+with M04E + focused closeout). Brief: [04f-careers-denmark-live-search.md](04f-careers-denmark-live-search.md).
+Decision: [ADR 0007](../decisions/0007-source-use-by-acquisition-mode.md) (mode C).
+Source register: [SOURCES.md](../SOURCES.md) Careers Denmark MCP entry (M04F paragraph added).
+For Codex review; **not merged** — the owner authorizes merge/deployment/rollout.
+
+## 1. What was implemented
+
+**Dashboard flow (mode C, ADR 0007).** One loopback search POST for the
+server-approved `careersdenmark` source and the exact endpoint
+`https://careersdenmark.dk/api/mcp`, beside the existing Lever board action:
+`GET /live/search-sources` (server-resolved allowlist) and `POST /live/search`
+(`{source, query, area, pages}`), both `Cache-Control: no-store` + the M04E
+local-origin guard. Live approval stays distinct from
+`[sources.careersdenmark].enabled = false` (ingest/scheduler still make zero
+requests — verified, exit 2). Config validation (`[live_lookup].search_allow`)
+pins the search source's `base_url` to exactly the approved endpoint and
+validates the search bounds. The form (keyword term 1–120 chars trimmed, area
+choice, 1–2 pages) lives in the existing live lookup area beside the board
+buttons; the term is sent only on Search, never on load/filter/navigation, and
+never enters the URL, browser storage, SDK logs (the `mcp` logger is raised to
+CRITICAL for the action) or durable data. Copenhagen area sends the documented
+upstream `region=Hovedstaden` and applies the editable `[area]` municipality
+list to workplace evidence; broader Danish discovery sends no region, excludes
+only explicit geographic mismatches (word-bounded non-DK tokens) and labels
+unresolved rows. Work mode, Denmark eligibility, employment type and seniority
+show as unknown when the source gives no evidence; a regional hit, Danish
+address or bare `Remote` leaves remote eligibility unknown.
+
+**MCP session reuse, no LLM.** `roleradar/providers/careersdenmark.py` keeps
+the SDK session, argument mapping and result parser; one action initializes
+once and calls `search_jobs` via the SDK's public `send_request("tools/call")`
+(the pinned SDK 2.3.0's `call_tool` would otherwise issue a `tools/list` POST —
+verified at the transport boundary). Default 1 page, owner-selectable 2, cap
+10 rows/page and 20/action; a valid opaque `next_cursor` is followed only
+within the action with the same arguments; stops at exhaustion, empty page,
+malformed/repeated cursor, repeated page or a bound; in-memory dedupe by
+provider namespace + ID; capped results and later-page failures are reported.
+No tool discovery, details, filter refresh, prefetch or retry.
+
+**Transport bound (pinned SDK tested).** `AccountingMcpTransport` wraps the
+SDK's httpx2 client: only POSTs to the exact pinned endpoint are transmitted;
+the SDK's background GET stream and DELETE termination are refused before
+transmission at zero cost; redirects are never followed; per-action caps are
+≤4 physical HTTP attempts, 3 MiB aggregate decoded bytes and the 10 s
+wall-clock action deadline (enforced during pacing, between chunks and at
+cleanup); session, client and writer lock are released on success/timeout/
+cancellation. 2 s spacing and the shared host quota of ≤2,000 attempts per
+rolling 24 h are enforced via the new `careersdenmark-mcp` request group
+(charging every physical attempt also keeps RoleRadar under 60 tool
+calls/minute). Outcomes are sanitized kinds only.
+
+**Attribution and links.** Careers Denmark plus the row's upstream `source`
+are credited; the upstream posting date is shown separately from the
+observation time; the unchanged `original_url` is offered only when it
+validates as a safe public HTTPS non-aggregator listing link (missing/unsafe/
+generic → non-actionable, no apply action, never fetched during search).
+Excerpts, contact fields and raw payloads are dropped at the mapping boundary.
+The transient normalization (`LiveSearchItem`, same display-field family as the
+catalog read projection plus provenance) is reusable for future deterministic
+ranking where permitted.
+
+### The four mandatory review corrections (all implemented, none deferred)
+
+1. **Restart-safe Retry-After embargoes.** New `live_embargoes` table
+   (migration `0007_live_embargoes`) storing ONLY the scope key (request group
+   / host / source) and the absolute UTC expiry. Valid `Retry-After` seconds
+   and HTTP-dates are honored; the latest active expiry is preserved; the
+   scope is checked under the same writer lock on every path sharing it (board
+   lookup, live search, ingestion preflight, `probe-mcp`); store failures fail
+   closed. A failed embargo WRITE is held in memory plus a pending-recovery
+   write retried on every later locked path (fail closed until it lands), so a
+   restart cannot reopen an unresolved embargo. Proven with a fresh service
+   instance: a longer embargo still applies after the normal 2 s interval has
+   passed, and attempts resume at expiry.
+2. **Distinct outcomes.** `empty` is reserved for a validated response with
+   zero raw postings; `all_rejected` (raw rows, all rejected), `partial`
+   (accepted + rejected), and `filtered_empty` (accepted but the owner's local
+   area filter displayed none) are distinct, with counts and sanitized
+   reasons. Lever's board lookup keeps its `ok`/`empty` vocabulary plus
+   `all_rejected`; the full M04E regression suite passes unchanged in behavior.
+3. **Accurate request-accounting terminology and behavior.** Every physical
+   outbound attempt — MCP initialization, the initialized notification, each
+   tool POST — is charged to the ledger immediately before transmission;
+   failures before recording cost zero. Outcomes report `accounted_attempts`
+   (ledger-charged), `http_requests` (observed at the transport) and
+   `tool_calls` (logical `search_jobs` calls) separately; `dispatched` is
+   retained only as the compatibility flag "at least one attempt was
+   accounted for", and the Lever UI copy/docs now say "accounted for (charged
+   to the request ledger)" instead of "dispatched". Live-service reliance on
+   private `_gate` access is removed — the flag comes from the public
+   `provider_accounting()` contract — and an adapter without accounting
+   reports zero (no assumed charge). `probe-mcp` no longer bypasses the
+   boundary: it runs under the writer lock, honors the durable embargo and
+   shared pacing (exit 3, zero requests when refused), charges every attempt,
+   and prints aggregate-only output (no IDs/titles/cursors).
+4. **Explicit, testable accounting contract for every live adapter.**
+   `ProviderAccounting` (`attempts_recorded()` / `last_attempt_recorded()`)
+   exposed via a public `accounting` attribute on both live adapters (Lever's
+   gate view and the MCP transport accounting); `provider_accounting()`
+   returns None for adapters without accounting.
+
+## 2. Verification (exact commands and results, 2026-12-04 UTC)
+
+Backend (repo root; disposable migrated PostgreSQL 17,
+`ROLERADAR_TEST_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_verify`,
+dropped afterwards):
+
+- `uv run ruff format --check` → 148 files already formatted, clean.
+- `uv run ruff check` → All checks passed.
+- `uv run mypy` → Success: no issues found in 46 source files (strict).
+- `uv run alembic upgrade head` on a fresh disposable DB → at head
+  (`0007_live_embargoes`); the M04A migration test's head assertion updated.
+- `uv run pytest -p no:warnings --ignore="tests/test_m03c_availability 2.py"
+  --ignore="tests/test_m03c_failures 2.py" --ignore="tests/test_m03c_ops 2.py"
+  --ignore="tests/test_m03c_report 2.py"` → **508 passed, 0 failed**
+  (464 baseline + 44 new). The four untracked stale duplicate files were
+  excluded from the selection without removing them (pre-existing).
+  New coverage (`tests/test_m04f_transport.py`, `test_m04f_live_search.py`,
+  `test_m04f_embargo.py`, plus updated `test_providers_careersdenmark.py`):
+  the pinned SDK driven through the accounting transport against a mock
+  JSON-RPC server — exact HTTP attempts per action (initialize + initialized
+  + one POST per page; no `tools/list`), blocked SDK side requests (GET/DELETE/
+  off-endpoint/5th attempt) refused at zero cost, no redirects, 429 with
+  Retry-After seconds and HTTP-date, 3 MiB aggregate cap, deadline before
+  charge and slow-drip during read, charge failure = closed gate with zero
+  transmission; search guards (empty/malformed/repeated cursor, repeated page,
+  row bound, page limit, later-page failure reported with earlier pages kept,
+  cross-page dedupe); service-level allowlist/validation refusals with zero
+  requests, region narrowing, area filter, geography false positives, unsafe
+  and generic links non-actionable, upstream attribution, distinct outcomes,
+  cooldown/busy, durable embargo across a fresh instance with resume at
+  expiry, longer-embargo preservation, write-failure recovery, ledger failures
+  before and after a charge, ingest embargo preflight, probe-mcp sharing the
+  boundary (aggregate-only, refused under embargo), config validation, and
+  zero durable provider-content writes (full-table before/after diff + marker
+  scans of every table and captured logs — only `provider_requests` changes).
+  Lever regression: `tests/test_m04e_live.py` + `test_m04e_lever.py` all pass.
+
+Frontend (`frontend/`): `tsc --noEmit` clean; `vitest run` → **35 passed**
+(31 existing + 4 new M04F search tests: no dispatch on load/filter, query only
+in the POST body and never in the URL, transient rendering with attribution
+and separate accounting counts, distinct outcome messages, navigation clears);
+`vite build` succeeded.
+
+Running-app smoke with a mocked MCP transport (real config load → real engine
+→ `build_live_lookup_service` → `create_app`, disposable migrated DB
+`roleradar_m04f_smoke`, dropped afterwards): all endpoints no-store; search
+returned `partial` (5 raw / 1 shown / 1 rejected / 3 filtered), 4 accounted
+attempts for 2 pages with `region=Hovedstaden` + cursor on the followed page;
+cooldown sent zero requests; 403/404/422/cross-origin refusals with zero
+requests; read routes zero requests; DB after: only `provider_requests`
+changed; marker scan clean; `ingest --source careersdenmark` still exit 2.
+
+**Bounded live smoke (owner-approved in session, 2026-12-04 UTC; disposable
+migrated DB `roleradar_m04f_live`, dropped afterwards; scheduler stopped;
+aggregates only — real postings/IDs/URLs never printed, logged or persisted):**
+
+- Search 1 — Copenhagen area (`region=Hovedstaden`), 1 page: `ok`,
+  **10 raw rows, 9 shown (all Copenhagen-area), 1 filtered, 0 rejected,
+  0 duplicates, capped (full page — more may exist)**; 9/9 rows with a
+  validated actionable original HTTPS listing link; unknowns across shown
+  rows: work mode unknown 9/9, employment type absent 9/9, upstream source
+  present 9/9, posted date present 9/9. Wall time to usable results **4.52 s**.
+- Search 2 — broader Denmark, 2 pages: `ok`, **20 raw rows (row bound),
+  18 shown, 2 filtered (explicit non-DK geography), 0 rejected, 0 duplicates,
+  capped**; area labels: 12 area / 5 Denmark / 1 unresolved; 18/18 actionable
+  links. Wall time to usable results **6.34 s**.
+- Request accounting: exactly **7 HTTP attempts** (3 + 4: initialize +
+  initialized notification + search POSTs), **3 `search_jobs` tool calls**,
+  **7 accounted attempts** — each charged exactly once to the
+  `careersdenmark-mcp` group (host `careersdenmark.dk`); 2 s shared spacing
+  respected (an immediate second submission correctly answered `cooldown`
+  with zero dispatch in the first attempt of the run). Within the approved
+  bounds (≤2 searches, ≤3 tool calls, ≤7 HTTP attempts). No throttle or error
+  occurred; `live_embargoes` stayed empty.
+- Overlap (in-memory, exact posting-level evidence only): 19 distinct returned
+  listing URLs, **5 exact matches** against the retained catalog (1,829
+  occurrences, read-only). Unresolved overlap and denominators: single-action
+  samples; no cross-page/cross-source identity beyond exact URL equality was
+  claimed.
+- Zero durable provider-content writes: full-table before/after diff changed
+  only `provider_requests` (7 rows); a scan of every table for every observed
+  title/URL found **0 leaks**; `source_occurrences`, `ingestion_runs`,
+  `vacancies`, `board_bindings` and all match tables unchanged.
+- Yield caveat: a 2-action sample establishes protocol behavior and bounded
+  Danish yield (9 Copenhagen-area actionable rows for a "software engineer"
+  query on one page); relevance and marginal yield remain inconclusive at this
+  sample size.
+
+## 3. Status distinctions
+
+*implemented* — Careers Denmark mode-C search, transport bound, durable
+embargo, accounting contract, outcome distinctions, frontend, tests, docs;
+*live-verified* — bounded smoke above (owner-approved in session); *persisted*
+— no provider content anywhere, only allowlisted `provider_requests` rows (and
+the sanitized `live_embargoes` row when a throttle occurs); *lookup-only* —
+`careersdenmark` state unchanged, `enabled = false`, scheduled acquisition
+still gated on the written permission resolution; Lever boards unchanged
+(`lever-veo`, `lever-inpay-2` mode C as in M04E; SEB still rejected).
+
+## 4. Out of scope (respected)
+
+No merge; no scheduler start or change; no persistent caching (mode B); no
+catalog writes, save actions, matches or closure evidence from live results; no
+employer/provider outreach; no other ATS adapters; no M06A work on this branch;
+no full-text retention (excerpts never mapped). Real postings and IDs kept out
+of Git, logs and this report.
+
+## 5. Rollback
+
+Remove `careersdenmark` from `[live_lookup].search_allow` (the search routes
+disappear; board lookup unaffected), and/or `uv run alembic downgrade -1` to
+drop `live_embargoes`. No data rollback is needed because nothing
+provider-derived is persisted.
+
+## 6. Remaining gates
+
+1. Codex review of this branch; owner merge/rollout authorization (separate).
+2. Careers Denmark mode A/B remain unestablished — the written permission
+   resolution in [SOURCES.md](../SOURCES.md) is still open (ask
+   `hello@careersdenmark.dk` about machine cadence, client field/TTL rights,
+   upstream rights and takedown delivery before any cache or catalog use).
+3. Live yield at this sample size is inconclusive beyond protocol behavior;
+   a larger owner-approved sample would be needed to measure marginal
+   relevant yield vs the retained catalog.
+4. The cross-page overlap metric export for multi-page Lever acquisition
+   remains deferred (M04E gate), unchanged.

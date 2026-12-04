@@ -1,0 +1,329 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, searchLive } from "../api";
+import { formatDateTime, safeUrl, workModeLabel } from "../format";
+import { Loading } from "./Status";
+import type { LiveSearchArea, LiveSearchResult, LiveSearchSource } from "../types";
+
+/** Maximum UI lifetime of one live search result set (M04F brief), as an
+ * ABSOLUTE deadline (epoch ms) — same rule as the board lookup: expiry is
+ * re-checked on `pageshow` (BFCache restore) and `visibilitychange` (wake),
+ * and expired results are never rendered. */
+const UI_LIFETIME_MS = 15 * 60 * 1000;
+
+const QUERY_MAX = 120;
+
+interface SearchState {
+  sourceKey: string;
+  result: LiveSearchResult;
+  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS at search time). */
+  expiresAt: number;
+}
+
+/**
+ * M04F Careers Denmark live search (ADR 0007 C): a compact form in the live
+ * lookup area. The keyword term is sent to Careers Denmark ONLY when Search
+ * is pressed (never on load, filter or navigation); the query, cursors,
+ * results and session IDs stay in component state — never in the URL,
+ * browser storage or any request other than the search POST itself.
+ *
+ * Results are transient: cleared on ANY in-app navigation, history
+ * traversal, reload, explicit clear, a superseding search, or at the absolute
+ * 15-minute deadline (enforced across wake and BFCache restores). When the
+ * backend has no search allowlist, `/live/search-sources` 404s and the form
+ * is hidden — a disabled capability is a normal state, not an error.
+ */
+export function LiveSearchPanel({
+  params,
+  sources,
+}: {
+  params: URLSearchParams;
+  /** Server-resolved search allowlist (fetched by the parent panel). */
+  sources: LiveSearchSource[];
+}) {
+  const [query, setQuery] = useState("");
+  const [area, setArea] = useState<LiveSearchArea>("copenhagen");
+  const [pages, setPages] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState<SearchState | null>(null);
+  const seq = useRef(0);
+  const lifetimeTimer = useRef<number | null>(null);
+  const searchRef = useRef<SearchState | null>(null);
+
+  const clear = useCallback(() => {
+    seq.current += 1; // invalidate any in-flight response (late-response guard)
+    setSearch(null);
+    setError(null);
+    if (lifetimeTimer.current !== null) {
+      window.clearTimeout(lifetimeTimer.current);
+      lifetimeTimer.current = null;
+    }
+  }, []);
+
+  // Clear on ANY navigation (fresh `params` on every pushState and popstate),
+  // on reload (component state), explicit clear, or a superseding search.
+  useEffect(() => {
+    clear();
+  }, [params, clear]);
+
+  useEffect(() => {
+    searchRef.current = search;
+  }, [search]);
+
+  // Absolute-deadline re-check on page restoration and wake.
+  useEffect(() => {
+    const recheckDeadline = () => {
+      const current = searchRef.current;
+      if (current !== null && Date.now() >= current.expiresAt) clear();
+    };
+    window.addEventListener("pageshow", recheckDeadline);
+    document.addEventListener("visibilitychange", recheckDeadline);
+    return () => {
+      window.removeEventListener("pageshow", recheckDeadline);
+      document.removeEventListener("visibilitychange", recheckDeadline);
+    };
+  }, [clear]);
+
+  // UI lifetime timer armed against the absolute deadline.
+  useEffect(() => {
+    if (!search) return;
+    const remaining = search.expiresAt - Date.now();
+    if (remaining <= 0) {
+      setSearch(null);
+      return;
+    }
+    lifetimeTimer.current = window.setTimeout(() => setSearch(null), remaining);
+    return () => {
+      if (lifetimeTimer.current !== null) window.clearTimeout(lifetimeTimer.current);
+      lifetimeTimer.current = null;
+    };
+  }, [search]);
+
+  const onSearch = async (sourceKey: string) => {
+    const term = query.trim();
+    if (!term || term.length > QUERY_MAX || busy) return;
+    const my = ++seq.current;
+    // A superseding search clears the previous result set IMMEDIATELY.
+    setSearch(null);
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await searchLive({ source: sourceKey, query: term, area, pages });
+      if (my !== seq.current) return; // cleared or superseded meanwhile
+      setSearch({ sourceKey, result, expiresAt: Date.now() + UI_LIFETIME_MS });
+    } catch (err) {
+      if (my !== seq.current) return;
+      const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);
+      const refused =
+        err instanceof ApiError && (err.status === 403 || err.status === 404 || err.status === 422);
+      setError(
+        `Live search request failed (${detail}).${
+          refused ? " Refused before any request — nothing was sent or charged." : ""
+        } Nothing was kept.`,
+      );
+      setSearch(null);
+    } finally {
+      if (my === seq.current) setBusy(false);
+    }
+  };
+
+  // Live-search surface disabled (no allowlist): render nothing.
+  if (sources.length === 0) return null;
+
+  // Render guard: an expired result set is never displayed.
+  const visible = search !== null && Date.now() < search.expiresAt ? search : null;
+
+  return (
+    <div className="live-search" aria-label="Careers Denmark live search">
+      <form
+        className="live-search-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void onSearch(sources[0].key);
+        }}
+      >
+          <label className="live-search-label" htmlFor="live-search-query">
+            Job keywords
+            <span className="live-search-hint">
+              {" "}
+              — sent to {sources[0].display_name} only when you press Search; not stored
+            </span>
+          </label>
+          <input
+            id="live-search-query"
+            className="live-search-input"
+            type="text"
+            value={query}
+            maxLength={QUERY_MAX}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="e.g. software engineer"
+            autoComplete="off"
+          />
+          <label className="live-search-label" htmlFor="live-search-area">
+            Area
+          </label>
+          <select
+            id="live-search-area"
+            className="live-search-input"
+            value={area}
+            onChange={(e) => setArea(e.target.value as LiveSearchArea)}
+          >
+            <option value="copenhagen">Copenhagen area</option>
+            <option value="denmark">Broader Denmark</option>
+          </select>
+          <label className="live-search-label" htmlFor="live-search-pages">
+            Pages
+          </label>
+          <select
+            id="live-search-pages"
+            className="live-search-input"
+            value={pages}
+            onChange={(e) => setPages(Number(e.target.value))}
+          >
+            <option value={1}>1 page</option>
+            <option value={2}>2 pages</option>
+          </select>
+          <button type="submit" className="tab" disabled={busy || !query.trim()}>
+            {busy ? "Searching…" : `Search ${sources[0].display_name} now`}
+          </button>
+          {visible && (
+            <button type="button" className="tab" onClick={clear}>
+              Clear live results
+            </button>
+          )}
+      </form>
+      {busy && <Loading label="Searching Careers Denmark (one bounded request)…" />}
+      {error && (
+        <div className="state state-error" role="alert">
+          {error}
+        </div>
+      )}
+      {visible && <SearchResults state={visible} />}
+    </div>
+  );
+}
+
+function areaLabel(label: string): string {
+  if (label === "area") return "Copenhagen area";
+  if (label === "denmark") return "Denmark";
+  return "workplace unresolved";
+}
+
+function SearchResults({ state }: { state: SearchState }) {
+  const r = state.result;
+  const sourceUrl = safeUrl(r.source.url);
+  return (
+    <div className="live-results" aria-live="polite">
+      <p className="live-meta">
+        Live results from{" "}
+        {sourceUrl ? (
+          <a href={sourceUrl} target="_blank" rel="noreferrer noopener">
+            {r.source.name}
+          </a>
+        ) : (
+          r.source.name
+        )}{" "}
+        ({r.source.key}) · looked up {r.looked_up_at ? formatDateTime(r.looked_up_at) : "—"} ·{" "}
+        {r.rows_returned} shown of {r.raw_rows} raw
+        {r.rejected_count > 0 ? `, ${r.rejected_count} rejected` : ""}
+        {r.duplicate_count > 0 ? `, ${r.duplicate_count} duplicates` : ""}
+        {r.filtered_count > 0 ? `, ${r.filtered_count} outside the selected area` : ""}
+        {" · "}
+        {r.pages_fetched} page{r.pages_fetched === 1 ? "" : "s"}
+        {r.capped ? " · capped (more may exist)" : ""}
+        {r.later_page_failed ? " · a later page failed" : ""} · transient, not saved ·{" "}
+        {r.accounted_attempts} accounted attempt{r.accounted_attempts === 1 ? "" : "s"},{" "}
+        {r.tool_calls} tool call{r.tool_calls === 1 ? "" : "s"}, {r.http_requests} HTTP request
+        {r.http_requests === 1 ? "" : "s"}
+      </p>
+      {r.status === "cooldown" && (
+        <p className="state state-empty">
+          Cooling down: shared pacing or a provider embargo needs about{" "}
+          {Math.max(1, Math.ceil(r.retry_after_seconds ?? 0))}s more. No request was sent or
+          charged.
+        </p>
+      )}
+      {r.status === "busy" && (
+        <p className="state state-empty">
+          Another lookup or an ingestion pass is running right now. No request was sent.
+        </p>
+      )}
+      {r.status === "error" && (
+        <p className="state state-error" role="alert">
+          {r.dispatched ? (
+            <>
+              Search failed ({r.error_kind ?? "error"}
+              {r.retry_after_seconds != null
+                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                : ""}
+              ). The attempt was accounted for (charged to the request ledger); no results are kept.
+            </>
+          ) : (
+            <>
+              Search refused before any request ({r.error_kind ?? "error"}
+              {r.retry_after_seconds != null
+                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                : ""}
+              ). Nothing was sent or charged; no results are kept.
+            </>
+          )}
+        </p>
+      )}
+      {r.status === "empty" && (
+        <p className="state state-empty">The source returned zero postings for this search.</p>
+      )}
+      {r.status === "all_rejected" && (
+        <p className="state state-empty">
+          The source returned {r.raw_rows} row{r.raw_rows === 1 ? "" : "s"} but every row was
+          rejected during validation. No results are kept.
+        </p>
+      )}
+      {r.status === "filtered_empty" && (
+        <p className="state state-empty">
+          {r.raw_rows} row{r.raw_rows === 1 ? "" : "s"} came back, but none match the selected area
+          (or are not explicit geographic mismatches). Nothing to show.
+        </p>
+      )}
+      {(r.status === "ok" || r.status === "partial") && (
+        <ul className="live-list">
+          {r.items.map((item, index) => {
+            const listing = safeUrl(item.listing_url);
+            const apply = safeUrl(item.apply_url);
+            return (
+              <li key={index} className="live-item">
+                <div className="live-title">{item.title}</div>
+                <div className="live-detail">
+                  {item.employer_label ?? r.source.name}
+                  {item.upstream_source ? ` · via ${item.upstream_source}` : ""} ·{" "}
+                  {item.location_text ?? "workplace unknown"}{" "}
+                  <span className="badge badge-unknown">{areaLabel(item.area_label)}</span>{" "}
+                  <span className={`badge badge-mode-${item.work_mode}`}>
+                    {workModeLabel(item.work_mode)}
+                  </span>{" "}
+                  {item.employment_type && (
+                    <span className="badge badge-unknown">{item.employment_type}</span>
+                  )}
+                  {item.published_at && (
+                    <span> · posted {item.published_at.slice(0, 10)} (upstream)</span>
+                  )}
+                </div>
+                {listing && (
+                  <div className="live-links">
+                    <a href={listing} target="_blank" rel="noreferrer noopener">
+                      Original listing
+                    </a>
+                    {apply && apply !== listing && (
+                      <a href={apply} target="_blank" rel="noreferrer noopener">
+                        Apply on the source site
+                      </a>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

@@ -56,7 +56,9 @@ import argparse
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 
@@ -529,11 +531,12 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     from roleradar.db import make_session_factory
 
     engine = make_engine(config.database.url)
-    # M04E: the reviewed mode-C live lookup surface is served only when the
-    # [live_lookup] allowlist is non-empty; it stays fully independent of
-    # per-source `enabled` (ingest/scheduler gating is unchanged).
+    # M04E/M04F: the reviewed mode-C live surface (board lookups and the
+    # Careers Denmark search) is served only when the [live_lookup] allowlists
+    # are non-empty; it stays fully independent of per-source `enabled`
+    # (ingest/scheduler gating is unchanged).
     live_service = None
-    if config.live_lookup.allow:
+    if config.live_lookup.allow or config.live_lookup.search_allow:
         from roleradar.live.service import build_live_lookup_service
 
         live_service = build_live_lookup_service(config, engine)
@@ -547,14 +550,17 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port
     serving_ui = args.static_dir.is_dir()
+    live_note = ""
+    if live_service is not None:
+        live_note = f" with live lookup for {len(live_service.boards())} allowlisted board(s)" + (
+            f" and search for {len(live_service.search_sources())} allowlisted source(s)"
+            if live_service.search_sources()
+            else ""
+        )
     print(
         f"serving read-only API on http://{host}:{port} (loopback only)"
         + (" with dashboard at /" if serving_ui else "")
-        + (
-            f" with live lookup for {len(live_service.boards())} allowlisted board(s)"
-            if live_service is not None
-            else ""
-        )
+        + live_note
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
@@ -697,9 +703,14 @@ def _cmd_matches(config: Config, args: argparse.Namespace) -> int:
 
 
 def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
-    """Scripted no-LLM MCP probe: initialize, tools/list, search_jobs pages.
+    """Scripted no-LLM MCP probe: initialize, search_jobs pages.
 
     Lookup-only by design: nothing is persisted and no run is recorded.
+    M04F: the diagnostic may NOT bypass pacing or embargoes — it runs under
+    the same writer lock and shares the request boundary (ledger pacing,
+    durable Retry-After embargo, per-attempt accounting) with the live
+    search, and prints AGGREGATE-ONLY output (counts, never IDs/titles/
+    cursors). Refused probes (busy/embargo/cooldown) send zero requests.
     """
     try:
         source_config = config.source(args.source)
@@ -713,16 +724,111 @@ def _cmd_probe_mcp(config: Config, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    from roleradar.providers.careersdenmark import probe_mcp
 
+    import httpx2
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from roleradar.ingestion.embargo import EmbargoStore
+    from roleradar.ingestion.ledger import RequestLedger, host_of_url
+    from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
+    from roleradar.live.mcp import McpLiveBoundary
+    from roleradar.providers.careersdenmark import (
+        McpTransportAccounting,
+        probe_mcp,
+    )
+
+    engine = make_engine(config.database.url)
     try:
-        report = probe_mcp(source_config, max_pages=max(1, args.max_pages))
-    except Exception as exc:  # CLI boundary reports cleanly, never a traceback
-        print(f"error: probe failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    for line in report:
-        print(line)
-    return 0
+        now = lambda: datetime.now(UTC)  # noqa: E731
+        ledger = RequestLedger(engine, now=now)
+        embargo = EmbargoStore(engine, now=now)
+        host = host_of_url(source_config.base_url)
+        groups = tuple(
+            (
+                g.name,
+                g.max_requests_in_window,
+                g.request_window_seconds,
+                g.min_request_interval_seconds,
+            )
+            for g in config.groups_for_host(host)
+        )
+        try:
+            with IngestionLock(engine):
+                boundary = McpLiveBoundary(
+                    ledger=ledger,
+                    embargo=embargo,
+                    source_key=source_config.source_key,
+                    host=host,
+                    endpoint_url=source_config.base_url,
+                    groups=groups,
+                    min_interval_seconds=source_config.min_request_interval_seconds,
+                    window_cap=source_config.max_requests_in_window,
+                    window_seconds=source_config.request_window_seconds,
+                    now=now,
+                    sleep=time.sleep,
+                )
+                try:
+                    wait = boundary.embargo_wait()
+                except SQLAlchemyError:
+                    wait = None
+                if wait is None:
+                    print("probe refused: request accounting unavailable; no requests were made")
+                    return 3
+                if wait > 0:
+                    print(
+                        f"probe refused: provider embargo on scope {boundary.scope_key!r} "
+                        f"for about {int(wait)}s more; no requests were made"
+                    )
+                    return 3
+                try:
+                    pacing = boundary.pacing_wait()
+                except SQLAlchemyError:
+                    print("probe refused: request accounting unavailable; no requests were made")
+                    return 3
+                if pacing > 0:
+                    print(
+                        f"probe refused: shared pacing needs about {int(pacing)}s more; "
+                        "no requests were made"
+                    )
+                    return 3
+                accounting = McpTransportAccounting()
+                cap = min(config.live_lookup.dispatch_timeout_seconds, 60.0)
+                timeout = httpx2.Timeout(
+                    min(config.http.read_timeout_seconds, cap),
+                    connect=min(config.http.connect_timeout_seconds, cap),
+                )
+                client = boundary.build_http_client(
+                    accounting,
+                    timeout=timeout,
+                    remaining_budget=lambda: cap,
+                )
+                report = probe_mcp(
+                    source_config,
+                    max_pages=max(1, args.max_pages),
+                    http_client=client,
+                    accounting=accounting,
+                )
+                for line in report:
+                    print(line)
+                print(
+                    "accounting: "
+                    f"accounted_attempts={accounting.attempts_recorded()} "
+                    f"http_requests={accounting.http_requests} "
+                    f"tool_calls={accounting.tool_calls} "
+                    f"blocked_side_requests={accounting.blocked_side_requests}"
+                )
+                return 0
+        except LockBusyError:
+            print("probe refused: another writer holds the lock; no requests were made")
+            return 3
+        except InfrastructureError:
+            print("probe refused: request accounting unavailable; no requests were made")
+            return 3
+        except Exception as exc:  # CLI boundary reports cleanly, never a traceback
+            print(f"error: probe failed: {type(exc).__name__}", file=sys.stderr)
+            return 1
+    finally:
+        engine.dispose()
 
 
 def _cmd_boards(config: Config, args: argparse.Namespace) -> int:

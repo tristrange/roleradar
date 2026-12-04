@@ -208,7 +208,7 @@ export interface LiveLookupItem {
 }
 
 export interface LiveLookupResult {
-  // "ok" | "empty" | "error" | "cooldown" | "busy"
+  // "ok" | "empty" | "all_rejected" | "error" | "cooldown" | "busy"
   status: string;
   source: ProviderCredit;
   looked_up_at: string | null;
@@ -219,8 +219,67 @@ export interface LiveLookupResult {
   bounded: boolean;
   error_kind: string | null;
   retry_after_seconds: number | null;
-  // True = the attempt was dispatched and charged to the shared request
-  // ledger once; False = refused before dispatch with zero requests
-  // (cooldown, busy, accounting_unavailable, binding_conflict).
+  // Compatibility flag: True = at least one physical attempt was ACCOUNTED
+  // for (charged to the shared request ledger); False = refused with zero
+  // requests (cooldown, busy, accounting_unavailable, binding_conflict).
+  dispatched: boolean;
+  // Request accounting, reported separately: ledger-charged physical
+  // attempts, observed HTTP requests, logical MCP tool calls.
+  accounted_attempts: number;
+  http_requests: number;
+  tool_calls: number;
+}
+
+// --- M04F Careers Denmark live search (transient, ADR 0007 C) ---------------
+// Mirror of the /live/search* endpoints. Same transient rules: no-store,
+// component state only; the query never enters the URL or browser storage.
+
+export interface LiveSearchSource {
+  key: string;
+  display_name: string;
+  site_url: string;
+}
+
+export interface LiveSearchSourceList {
+  items: LiveSearchSource[];
+}
+
+export type LiveSearchArea = "copenhagen" | "denmark";
+
+export interface LiveSearchItem {
+  title: string;
+  employer_label: string | null;
+  upstream_source: string | null;
+  location_text: string | null;
+  work_mode: WorkMode;
+  employment_type: string | null;
+  // Upstream posting date (day precision), separate from the observation time.
+  published_at: string | null;
+  listing_url: string | null;
+  apply_url: string | null;
+  // "area" | "denmark" | "unresolved"
+  area_label: string;
+}
+
+export interface LiveSearchResult {
+  // "ok" | "partial" | "empty" | "all_rejected" | "filtered_empty" | "error" | "cooldown" | "busy"
+  status: string;
+  source: ProviderCredit;
+  looked_up_at: string | null;
+  items: LiveSearchItem[];
+  raw_rows: number;
+  rows_returned: number;
+  rejected_count: number;
+  duplicate_count: number;
+  filtered_count: number;
+  pages_fetched: number;
+  capped: boolean;
+  later_page_failed: boolean;
+  stop_reason: string | null;
+  error_kind: string | null;
+  retry_after_seconds: number | null;
+  accounted_attempts: number;
+  http_requests: number;
+  tool_calls: number;
   dispatched: boolean;
 }

@@ -280,19 +280,23 @@ class LiveLookupItem(BaseModel):
 class LiveLookupResult(BaseModel):
     """One bounded lookup outcome.
 
-    `status`: "ok" (page fetched; see items/rejected_count/bounded), "empty"
-    (well-formed page, no accepted rows), "error" (sanitized `error_kind`
-    only — never messages, payloads, IDs or raw exceptions), "cooldown"
-    (pacing or provider embargo; zero dispatch; sanitized
-    `retry_after_seconds`), "busy" (another writer holds the shared lock).
+    `status`: "ok" (page fetched with accepted rows), "empty" (a VALIDATED
+    response with zero raw postings), "all_rejected" (raw rows returned, every
+    row rejected), "error" (sanitized `error_kind` only — never messages,
+    payloads, IDs or raw exceptions), "cooldown" (pacing or provider embargo;
+    zero dispatch; sanitized `retry_after_seconds`), "busy" (another writer
+    holds the shared lock).
 
-    `dispatched`: True when the single page attempt was actually sent and
-    charged to the shared request ledger exactly once; False for refusals
-    that sent zero requests (cooldown, busy, and the error kinds
-    `accounting_unavailable` / `binding_conflict`).
+    `dispatched` is a COMPATIBILITY flag meaning "at least one physical
+    attempt was ACCOUNTED for (charged to the shared request ledger)"; False
+    for refusals that sent zero requests (cooldown, busy, and the error kinds
+    `accounting_unavailable` / `binding_conflict`). `accounted_attempts`
+    (ledger-charged physical attempts), `http_requests` (physical requests
+    observed at the transport) and `tool_calls` (logical MCP tool calls) are
+    reported separately from it.
     """
 
-    status: Literal["ok", "empty", "error", "cooldown", "busy"]
+    status: Literal["ok", "empty", "all_rejected", "error", "cooldown", "busy"]
     source: ProviderCredit
     looked_up_at: datetime | None
     items: list[LiveLookupItem] = []
@@ -303,6 +307,97 @@ class LiveLookupResult(BaseModel):
     bounded: bool = False
     error_kind: str | None = None
     retry_after_seconds: float | None = None
-    # True = dispatched and accounted for (charged once); False = refused
-    # before dispatch with zero requests.
+    # True = at least one physical attempt was accounted for (charged);
+    # False = refused before dispatch with zero requests.
+    dispatched: bool = False
+    # Request accounting, reported separately: ledger-charged attempts,
+    # observed physical HTTP requests, logical MCP tool calls.
+    accounted_attempts: int = 0
+    http_requests: int = 0
+    tool_calls: int = 0
+
+
+# --- M04F Careers Denmark live search (ADR 0007 C, source-specific action) ---
+# Same transient rules as the board lookup: no-store, component state only.
+
+
+class LiveSearchSourceOut(BaseModel):
+    """One reviewed, allowlisted live SEARCH source (server-resolved)."""
+
+    key: str
+    display_name: str
+    site_url: str
+
+
+class LiveSearchSourceList(BaseModel):
+    items: list[LiveSearchSourceOut]
+
+
+class LiveSearchRequest(BaseModel):
+    """One user-initiated search. Only a source KEY (never a URL); the query
+    is sent to the provider only when this action is submitted."""
+
+    source: str = Field(min_length=1, max_length=50, pattern=r"^[a-z0-9][a-z0-9-]{0,49}$")
+    # Trimmed Danish or English job-keyword term, 1-120 characters.
+    query: str = Field(min_length=1, max_length=120)
+    area: Literal["copenhagen", "denmark"] = "copenhagen"
+    pages: int = Field(default=1, ge=1, le=2)
+
+
+class LiveSearchItem(BaseModel):
+    """One transient live search row: allowed display fields only, upstream
+    source credit, upstream posting date (separate from the observation
+    time) and only validated actionable original HTTPS listing links. Work
+    mode / Denmark eligibility / seniority stay unknown when the source
+    gives no evidence."""
+
+    title: str
+    employer_label: str | None
+    upstream_source: str | None
+    location_text: str | None
+    work_mode: WorkMode
+    employment_type: str | None
+    published_at: datetime | None
+    listing_url: str | None
+    apply_url: str | None
+    # "area" | "denmark" | "unresolved"
+    area_label: str
+
+
+class LiveSearchResult(BaseModel):
+    """One bounded search outcome.
+
+    `status`: "ok", "partial" (accepted rows plus rejected/duplicate/filtered
+    rows), "empty" (validated response with ZERO raw postings),
+    "all_rejected" (raw rows returned, every row rejected), "filtered_empty"
+    (rows accepted but the owner's local area filter displayed none), "error",
+    "cooldown", "busy".
+
+    Request accounting is reported separately: `accounted_attempts` (physical
+    attempts charged to the shared ledger, including MCP initialization, the
+    initialized notification and each tool POST), `http_requests` (physical
+    requests observed at the transport) and `tool_calls` (logical
+    `search_jobs` invocations). `dispatched` is the compatibility flag
+    "at least one attempt was accounted for"."""
+
+    status: Literal[
+        "ok", "partial", "empty", "all_rejected", "filtered_empty", "error", "cooldown", "busy"
+    ]
+    source: ProviderCredit
+    looked_up_at: datetime | None
+    items: list[LiveSearchItem] = []
+    raw_rows: int = 0
+    rows_returned: int = 0
+    rejected_count: int = 0
+    duplicate_count: int = 0
+    filtered_count: int = 0
+    pages_fetched: int = 0
+    capped: bool = False
+    later_page_failed: bool = False
+    stop_reason: str | None = None
+    error_kind: str | None = None
+    retry_after_seconds: float | None = None
+    accounted_attempts: int = 0
+    http_requests: int = 0
+    tool_calls: int = 0
     dispatched: bool = False
