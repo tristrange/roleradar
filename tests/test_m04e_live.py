@@ -37,7 +37,7 @@ from roleradar.live.service import (
     LiveSourceNotAllowedError,
     UnknownLiveSourceError,
 )
-from roleradar.models import Base, IngestionRun, ProviderRequest, SourceOccurrence
+from roleradar.models import Base, BoardBinding, IngestionRun, ProviderRequest, SourceOccurrence
 from roleradar.providers.lever import LeverProvider
 from roleradar.registry import BoardEntry, BoardRef, BoardRegistry, EvidenceEntry
 from tests.conftest import (
@@ -451,11 +451,13 @@ def test_throttled_429_charges_once_and_embargoes_all_boards_until_retry_after(
     assert outcome.status == "error"
     assert outcome.error_kind == "throttled"
     assert outcome.retry_after_seconds == 120.0
-    assert len(requests) == 1  # the dispatched attempt is charged once
+    assert outcome.dispatched is True  # the dispatched attempt is charged once
+    assert len(requests) == 1
     assert len(ledger_rows(session_factory)) == 1
     # the embargo is shared across the group's boards: zero dispatch
     other = service.lookup("lever-inpay-2")
     assert other.status == "cooldown"
+    assert other.dispatched is False
     assert other.retry_after_seconds is not None and 0 < other.retry_after_seconds <= 120
     assert len(requests) == 1
     # after Retry-After elapses, a click dispatches again
@@ -540,7 +542,171 @@ def test_ledger_failure_is_a_closed_gate_with_zero_dispatch(
     outcome = service.lookup("lever-veo")
     assert outcome.status == "error"
     assert outcome.error_kind == "accounting_unavailable"
+    assert outcome.dispatched is False  # refused: nothing was sent or charged
     assert requests == []  # the gate records before sending: nothing dispatched
+
+
+def test_preflight_pacing_ledger_failure_is_a_closed_gate_with_zero_dispatch(
+    engine: Engine, session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M04E closeout: the preflight `pacing_wait(provider)` reads the ledger
+    OUTSIDE the dispatch try-block in the reviewed code — a ledger failure
+    there must still return a sanitized `accounting_unavailable` outcome with
+    ZERO provider dispatch (not an unhandled exception / 500)."""
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise SQLAlchemyError("ledger down during preflight pacing read")
+
+    # the pacing gate's persisted-last / window hooks read the ledger
+    monkeypatch.setattr(service._ledger, "last_request_at", boom)
+    monkeypatch.setattr(service._ledger, "window_wait", boom)
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "error"
+    assert outcome.error_kind == "accounting_unavailable"
+    assert outcome.dispatched is False
+    assert requests == []  # zero provider dispatch
+    assert ledger_rows(session_factory) == []  # nothing charged
+
+
+def _seed_binding(session_factory: sessionmaker, **overrides: object) -> None:
+    row = BoardBinding(
+        namespace="lever-veo",
+        employer_key="veo",
+        vendor="lever",
+        endpoint_family="postings-api",
+        region="global",
+        tenant="veo",
+        site_selector="",
+        binding={
+            "employer_key": "veo",
+            "vendor": "lever",
+            "endpoint_family": "postings-api",
+            "region": "global",
+            "tenant": "veo",
+            "site_selector": "",
+        },
+        rule_version="m04a.1",
+        populated=False,
+        bound_at=NOW,
+    )
+    for key, value in overrides.items():
+        setattr(row, key, value)
+    with session_factory() as session:
+        session.add(row)
+        session.commit()
+
+
+def _binding_rows(session_factory: sessionmaker) -> list[tuple]:
+    with session_factory() as session:
+        return [
+            (r.namespace, r.vendor, r.region, r.tenant, r.populated)
+            for r in session.execute(select(BoardBinding)).scalars().all()
+        ]
+
+
+def test_conflicting_durable_binding_is_rejected_with_zero_requests_and_no_writes(
+    engine: Engine, session_factory
+) -> None:
+    """M04E closeout: the configured live board is validated against its
+    DURABLE binding (read-only `verify_board_bindings`) before network
+    dispatch. A populated namespace whose stored binding conflicts with the
+    reviewed registry is rejected with zero requests, and the transient
+    lookup never creates or modifies board bindings."""
+    _seed_binding(session_factory, tenant="other-tenant", populated=True)
+    before = _binding_rows(session_factory)
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "error"
+    assert outcome.error_kind == "binding_conflict"
+    assert outcome.dispatched is False
+    assert requests == []  # zero provider requests
+    assert ledger_rows(session_factory) == []  # nothing charged
+    assert _binding_rows(session_factory) == before  # bindings untouched
+
+
+def test_durable_binding_of_another_vendor_on_the_namespace_is_rejected(
+    engine: Engine, session_factory
+) -> None:
+    """The replacement hole: a durable binding for a DIFFERENT provider on the
+    same namespace conflicts with the configured Lever source (read-only
+    source-binding check) — rejected before dispatch with zero requests."""
+    _seed_binding(session_factory, vendor="ashby", tenant="veo")
+    before = _binding_rows(session_factory)
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "error"
+    assert outcome.error_kind == "binding_conflict"
+    assert outcome.dispatched is False
+    assert requests == []
+    assert _binding_rows(session_factory) == before
+
+
+def test_matching_durable_binding_allows_the_lookup_without_modifying_it(
+    engine: Engine, session_factory
+) -> None:
+    """A durable binding that AGREES with the reviewed registry does not block
+    the transient lookup, and the lookup leaves the binding untouched."""
+    _seed_binding(session_factory)  # exactly the configured lever-veo tuple
+    before = _binding_rows(session_factory)
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "ok"
+    assert outcome.dispatched is True
+    assert len(requests) == 1
+    assert _binding_rows(session_factory) == before  # read-only: no binding writes
+
+
+def test_dispatched_flag_distinguishes_refusals_from_accounted_attempts(
+    engine: Engine, session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M04E closeout: outcomes carry a `dispatched` flag so failure messages
+    can distinguish refused requests (zero dispatch) from dispatched and
+    accounted-for attempts (charged exactly once)."""
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+    ok = service.lookup("lever-veo")
+    assert ok.status == "ok" and ok.dispatched is True and len(requests) == 1
+    cooldown = service.lookup("lever-veo")  # within the shared 30 s interval
+    assert cooldown.status == "cooldown" and cooldown.dispatched is False
+    assert len(requests) == 1  # zero dispatch
+    with IngestionLock(engine):
+        busy = service.lookup("lever-veo")
+    assert busy.status == "busy" and busy.dispatched is False
+    assert len(requests) == 1
+
+    # a dispatched failure (429) is charged once and flagged dispatched
+    throttle_transport, throttle_requests = static_handler(
+        "[]", status=429, headers={"retry-after": "60"}
+    )
+    clock2, wall2 = FakeClock(), WallClock()
+    wall2.advance(31.0)
+    service2 = make_live_service(engine, throttle_transport, clock2, wall2)
+    throttled = service2.lookup("lever-veo")
+    assert throttled.status == "error" and throttled.error_kind == "throttled"
+    assert throttled.dispatched is True
+    assert len(throttle_requests) == 1
+    assert len(ledger_rows(session_factory)) == 2  # ok + throttled, each once
+
+    # a ledger failure at dispatch time is a closed gate: NOT dispatched
+    def boom(*args: object, **kwargs: object) -> None:
+        raise SQLAlchemyError("ledger down")
+
+    monkeypatch.setattr(service2._ledger, "record", boom)
+    wall2.advance(61.0)  # past the embargo
+    closed = service2.lookup("lever-veo")
+    assert closed.status == "error" and closed.error_kind == "accounting_unavailable"
+    assert closed.dispatched is False
+    assert len(throttle_requests) == 1  # still zero new dispatch
 
 
 def test_disabled_lever_sources_still_block_ingest_with_zero_requests(
@@ -726,6 +892,7 @@ def test_api_lookup_success_response_shape_and_no_store_header(
     }
     assert body["looked_up_at"] is not None
     assert body["rows_returned"] == 3 and body["rejected_count"] == 1
+    assert body["dispatched"] is True  # a dispatched attempt, charged once
     item = body["items"][0]
     assert item["title"].startswith("ZZSYNTH-MARKER-TITLE Senior")
     assert item["work_mode"] == "hybrid"
@@ -738,7 +905,31 @@ def test_api_lookup_success_response_shape_and_no_store_header(
     assert resp2.status_code == 200
     assert resp2.json()["status"] == "cooldown"
     assert resp2.json()["retry_after_seconds"] is not None
+    assert resp2.json()["dispatched"] is False  # refused: no request was sent
     assert len(requests) == 1
+
+
+def test_api_binding_conflict_is_refused_with_zero_requests(
+    engine: Engine, session_factory
+) -> None:
+    """API surface of the durable-binding preflight: a conflicting namespace
+    is refused (sanitized kind, dispatched=false) with zero provider
+    requests and no board-binding writes."""
+    _seed_binding(session_factory, tenant="other-tenant", populated=True)
+    before = _binding_rows(session_factory)
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    client = make_client(engine, session_factory, transport, clock, wall)
+    resp = client.post("/live/lookup", json={"source": "lever-veo"})
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"].startswith("no-store")
+    body = resp.json()
+    assert body["status"] == "error"
+    assert body["error_kind"] == "binding_conflict"
+    assert body["dispatched"] is False
+    assert requests == []
+    assert ledger_rows(session_factory) == []
+    assert _binding_rows(session_factory) == before
 
 
 def test_api_refusals_and_input_validation_send_zero_requests(

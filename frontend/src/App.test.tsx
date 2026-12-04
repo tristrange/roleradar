@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -56,14 +56,17 @@ const LIVE_BOARDS = {
 };
 
 let liveLookupCalls = 0;
-let liveLookupScript: ((call: number) => { body: unknown; status?: number }) | null = null;
+let liveLookupScript:
+  | ((call: number) => { body: unknown; status?: number; hold?: Promise<void> })
+  | null = null;
 
 function liveLookupResponse() {
   liveLookupCalls += 1;
   const call = liveLookupCalls;
   if (liveLookupScript) {
     const r = liveLookupScript(call);
-    return jsonResponse(r.body, r.status ?? 200);
+    const respond = () => jsonResponse(r.body, r.status ?? 200);
+    return r.hold ? r.hold.then(respond) : respond();
   }
   return jsonResponse(LIVE_LOOKUP_OK);
 }
@@ -89,6 +92,7 @@ const LIVE_LOOKUP_OK = {
   bounded: false,
   error_kind: null,
   retry_after_seconds: null,
+  dispatched: true,
 };
 
 function jobsCalls(calls: string[]): string[] {
@@ -461,6 +465,7 @@ describe("SourcesPanel", () => {
                 items: [],
                 rows_returned: 0,
                 retry_after_seconds: 27,
+                dispatched: false,
               },
             };
       await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
@@ -486,16 +491,39 @@ describe("SourcesPanel", () => {
                 rows_returned: 0,
                 error_kind: "throttled",
                 retry_after_seconds: 120,
+                dispatched: true,
               },
             }
           : { body: { ...LIVE_LOOKUP_OK, status: "empty", items: [], rows_returned: 0 } };
       await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
       expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
       expect(screen.getByText(/retry after about 120s/)).toBeInTheDocument();
+      // a dispatched failure is accounted for, not refused
+      expect(screen.getByText(/dispatched and accounted for/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
       expect(
         await screen.findByText("The source returned no postings on this page."),
       ).toBeInTheDocument();
+    });
+
+    it("shows a refused (zero-dispatch) failure distinctly from a dispatched one", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      liveLookupScript = () => ({
+        body: {
+          ...LIVE_LOOKUP_OK,
+          status: "error",
+          items: [],
+          rows_returned: 0,
+          error_kind: "accounting_unavailable",
+          dispatched: false,
+        },
+      });
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText(/Lookup refused before dispatch \(accounting_unavailable/)).toBeInTheDocument();
+      expect(screen.getByText(/No request was sent and nothing was charged/)).toBeInTheDocument();
+      expect(screen.queryByText(/dispatched and accounted for/)).not.toBeInTheDocument();
     });
 
     it("shows a refused (non-allowlisted) lookup as an error without keeping results", async () => {
@@ -552,6 +580,123 @@ describe("SourcesPanel", () => {
       expect(screen.queryByText("Live lookup")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(liveCalls(calls)).toEqual([]);
+    });
+
+    it("clears the previous result set immediately when a superseding lookup starts", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      let releaseHold: (() => void) | null = null;
+      liveLookupScript = (call) =>
+        call === 1
+          ? {
+              body: {
+                ...LIVE_LOOKUP_OK,
+                items: [{ ...LIVE_LOOKUP_OK.items[0], title: "First live result" }],
+              },
+            }
+          : {
+              body: {
+                ...LIVE_LOOKUP_OK,
+                source: { key: "lever-inpay-2", name: "Lever — Inpay", url: "https://jobs.lever.co/inpay-2" },
+                items: [{ ...LIVE_LOOKUP_OK.items[0], title: "Second live result" }],
+              },
+              hold: new Promise<void>((resolve) => {
+                releaseHold = resolve;
+              }),
+            };
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("First live result")).toBeInTheDocument();
+      // start a superseding lookup whose response is still in flight
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
+      // the previous result set is cleared IMMEDIATELY, while the new
+      // lookup is still running (late-response guards still apply)
+      expect(screen.queryByText("First live result")).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(/Fetching one page from lever-inpay-2/);
+      releaseHold!();
+      expect(await screen.findByText("Second live result")).toBeInTheDocument();
+      expect(screen.queryByText("First live result")).not.toBeInTheDocument();
+    });
+
+    it("expires results at the absolute 15-minute deadline on wake, even if timers were suspended", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      // simulate browser suspension / Mac sleep: wall clock moves past the
+      // deadline while no timer fires
+      const t0 = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 16 * 60 * 1000);
+      try {
+        // wake: the page becomes visible again -> expired results are cleared
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() =>
+          expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+        );
+        // a back/forward-cache restore must not bring expired results back
+        const pageshow =
+          typeof PageTransitionEvent === "function"
+            ? new PageTransitionEvent("pageshow", { persisted: true })
+            : new Event("pageshow");
+        act(() => {
+          window.dispatchEvent(pageshow);
+        });
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it("expires results at the absolute deadline on BFCache restore (pageshow) after sleep", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      const t0 = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 15 * 60 * 1000 + 1);
+      try {
+        const pageshow =
+          typeof PageTransitionEvent === "function"
+            ? new PageTransitionEvent("pageshow", { persisted: true })
+            : new Event("pageshow");
+        act(() => {
+          window.dispatchEvent(pageshow);
+        });
+        await waitFor(() =>
+          expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+        );
+        // still gone after any later event or re-render: no reappearance
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"));
+          window.dispatchEvent(new Event("pageshow"));
+        });
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it("does not clear results before the absolute deadline on restore/wake events", async () => {
+      installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      const t0 = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 14 * 60 * 1000); // 14 min < 15 min
+      try {
+        act(() => {
+          window.dispatchEvent(new Event("pageshow"));
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        expect(screen.getByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 });

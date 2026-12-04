@@ -798,6 +798,7 @@ def create_app(
                 bounded=outcome.bounded,
                 error_kind=outcome.error_kind,
                 retry_after_seconds=outcome.retry_after_seconds,
+                dispatched=outcome.dispatched,
             )
 
     # Serve a built frontend SPA from the same loopback origin when present.

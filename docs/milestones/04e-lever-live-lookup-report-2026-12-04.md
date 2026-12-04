@@ -224,15 +224,129 @@ Re-verification after the fixes (2026-12-04 UTC): ruff format/check clean, mypy 
 (41 files), **456 pytest passed** on the disposable migrated PostgreSQL (2 new tests), frontend
 typecheck clean, **26 vitest passed** (1 new), `npm run build` OK.
 
+## 5b. Addendum — M04E focused closeout corrections (branch `fix/m04e-closeout`, 2026-12-04 UTC)
+
+Post-merge review of `9b5f1ba` produced six focused corrections, implemented on
+`fix/m04e-closeout` before reusing the live lookup architecture for Careers Denmark. Small
+corrective batch only — no Careers Denmark, no ranking, no persistent caching, no additional
+ATS adapters. Preserved throughout: the single-page limit, disabled recurring acquisition
+(`enabled=false` still blocks ingest/scheduler), zero durable provider-content writes, and the
+shared request accounting boundary.
+
+1. **Preflight ledger failures are a closed gate.** The initial `pacing_wait(provider)` in
+   `LiveLookupService._lookup_locked()` sat outside the main SQLAlchemy exception-handling
+   block; a ledger failure during that preflight read escaped as an unhandled exception
+   (reproduced: `SQLAlchemyError` propagated out of `lookup()`). The preflight pacing read is now
+   inside the same closed-gate handling as the dispatch: any ledger failure — preflight or at
+   record time — returns a sanitized `accounting_unavailable` outcome with `dispatched=false`
+   and ZERO provider dispatch. Regression test
+   `test_preflight_pacing_ledger_failure_is_a_closed_gate_with_zero_dispatch` was verified to
+   FAIL on the pre-fix code and pass after the fix.
+2. **Durable-binding validation before network dispatch.** The configured live board is now
+   validated against existing durable `board_bindings` with the READ-ONLY `verify_board_bindings`
+   (ADR 0006) under the writer lock, before any dispatch: a conflicting namespace (stored tuple ≠
+   configured, populated-without-binding, or a durable binding of another provider on the
+   namespace) is rejected with sanitized `binding_conflict`, `dispatched=false`, zero requests,
+   and zero binding writes — a transient lookup never creates or modifies board bindings (unit
+   tests + running-app smoke: `board_bindings` byte-identical before/after).
+3. **Superseding lookup clears the previous result set immediately.** The panel clears the
+   previous live result set when the new lookup STARTS (not when its response arrives); the
+   sequence-number late-response guards are preserved. Frontend regression with a held
+   in-flight response: the previous result disappears at click time, the late response is
+   dropped, the new result replaces it.
+4. **Absolute-deadline transient expiry.** The 15-minute UI lifetime is now an absolute
+   deadline (`expiresAt` epoch ms) rather than a lone timer: expiry is re-checked on `pageshow`
+   (including persisted back/forward-cache restores) and on `visibilitychange` (wake after
+   browser suspension / Mac sleep), the lifetime timer is armed against the remaining deadline,
+   and expired results are never rendered even if no timer or event fired. Focused frontend
+   regressions: wake expiry, BFCache-restore expiry, no reappearance after restore, and no
+   premature clear before the deadline.
+5. **Refused vs dispatched failures are distinguished.** Every outcome — and the
+   `/live/lookup` response — now carries `dispatched`: `false` for refusals that sent zero
+   requests (cooldown, busy, `accounting_unavailable`, `binding_conflict`), `true` for the one
+   attempt that was actually sent and charged exactly once. UI messages distinguish "refused
+   before dispatch — no request was sent and nothing was charged" from "dispatched and accounted
+   for" (HTTP-level 403/404/422 refusals also say "refused before dispatch").
+6. **Runtime-only Retry-After embargo — reviewed, deliberately unchanged.** The in-memory
+   embargo still does not survive a restart; the durable ledger pacing (30 s minimum interval +
+   rolling window, shared request group) still holds across restarts, and a fresh 429
+   re-establishes the embargo. No response strings or IDs are persisted for pacing, and no
+   persistence was added in this batch. Assessment for broader live-source adoption (e.g. Careers
+   Denmark): a SANITIZED durable embargo — persisting only (group key, embargo-until timestamp),
+   never response content — would be needed if provider-enforced embargoes must hold across
+   restarts for multiple groups; for this single-group pilot it is NOT needed, because
+   post-restart dispatch is already limited by the durable ledger pacing. Recommendation: decide
+   explicitly before adding further live sources; do not expand persistence now.
+
+### Verification (exact commands and results, 2026-12-04 UTC)
+
+Backend (repo root, disposable migrated PostgreSQL 17 at
+`ROLERADAR_TEST_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test`):
+
+- `uv run ruff format --check` → 139 files already formatted, clean (the count includes the
+  untracked stale duplicate `roleradar/__main__ 2.py` present in the checkout; 138 without it).
+- `uv run ruff check` → All checks passed.
+- `uv run mypy` → Success: no issues found in 43 source files (strict; 42 without the stale
+  duplicate).
+- `uv run pytest -p no:warnings --ignore="tests/test_m03c_availability 2.py"
+  --ignore="tests/test_m03c_failures 2.py" --ignore="tests/test_m03c_ops 2.py"
+  --ignore="tests/test_m03c_report 2.py"` → **462 passed in ~15 s**, 0 failed (456 post-merge +
+  6 new: preflight closed-gate, binding-conflict rejections ×2 + matching-binding pass-through,
+  dispatched-flag distinctions, API `binding_conflict`/`dispatched` response shape). The four
+  untracked stale duplicate files were excluded from the selection without removing them.
+
+Frontend (`frontend/`): `npm run typecheck` clean; `npm test` → **31 passed** (26 + 5 new:
+superseding-lookup immediate clear, refused-vs-dispatched messages, wake expiry,
+BFCache-restore expiry with no reappearance, no premature clear); `npm run build` succeeded.
+
+Running-app smoke with mocked transport (real config load → real engine →
+`build_live_lookup_service` → `create_app`, disposable migrated DB `roleradar_closeout_smoke`,
+dropped afterwards): `GET /live/boards` → 200 no-store with exactly `lever-inpay-2`,
+`lever-veo`; `POST /live/lookup lever-veo` → 200 no-store, `status=ok`, `dispatched=true`,
+3 rows / 1 rejected, exactly one provider request; immediate `lever-inpay-2` click →
+`cooldown`, `dispatched=false`, zero further requests; `lever-seb` → 403, zero requests. DB
+afterwards: `provider_requests` = 1 row; `board_bindings` UNCHANGED (no binding created or
+modified by the transient lookup); `source_occurrences`, `ingestion_runs`, `vacancies` = 0.
+
+**Approved bounded live smoke (owner rollout approval given in-session, 2026-12-04 UTC)** — one
+bounded lookup per allowlisted board through the normal API entry point (`POST /live/lookup`),
+real HTTP, shared pacing respected (31 s between the two boards vs the `lever-postings-api`
+30 s group interval), on a disposable migrated DB (`roleradar_m04e_closeout_live`, dropped
+afterwards). Real postings/IDs were held in memory only — never persisted, logged, committed or
+written to this report; only aggregates are reported:
+
+- `GET /live/boards` → 200, `cache-control: no-store, max-age=0`, items = `lever-inpay-2`,
+  `lever-veo`.
+- `lever-veo` → 200, no-store, `status=ok`, `dispatched=true`: **22 gross rows (22 returned,
+  0 rejected, not bounded** — a short page, not a certificate of complete traversal), 22 rows
+  with a validated actionable original listing link, 22 with an apply link, **22 provisionally
+  local** (observed workplace text matches an area municipality), **19 explicit full-time**, 0
+  unknown work mode, 0 rows without location evidence, observed work modes onsite only; time to
+  usable results **1.14 s**.
+- `lever-inpay-2` (31 s later) → 200, no-store, `status=ok`, `dispatched=true`: **6 gross rows
+  (6 returned, 0 rejected, not bounded)**, 6 actionable listing links, 6 apply links, **6
+  provisionally local**, **6 explicit full-time**, 0 unknowns, onsite only; time to usable
+  results **1.03 s**.
+- Dispatched attempts: exactly **2 HTTP requests** total (one per board);
+  `provider_requests` afterwards = 2 rows (`lever-veo`, `lever-inpay-2`, host `api.lever.co`,
+  group `lever-postings-api`), each charged exactly once.
+- Zero persistent provider-content rows: a full-database dump was scanned for every observed
+  posting ID and title → **0 leaks**; `source_occurrences`, `ingestion_runs`, `vacancies`,
+  `board_coverage` and all match tables = 0 rows; `board_bindings` unchanged (the 2 seeded
+  Ashby rows only). Graph/catalog impact: none — reported separately from live discovery yield.
+- Overlap spot-check: 0 rejected rows on both pages (no within-page duplicate IDs; the
+  repeated-set guard did not trigger). Cross-board/cross-page overlap was not separately
+  measured in this single-page-per-board run; the overlap metric export remains deferred
+  (gate 2 below).
+
 ## 6. Remaining gates
 
-1. **Bounded live smoke, after owner rollout approval**: one click per approved
-   board (`lever-veo`, `lever-inpay-2`) within the shared 30 s pacing; then report
-   gross and actionable results, provisional local occupation screen and explicit
-   full-time counts, unknowns, spot-checked overlap, time to usable results,
-   dispatched attempts and zero persistent provider-content rows; keep the
-   graph/catalog impact separate from live discovery yield. Real postings/IDs stay
-   out of Git and the report.
+1. ~~Bounded live smoke after owner rollout approval~~ **DONE (2026-12-04 UTC, owner-approved in
+   session; evidence in §5b)**: one bounded click per approved board (`lever-veo`,
+   `lever-inpay-2`) within the shared 30 s pacing; gross/actionable results, provisional local
+   screen, explicit full-time counts, unknowns, overlap spot-check, time to usable results,
+   dispatched attempts and zero persistent provider-content rows reported there (aggregates
+   only — real postings/IDs stay out of Git and this report).
 2. **Cross-page overlap metric export** is deferred until a multi-page Lever
    acquisition consumer exists (detection itself is implemented and tested);
    before any multi-page Lever acquisition the overlap handling must be re-reviewed.

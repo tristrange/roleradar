@@ -4,12 +4,20 @@ import { formatDateTime, safeUrl, workModeLabel } from "../format";
 import { Loading } from "./Status";
 import type { LiveBoard, LiveLookupResult } from "../types";
 
-/** Proposed maximum UI lifetime of one live result set (M04E brief). */
+/** Maximum UI lifetime of one live result set (M04E brief), as an ABSOLUTE
+ * deadline (epoch ms). The deadline — not a lone timer — is the source of
+ * truth: timers do not run while a browser tab is suspended or the machine
+ * sleeps, and a back/forward-cache restore brings the page back without
+ * firing pending timers, so expiry is re-checked on `pageshow` (including
+ * persisted BFCache restores) and on `visibilitychange` (wake), and expired
+ * results are additionally never rendered. */
 const UI_LIFETIME_MS = 15 * 60 * 1000;
 
 interface LiveState {
   sourceKey: string;
   result: LiveLookupResult;
+  /** Absolute expiry deadline (Date.now() + UI_LIFETIME_MS at lookup time). */
+  expiresAt: number;
 }
 
 /**
@@ -18,8 +26,10 @@ interface LiveState {
  * transient — they live only in this component's state, are never written to
  * browser storage, and are cleared on ANY in-app navigation (view, page,
  * filter, detail — `params` changes), history traversal, reload, explicit
- * clear, a superseding lookup, or after the 15-minute UI lifetime. Nothing
- * here fires on page load, filter changes or background refresh.
+ * clear, a superseding lookup (immediately when the new lookup starts, not
+ * when its response arrives), or at the absolute 15-minute deadline — which
+ * is enforced even across browser suspension, sleep and BFCache restores.
+ * Nothing here fires on page load, filter changes or background refresh.
  *
  * When the backend has no live-lookup allowlist configured (default config,
  * or the documented rollback), `/live/boards` does not exist (404): the
@@ -34,6 +44,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
   const [live, setLive] = useState<LiveState | null>(null);
   const seq = useRef(0);
   const lifetimeTimer = useRef<number | null>(null);
+  const liveRef = useRef<LiveState | null>(null);
 
   // The server-resolved allowlist is read once; a 404 means the live-lookup
   // surface is disabled (no [live_lookup] allowlist) — hide, don't error.
@@ -72,10 +83,40 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
     clear();
   }, [params, clear]);
 
-  // 15-minute maximum UI lifetime for one result set.
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
+
+  // Absolute-deadline re-check on page restoration and wake: `pageshow`
+  // fires on BFCache (back/forward cache) restores too (persisted), and
+  // `visibilitychange` fires when a suspended tab or a sleeping machine
+  // becomes visible again. Pending timers may not have run in between, so
+  // the wall-clock deadline is re-evaluated here; expired results are
+  // cleared and can never reappear after restoration or wake.
+  useEffect(() => {
+    const recheckDeadline = () => {
+      const current = liveRef.current;
+      if (current !== null && Date.now() >= current.expiresAt) clear();
+    };
+    window.addEventListener("pageshow", recheckDeadline);
+    document.addEventListener("visibilitychange", recheckDeadline);
+    return () => {
+      window.removeEventListener("pageshow", recheckDeadline);
+      document.removeEventListener("visibilitychange", recheckDeadline);
+    };
+  }, [clear]);
+
+  // UI lifetime timer armed against the absolute deadline (fallback for the
+  // normal, visible-tab case; restoration/wake is covered by the re-check
+  // above and by the render guard below).
   useEffect(() => {
     if (!live) return;
-    lifetimeTimer.current = window.setTimeout(() => setLive(null), UI_LIFETIME_MS);
+    const remaining = live.expiresAt - Date.now();
+    if (remaining <= 0) {
+      setLive(null);
+      return;
+    }
+    lifetimeTimer.current = window.setTimeout(() => setLive(null), remaining);
     return () => {
       if (lifetimeTimer.current !== null) window.clearTimeout(lifetimeTimer.current);
       lifetimeTimer.current = null;
@@ -84,16 +125,26 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
 
   const onLookup = async (key: string) => {
     const my = ++seq.current;
+    // A superseding lookup clears the previous result set IMMEDIATELY (not
+    // when the new response arrives); the seq guard still drops late
+    // responses from cleared/superseded lookups.
+    setLive(null);
     setBusy(key);
     setError(null);
     try {
       const result = await lookupLive(key);
       if (my !== seq.current) return; // cleared or superseded meanwhile
-      setLive({ sourceKey: key, result }); // supersedes any previous result
+      setLive({ sourceKey: key, result, expiresAt: Date.now() + UI_LIFETIME_MS });
     } catch (err) {
       if (my !== seq.current) return;
       const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);
-      setError(`Live lookup request failed (${detail}). Nothing was kept.`);
+      const refused =
+        err instanceof ApiError && (err.status === 403 || err.status === 404 || err.status === 422);
+      setError(
+        `Live lookup request failed (${detail}).${
+          refused ? " Refused before dispatch — no request was sent." : ""
+        } Nothing was kept.`,
+      );
       setLive(null);
     } finally {
       if (my === seq.current) setBusy(null);
@@ -102,6 +153,10 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
 
   // Live-lookup surface disabled (no allowlist): render nothing.
   if (boards !== null && boards.length === 0 && !boardsError) return null;
+
+  // Render guard: an expired result set is never displayed, even if no timer
+  // or event has fired yet (suspension, sleep, BFCache restore).
+  const visible = live !== null && Date.now() < live.expiresAt ? live : null;
 
   return (
     <section className="live-panel" aria-label="Live lookup (transient)">
@@ -132,7 +187,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
               {busy === b.key ? `Looking up ${b.display_name}…` : `Look up ${b.display_name} now`}
             </button>
           ))}
-          {live && (
+          {visible && (
             <button type="button" className="tab" onClick={clear}>
               Clear live results
             </button>
@@ -145,7 +200,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
           {error}
         </div>
       )}
-      {live && <LiveResults state={live} />}
+      {visible && <LiveResults state={visible} />}
     </section>
   );
 }
@@ -183,11 +238,23 @@ function LiveResults({ state }: { state: LiveState }) {
       )}
       {r.status === "error" && (
         <p className="state state-error" role="alert">
-          Lookup failed ({r.error_kind ?? "error"}
-          {r.retry_after_seconds != null
-            ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
-            : ""}
-          ). The attempt was accounted for; no results are kept.
+          {r.dispatched ? (
+            <>
+              Lookup failed ({r.error_kind ?? "error"}
+              {r.retry_after_seconds != null
+                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                : ""}
+              ). The attempt was dispatched and accounted for; no results are kept.
+            </>
+          ) : (
+            <>
+              Lookup refused before dispatch ({r.error_kind ?? "error"}
+              {r.retry_after_seconds != null
+                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                : ""}
+              ). No request was sent and nothing was charged; no results are kept.
+            </>
+          )}
         </p>
       )}
       {r.status === "empty" && (

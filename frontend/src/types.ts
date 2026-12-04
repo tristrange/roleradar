@@ -219,4 +219,8 @@ export interface LiveLookupResult {
   bounded: boolean;
   error_kind: string | null;
   retry_after_seconds: number | null;
+  // True = the attempt was dispatched and charged to the shared request
+  // ledger once; False = refused before dispatch with zero requests
+  // (cooldown, busy, accounting_unavailable, binding_conflict).
+  dispatched: boolean;
 }
