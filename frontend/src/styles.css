@@ -562,3 +562,95 @@ table.sources-table tbody tr:hover {
   white-space: nowrap;
   cursor: pointer;
 }
+
+/* M04E live lookup panel (transient results, visually distinct from the
+   saved local catalog below). */
+.live-panel {
+  background: var(--panel);
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin: 4px 0 12px;
+}
+
+.live-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.live-note {
+  margin: 2px 0 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.live-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.live-controls .tab:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.live-results {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.live-meta {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.live-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.live-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+
+.live-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.live-detail {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.live-links {
+  margin-top: 4px;
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.live-links a {
+  color: var(--accent);
+}
+
+.section-title {
+  margin: 0;
+  padding: 4px 12px 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

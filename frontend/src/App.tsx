@@ -3,6 +3,7 @@ import { fetchJob, fetchJobs, fetchRuns, fetchSources, fetchSummary } from "./ap
 import { FilterBar, MAX_Q_LENGTH } from "./components/FilterBar";
 import { JobDetail } from "./components/JobDetail";
 import { JobTable } from "./components/JobTable";
+import { LiveLookupPanel } from "./components/LiveLookupPanel";
 import { Pagination } from "./components/Pagination";
 import { RunsPanel } from "./components/RunsPanel";
 import { SourcesPanel } from "./components/SourcesPanel";
@@ -132,7 +133,12 @@ export default function App() {
       {remoteNote && <p className="area-note">{remoteNote}</p>}
       {inspectNote && <p className="area-note">{inspectNote}</p>}
 
+      <LiveLookupPanel navNonce={navNonce} />
+
       <main className="content">
+        {jobs.data && (
+          <h2 className="section-title">Local catalog — saved in your database</h2>
+        )}
         {jobs.loading && <Loading label="Loading vacancies…" />}
         {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
         {jobs.data && !jobs.loading && jobs.data.items.length === 0 && (

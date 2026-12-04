@@ -178,3 +178,45 @@ export interface SourceHealthList {
   items: SourceHealth[];
   now: string;
 }
+
+// --- M04E mode-C live lookup (transient, ADR 0007 C) ------------------------
+// Mirror of the /live/* endpoints. Lookup responses are transient: the
+// backend serves them with Cache-Control: no-store and the frontend keeps
+// them only in component state (cleared on navigation/reload, explicit clear,
+// a superseding lookup, or after the 15-minute UI lifetime).
+
+export interface LiveBoard {
+  key: string;
+  display_name: string;
+  site_url: string;
+}
+
+export interface LiveBoardList {
+  items: LiveBoard[];
+}
+
+export interface LiveLookupItem {
+  title: string;
+  employer_label: string | null;
+  location_text: string | null;
+  geography_text: string | null;
+  work_mode: WorkMode;
+  employment_type: string | null;
+  // Only validated, actionable original posting/apply links (typed ATS URLs).
+  listing_url: string | null;
+  apply_url: string | null;
+}
+
+export interface LiveLookupResult {
+  // "ok" | "empty" | "error" | "cooldown" | "busy"
+  status: string;
+  source: ProviderCredit;
+  looked_up_at: string | null;
+  items: LiveLookupItem[];
+  rows_returned: number;
+  rejected_count: number;
+  // True when the single page hit the row limit: a capped, bounded result.
+  bounded: boolean;
+  error_kind: string | null;
+  retry_after_seconds: number | null;
+}
