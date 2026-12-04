@@ -9,7 +9,12 @@ same Python 3.13 and PostgreSQL 17 as local.
 
 1. Install uv and a Docker engine with Compose.
 2. Run `uv sync --locked` from the repository root. This pins Python 3.13
-   (`.python-version`) and creates `.venv/` with the locked dependencies.
+   (`.python-version`) and creates `.venv/` with the locked dependencies. The
+   project itself is NOT installed into `.venv/` (`[tool.uv] package = false`
+   in `pyproject.toml`), so there is no editable-install `.pth` file to break —
+   run all CLI commands from the repository root as
+   `uv run python -m roleradar ...` (see
+   [Running the CLI from source](#running-the-cli-from-source)).
 3. Run `docker compose up -d db`. The database binds to `127.0.0.1:5432` only.
 4. Configuration comes from `config.toml` (git-ignored; copy
    `config.example.toml`) or `ROLERADAR_CONFIG`; the database URL can be
@@ -19,27 +24,27 @@ same Python 3.13 and PostgreSQL 17 as local.
    [the milestone](milestones/01-ingest-and-inspect.md#implementation-sequence):
 
    ```sh
-   uv run roleradar ingest --source freehire --max-pages 2 --page-size 5
-   uv run roleradar ingest --source jobicy --max-pages 2 --page-size 5
+   uv run python -m roleradar ingest --source freehire --max-pages 2 --page-size 5
+   uv run python -m roleradar ingest --source jobicy --max-pages 2 --page-size 5
    ```
 
    M02A adds named search scopes (`--scope NAME`, default `default`; scopes are
    `[sources.<key>.scopes.<name>]` tables in the config) and board sources:
 
    ```sh
-   uv run roleradar ingest --source freehire --scope remote-dk --max-pages 2 --page-size 10
-   uv run roleradar ingest --source ashby-teton --max-pages 2
+   uv run python -m roleradar ingest --source freehire --scope remote-dk --max-pages 2 --page-size 10
+   uv run python -m roleradar ingest --source ashby-teton --max-pages 2
    ```
 
    M02C adds broad sources and catalog maintenance commands:
 
    ```sh
-   uv run roleradar ingest --source himalayas --max-pages 2   # hourly cadence
-   uv run roleradar ingest --source remotive --max-pages 1    # ≤4 req/day cadence
-   uv run roleradar reconcile-matches [--dry-run]   # deterministic partition-planner
+   uv run python -m roleradar ingest --source himalayas --max-pages 2   # hourly cadence
+   uv run python -m roleradar ingest --source remotive --max-pages 1    # ≤4 req/day cadence
+   uv run python -m roleradar reconcile-matches [--dry-run]   # deterministic partition-planner
                                                      # pass over the whole catalog under
                                                      # the writer lock (no network)
-   uv run roleradar probe-mcp --source careersdenmark --max-pages 2
+   uv run python -m roleradar probe-mcp --source careersdenmark --max-pages 2
                                                      # scripted no-LLM MCP lookup
                                                      # (lookup-only; persists nothing)
    ```
@@ -71,7 +76,7 @@ hosts (30 s minimum interval, 20 requests / 60 s window). See [docs/SOURCES.md](
 
 Jobicy batch status verification runs INSIDE the source's own eligible
    pass (same lock, cadence, request groups and pacing — never a separate
-   poller): `uv run roleradar ingest --source jobicy` (or `--all` / `schedule`)
+   poller): `uv run python -m roleradar ingest --source jobicy` (or `--all` / `schedule`)
    commits feed pages first, then bounded status batches (oldest attempt
    first), reported via the run's `status_batches` / `status_ids_checked` /
    `status_failures` counters, kept separate from discovery-run denominators.
@@ -88,15 +93,15 @@ Jobicy batch status verification runs INSIDE the source's own eligible
    lock, all with `--dry-run` previews; HTTP stays read-only):
 
    ```sh
-   uv run roleradar matches inspect --vacancy ID
+   uv run python -m roleradar matches inspect --vacancy ID
                  # members, accepted edges (rule/version/endpoints), blocked
                  # (rejected) candidate edges, alias/split outcomes
-   uv run roleradar matches reject SOURCE:EXT_A SOURCE:EXT_B [--dry-run]
+   uv run python -m roleradar matches reject SOURCE:EXT_A SOURCE:EXT_B [--dry-run]
                  # persist a durable pair rejection and replan (idempotent)
-   uv run roleradar matches reverse MATCH_ID [--dry-run]
+   uv run python -m roleradar matches reverse MATCH_ID [--dry-run]
                  # reverse a current match decision: records the durable
                  # rejection and replans
-   uv run roleradar matches split --vacancy ID SIDE_A SIDE_B [--dry-run]
+   uv run python -m roleradar matches split --vacancy ID SIDE_A SIDE_B [--dry-run]
                  # reviewed two-way partition (comma-separated source:external_id
                  # lists); records every cross-pair as a durable rejection
    ```
@@ -104,21 +109,21 @@ Jobicy batch status verification runs INSIDE the source's own eligible
    M02D adds operational ingestion (WS-7):
 
    ```sh
-   uv run roleradar ingest --all [--max-pages 2] [--scope next]
+   uv run python -m roleradar ingest --all [--max-pages 2] [--scope next]
                  # every ENABLED source once, one lock, one run record per source;
                  # --scope next (default for --all) rotates each source's named
                  # scopes deterministically; disabled/lookup-only sources are
                  # skipped with zero requests; a source whose cadence has not
                  # elapsed is skipped with zero requests (normal, not an error)
-   uv run roleradar ingest --source freehire --scope next   # rotation for one source
-   uv run roleradar schedule [--tick-seconds 300] [--max-pages 2] [--max-ticks N]
+   uv run python -m roleradar ingest --source freehire --scope next   # rotation for one source
+   uv run python -m roleradar schedule [--tick-seconds 300] [--max-pages 2] [--max-ticks N]
                  # in-process loop, one pass per tick, clean SIGINT/SIGTERM
                  # shutdown; eligibility derives from the latest run's start
                  # only, so sleep/downtime never creates a catch-up backlog
-   uv run roleradar retention --all [--dry-run]   # enforce per-source retention
+   uv run python -m roleradar retention --all [--dry-run]   # enforce per-source retention
                  # (Himalayas: remove expired stored occurrences; provider-content
                  # removal, never canonical closure)
-   uv run roleradar eval-report [--days 7]        # operational evaluation metrics
+   uv run python -m roleradar eval-report [--days 7]        # operational evaluation metrics
    ```
 
    Source-level request limits are enforced across separate invocations via the
@@ -178,8 +183,8 @@ Jobicy batch status verification runs INSIDE the source's own eligible
    (twice) and on a populated preview copy first. New CLI:
 
    ```sh
-   uv run roleradar boards list      # registry + durable binding state (read-only)
-   uv run roleradar boards verify    # under the writer lock, read-only check of
+   uv run python -m roleradar boards list      # registry + durable binding state (read-only)
+   uv run python -m roleradar boards verify    # under the writer lock, read-only check of
                                      # the reviewed registry vs durable bindings;
                                      # exit 2 on conflict
    ```
@@ -200,16 +205,16 @@ Jobicy batch status verification runs INSIDE the source's own eligible
    docker compose exec db psql -U roleradar -d postgres -c "CREATE DATABASE roleradar_m04a_smoke"
    ROLERADAR_DATABASE_URL=postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_m04a_smoke \
      uv run alembic upgrade head
-   ROLERADAR_DATABASE_URL=... uv run roleradar ingest --source ashby-teton --max-pages 1
-   ROLERADAR_DATABASE_URL=... uv run roleradar ingest --source ashby-pandektes --max-pages 1
-   ROLERADAR_DATABASE_URL=... uv run roleradar boards verify
-   ROLERADAR_DATABASE_URL=... uv run roleradar reconcile-matches --dry-run
+   ROLERADAR_DATABASE_URL=... uv run python -m roleradar ingest --source ashby-teton --max-pages 1
+   ROLERADAR_DATABASE_URL=... uv run python -m roleradar ingest --source ashby-pandektes --max-pages 1
+   ROLERADAR_DATABASE_URL=... uv run python -m roleradar boards verify
+   ROLERADAR_DATABASE_URL=... uv run python -m roleradar reconcile-matches --dry-run
    ```
 
    Rollback: `uv run alembic downgrade -1` drops `board_bindings` (the config
    registry still resolves the two known namespaces, so partitions are
    unchanged); re-apply with `uv run alembic upgrade head`.
-7. Run `uv run roleradar serve`. Query the loopback API at
+7. Run `uv run python -m roleradar serve`. Query the loopback API at
    `http://127.0.0.1:8000/jobs` or open `http://127.0.0.1:8000/docs` for the
    OpenAPI UI. The API makes no network calls on startup and never ingests.
 
@@ -235,7 +240,7 @@ To serve the built dashboard from the API process (single loopback origin):
 
 ```sh
 cd frontend && npm run build && cd ..
-uv run roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
+uv run python -m roleradar serve   # dashboard at http://127.0.0.1:8000/, API routes
                           # (/jobs, /catalog/summary, /ingestion-runs, /docs)
                           # keep precedence; without frontend/dist the API is
                           # served alone (--static-dir DIR to override)
@@ -283,7 +288,10 @@ minimal macOS-native launchd wrapper (`ops/scheduler.sh` + rendered
 `ops/com.roleradar.scheduler.plist`) because a shell `nohup … &` scheduler did
 not survive coding-session restarts; launchd keeps exactly one detached
 `roleradar schedule` process alive (KeepAlive), with persistent unbuffered
-logs in `~/Library/Logs/roleradar/scheduler.log`. The privacy boundary is
+logs in `~/Library/Logs/roleradar/scheduler.log`. The job is launched as
+`uv run python -m roleradar schedule ...` with `WorkingDirectory` set to the
+repository root — the run-from-source command form above — so it needs no
+`PYTHONPATH` workaround. The privacy boundary is
 unchanged: the scheduler runs only the local CLI (PostgreSQL on 127.0.0.1,
 configured provider APIs); the read API stays loopback-only.
 
@@ -312,10 +320,10 @@ ops/scheduler.sh ensure-stopped
 ```
 
 A plain in-process loop also remains supported for ad-hoc runs:
-`uv run roleradar schedule --tick-seconds 300 --max-pages 2 --max-ticks N`
+`uv run python -m roleradar schedule --tick-seconds 300 --max-pages 2 --max-ticks N`
 (SIGINT/SIGTERM stops cleanly after the current source), or an OS-level
 schedule invoking the bounded CLI hourly
-(`7 * * * *  cd /path/to/roleradar && uv run roleradar ingest --all --max-pages 2`).
+(`7 * * * *  cd /path/to/roleradar && uv run python -m roleradar ingest --all --max-pages 2`).
 
 Report the evaluation results when the ACTUAL observation window completes —
 state the real window and any documented interruptions; do not imply seven
@@ -365,15 +373,37 @@ provider content, secrets, and personal data. Use synthetic records in
 examples and screenshots. Report live checks with request shapes, aggregate
 counts, and sanitized failures. [GitHub repository visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings/managing-repository-settings/visibility).
 
-## macOS note: uv editable installs and CPython 3.13.15+
+## Running the CLI from source
 
-On this Mac, uv marks its editable-install `.pth` file with the macOS
-`UF_HIDDEN` flag, and recent CPython 3.13 point releases skip hidden `.pth`
-files in `site.py`. The symptom is `ModuleNotFoundError: No module named
-'roleradar'` from `uv run roleradar ...` after uv reinstalls the project.
-Workarounds: `chflags nohidden .venv/lib/python3.13/site-packages/_editable_impl_roleradar.pth`
-after `uv sync`, or prefix commands with `PYTHONPATH=$PWD`. Linux CI is
-unaffected.
+RoleRadar is an application run from the source tree, not an installed
+library. `pyproject.toml` sets `[tool.uv] package = false`, so `uv sync
+--locked` installs only the dependencies and never creates an editable-install
+`.pth` file in `.venv`. Run every CLI command from the repository root as:
+
+```sh
+uv run python -m roleradar <command> ...
+# reliable startup command for the API:
+uv run python -m roleradar serve
+```
+
+`python -m` puts the repository root first on `sys.path`, so the `roleradar/`
+source tree is imported directly — no `.pth` file, no `PYTHONPATH`, and no
+`chflags` repair after `uv sync`. This works identically on macOS and Linux
+with any CPython 3.13 point release.
+
+Background (the former macOS issue): uv marks the files it installs on macOS
+with the `UF_HIDDEN` flag, and CPython 3.13 point releases skip hidden `.pth`
+files in `site.py` (`site.addpackage`). The old editable install therefore
+stopped working after every `uv sync`, and `uv run roleradar ...` failed with
+`ModuleNotFoundError: No module named 'roleradar'`; the manual workarounds were
+`chflags nohidden .venv/lib/python3.13/site-packages/_editable_impl_roleradar.pth`
+or prefixing commands with `PYTHONPATH=$PWD`. With `package = false` no such
+`.pth` is ever created, so neither workaround is needed. `uv run alembic ...`
+keeps working as before because `alembic.ini` sets `prepend_sys_path = .`, and
+the launchd scheduler (`ops/scheduler.sh` + `ops/com.roleradar.scheduler.plist`)
+uses the same `uv run python -m roleradar schedule ...` command form with
+`WorkingDirectory` set to the repository root, so it needs no `PYTHONPATH`
+either.
 
 ## Hand a milestone back
 

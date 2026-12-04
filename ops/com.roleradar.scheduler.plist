@@ -7,10 +7,19 @@
 
     <!-- The existing local scheduler loop, launched detached from any shell or
          agent session so it survives coding-session restarts. -->
+    <!-- Run the CLI from the source tree: `uv run python -m roleradar ...`
+         (pyproject.toml sets [tool.uv] package = false, so .venv has no
+         editable-install .pth; on macOS uv marks installed .pth files
+         UF_HIDDEN and CPython 3.13 skips hidden .pth files in site.py, which
+         broke the old `uv run roleradar ...` console script). `python -m`
+         puts WorkingDirectory (the repository root) first on sys.path, so no
+         PYTHONPATH is needed. -->
     <key>ProgramArguments</key>
     <array>
         <string>__UV_BIN__</string>
         <string>run</string>
+        <string>python</string>
+        <string>-m</string>
         <string>roleradar</string>
         <string>schedule</string>
         <string>--tick-seconds</string>
@@ -21,14 +30,11 @@
     <key>WorkingDirectory</key>
     <string>__REPO_DIR__</string>
 
-    <!-- Unbuffered output (PYTHONUNBUFFERED) plus the macOS editable-install
-         PYTHONPATH workaround, so the persistent log below fills immediately. -->
+    <!-- Unbuffered output, so the persistent log below fills immediately. -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
-        <key>PYTHONPATH</key>
-        <string>__REPO_DIR__</string>
     </dict>
 
     <!-- Persistent logs. -->

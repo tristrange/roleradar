@@ -31,13 +31,17 @@ def test_install_render_never_auto_starts_or_restarts(tmp_path: Path) -> None:
     assert d["RunAtLoad"] is False  # no start at load/login
     assert d["KeepAlive"] is False  # no keep-alive from mere installation
     args = d["ProgramArguments"]
-    assert args[1:4] == ["run", "roleradar", "schedule"]
+    # Run from source: `uv run python -m roleradar schedule ...` — the project
+    # is not installed into .venv ([tool.uv] package = false), so the CLI is
+    # imported via the repository root that `python -m` puts on sys.path.
+    assert args[1:6] == ["run", "python", "-m", "roleradar", "schedule"]
     assert "--tick-seconds" in args and "--max-pages" in args
     # Persistent, unbuffered logs.
     assert d["StandardOutPath"].endswith("/roleradar/scheduler.log")
     assert d["StandardErrorPath"] == d["StandardOutPath"]
     assert d["EnvironmentVariables"]["PYTHONUNBUFFERED"] == "1"
-    assert d["EnvironmentVariables"]["PYTHONPATH"] == str(REPO)
+    # No PYTHONPATH workaround: WorkingDirectory is enough for `python -m`.
+    assert "PYTHONPATH" not in d["EnvironmentVariables"]
     assert d["WorkingDirectory"] == str(REPO)
     # Loopback privacy boundary: the job runs only the local CLI.
     assert "serve" not in args

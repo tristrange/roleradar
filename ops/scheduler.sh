@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # RoleRadar local scheduler — minimal macOS launchd wrapper (M03C).
 #
-# The scheduler itself is unchanged: `uv run roleradar schedule --tick-seconds N
-# --max-pages M`. launchd only keeps that ONE process alive across coding-session
-# restarts (a shell `nohup ... &` does not survive the launching session). The
+# The scheduler itself is unchanged: `uv run python -m roleradar schedule
+# --tick-seconds N --max-pages M` (run from the repository root; the project is
+# not installed into .venv, so the CLI runs from source via `python -m` — see
+# docs/DEVELOPMENT.md, "Running the CLI from source"). launchd only keeps that
+# ONE process alive across coding-session restarts (a shell `nohup ... &` does
+# not survive the launching session). The
 # PostgreSQL advisory lock remains the real duplicate-instance guard: a second
 # scheduler invocation exits 3 (lock busy) and never writes concurrently.
 #

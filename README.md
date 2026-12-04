@@ -4,7 +4,7 @@ RoleRadar is a personal job intelligence platform for finding software, AI, mach
 
 The code is public. The job-search instance and its live data are private. The planned portfolio demo uses synthetic data. [Product and data boundaries](docs/PRODUCT.md#public-code-and-private-data).
 
-The first implementation milestone (ingest and inspect) is implemented: a local PostgreSQL database, an ingestion CLI, and a read-only inspection API. See [development](docs/DEVELOPMENT.md) to run it.
+The first implementation milestone (ingest and inspect) is implemented: a local PostgreSQL database, an ingestion CLI, and a read-only inspection API. Quick start from the repository root: `uv sync --locked`, `docker compose up -d db`, `uv run alembic upgrade head`, then `uv run python -m roleradar serve` (the API at `http://127.0.0.1:8000`). See [development](docs/DEVELOPMENT.md) for the full workflow.
 
 | Start here | Use it to |
 | --- | --- |
