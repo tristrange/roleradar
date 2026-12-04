@@ -20,22 +20,28 @@ reviewed allowlist only (`[live_lookup].allow`, validated at config load):
   sending). Cooldowns return promptly with ZERO dispatch and a sanitized
   retry time. A ledger/pacing database failure is a CLOSED GATE: the lookup
   is refused with a sanitized kind, never dispatched blind.
-- **Provider-enforced embargo (M04F: restart-safe).** A 429 with a valid
-  `Retry-After` (seconds or HTTP-date) sets an embargo on the scope (shared
-  request-group name, else host, else source key), shared across every board
-  or source of that scope. The embargo is persisted in `live_embargoes` as
-  ONLY the scope key and the absolute UTC expiry — so an app restart cannot
-  reopen it — and is checked under the same writer lock on every path sharing
-  the scope (board lookup, Careers Denmark search, ingestion preflight,
-  `probe-mcp`). Recording preserves the latest active expiry; store failures
-  fail closed, and a failed embargo WRITE persists a fail-closed recovery
-  marker on disk before the boundary is released plus a pending-recovery
-  write retried on every later locked path, so an unresolved embargo can
-  never be silently reopened — not even across an immediate restart. Later
-  clicks within an active
-  embargo return cooldown with zero dispatch. No response strings or IDs are
-  persisted for pacing; only the allowlisted `provider_requests` rows (source,
-  host, group, time) and the sanitized embargo row are retained.
+- **Provider-enforced embargo (M04F: restart-safe when durable storage works).**
+  A 429 with a valid `Retry-After` (seconds or HTTP-date) sets an embargo on
+  the scope (shared request-group name, else host, else source key), shared
+  across every board or source of that scope. The embargo is persisted in
+  `live_embargoes` as ONLY the scope key and the absolute UTC expiry — so an
+  app restart cannot reopen it — and is checked under the same writer lock on
+  every path sharing the scope (board lookup, Careers Denmark search,
+  ingestion preflight, `probe-mcp`). Recording preserves the latest active
+  expiry; store failures fail closed. Durability ladder (see
+  `roleradar/ingestion/embargo.py`): a successful database write is restart-
+  safe ("durable"); a failed database write falls back to a fail-closed
+  recovery marker on disk (still restart-safe, "recovery_marker", flushed
+  into the DB on later locked paths); if BOTH durable mechanisms fail, the
+  embargo is held in process memory only (fail closed for this runtime) and
+  the outcome reports `embargo_persistence="unresolved"` — an operational
+  failure requiring intervention that is NOT restart-safe and is never
+  claimed as such. An unreadable recovery marker is quarantined, never
+  discarded, and fails every scope closed (`embargo_recovery_unreadable`)
+  until resolved. Later clicks within an active embargo return cooldown with
+  zero dispatch. No response strings or IDs are persisted for pacing; only the
+  allowlisted `provider_requests` rows (source, host, group, time) and the
+  sanitized embargo row are retained.
 - **Nothing durable about content.** No ingestion run record, no catalog
   mutation, no identity evidence, no cache, no browser storage, no logs with
   provider content/IDs/queries/exceptions: the page is parsed by the existing
@@ -84,11 +90,18 @@ reviewed allowlist only (`[live_lookup].allow`, validated at config load):
   action deadline, 2 s spacing and the shared host quota of ≤2,000 attempts
   per rolling 24 h). Outcomes distinguish genuinely empty (validated response
   with zero raw postings) from all-rejected, partial and locally filtered
-  results. Results are transient and in-memory only.
+  results; a later-page failure keeps the earlier pages as an explicit
+  partial outcome with a sanitized reason and never requests further pages.
+  `original_url` is preserved as the validated original LISTING link only
+  (safe public HTTPS, non-aggregator, non-generic, public host); `apply_url`
+  stays absent unless separate supported application-link evidence exists,
+  and listing URLs are never fetched to establish link liveness. Results are
+  transient and in-memory only.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
@@ -125,10 +138,19 @@ from roleradar.domain import (
     TransportError,
     WorkMode,
 )
-from roleradar.ingestion.embargo import EmbargoStore, embargo_scope
+from roleradar.ingestion.embargo import (
+    EmbargoRecoveryUnreadableError,
+    EmbargoStorageError,
+    EmbargoStore,
+    embargo_scope,
+)
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
-from roleradar.live.geo import area_match, danish_evidence, explicit_geo_mismatch
+from roleradar.live.geo import (
+    area_match,
+    danish_evidence,
+    workplace_excludes_denmark,
+)
 from roleradar.live.mcp import McpLiveBoundary
 from roleradar.providers.base import (
     Provider,
@@ -255,6 +277,12 @@ class LiveLookupOutcome:
     accounted_attempts: int = 0
     http_requests: int = 0
     tool_calls: int = 0
+    # How a recorded provider embargo was persisted: "durable" (database row,
+    # restart-safe), "recovery_marker" (fail-closed marker on disk, still
+    # restart-safe; retried into the DB later), "unresolved" (NO durable
+    # storage worked — in-process fail-closed only, NOT restart-safe,
+    # intervention required), or None when no embargo was recorded.
+    embargo_persistence: str | None = None
 
 
 class LiveSearchValidationError(ValueError):
@@ -297,6 +325,8 @@ class LiveSearchOutcome:
 
     - "ok"             — accepted rows, none rejected/duplicated/filtered
     - "partial"        — accepted rows plus rejected/duplicate/filtered rows
+                         OR a later page failed after earlier pages were
+                         accepted (previously accepted rows are kept)
     - "empty"          — a VALIDATED provider response with ZERO RAW postings
     - "all_rejected"   — raw rows were returned but every row was rejected
     - "filtered_empty" — rows were accepted but the owner's local area filter
@@ -332,6 +362,8 @@ class LiveSearchOutcome:
     tool_calls: int
     http_requests: int
     dispatched: bool = False
+    # Persistence of a recorded provider embargo — see LiveLookupOutcome.
+    embargo_persistence: str | None = None
 
 
 def normalize_page(
@@ -374,6 +406,55 @@ def _groups_for_host(
         for g in request_groups
         if wanted in {h.lower() for h in g.hosts}
     )
+
+
+# Local hostnames that never identify a public employer site.
+_LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan")
+
+
+def _is_public_host(hostname: str) -> bool:
+    """True only for a host that can be a public employer site: not a local
+    name and, when it is an IP literal, globally routable (never loopback,
+    private, link-local, reserved, multicast or unspecified)."""
+    host = hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(_LOCAL_HOST_SUFFIXES):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # a DNS name, not an IP literal
+    return bool(
+        ip.is_global and not ip.is_multicast and not ip.is_reserved and not ip.is_unspecified
+    )
+
+
+# Path segments that make up a generic career-page URL rather than a specific
+# listing (compared lowercase, ignoring case and a trailing slash).
+_GENERIC_CAREER_SEGMENTS = frozenset(
+    {
+        "careers",
+        "jobs",
+        "job",
+        "opportunities",
+        "vacancies",
+        "vacatures",
+        "stillinger",
+        "openings",
+        "positions",
+        "en",
+        "da",
+        "dk",
+    }
+)
+
+
+def _is_generic_career_path(path: str) -> bool:
+    """True when the path is a bare career-page root (or only language/section
+    segments), not a specific posting path like `/jobs/123`."""
+    segments = [s for s in path.lower().strip("/").split("/") if s]
+    if not segments:
+        return True
+    return all(s in _GENERIC_CAREER_SEGMENTS for s in segments)
 
 
 class LiveLookupService:
@@ -508,12 +589,17 @@ class LiveLookupService:
 
     def _flush_pending_embargo_locked(self, scope: str) -> bool:
         """Retry a pending (failed) embargo write for `scope`. Returns False
-        when the write still fails — the caller then fails closed for that
-        scope, so an unresolved embargo is never dispatched past."""
+        when the write still fails (database AND marker) — the caller then
+        fails closed for that scope, so an unresolved embargo is never
+        dispatched past."""
         expiry = self._pending_embargo.get(scope)
         if expiry is None:
             return True
-        if not self._embargo_store.record_or_marker(scope, expiry):
+        try:
+            landed = self._embargo_store.record_or_marker(scope, expiry)
+        except EmbargoStorageError:
+            return False
+        if not landed:
             return False
         del self._pending_embargo[scope]
         return True
@@ -522,10 +608,18 @@ class LiveLookupService:
         """Seconds until the scope's embargo expires (0 when none), or None
         when the accounting layer fails (fail closed). Flushes pending
         recovery writes for the scope first; reads the durable row and the
-        in-memory mirror."""
-        if not self._flush_pending_embargo_locked(scope):
-            return None
+        in-memory mirror. When the durable write is still unresolved, the
+        IN-PROCESS embargo still counts (cooldown, fail closed). Raises
+        EmbargoRecoveryUnreadableError when an unreadable recovery marker
+        exists (every scope fails closed until an operator resolves it)."""
         now0 = self._now()
+        if not self._flush_pending_embargo_locked(scope):
+            # Storage still unresolved: fail closed, but the in-process
+            # fail-closed embargo for this scope still applies.
+            memory = self._embargo_memory.get(scope)
+            if memory is not None and memory > now0:
+                return (memory - now0).total_seconds()
+            return None
         durable = self._embargo_store.active_expiry(scope)  # raises -> fail closed
         memory = self._embargo_memory.get(scope)
         wait = 0.0
@@ -534,23 +628,34 @@ class LiveLookupService:
                 wait = max(wait, (expiry - now0).total_seconds())
         return wait
 
-    def _record_embargo(self, scope: str, retry_after: float) -> None:
-        """Record a provider Retry-After embargo: in-memory always, durable
-        when the store write succeeds; a failed write persists a fail-closed
-        recovery marker on disk AND goes to the pending-recovery set (retried
-        on later locked paths, fail closed), so even an immediate restart
-        cannot reopen an unresolved embargo."""
+    def _record_embargo(self, scope: str, retry_after: float) -> str:
+        """Record a provider Retry-After embargo. Returns how it was persisted:
+        "durable" (database row — restart-safe), "recovery_marker" (fail-closed
+        marker on disk — still restart-safe, retried into the DB on later
+        locked paths), or "unresolved" (both durable mechanisms failed: kept
+        in process memory + the pending-recovery set ONLY, fail closed for
+        this runtime but NOT restart-safe — surfaced for intervention).
+        The in-memory embargo is ALWAYS set (in-process fail closed)."""
         expiry = self._now() + timedelta(seconds=max(0.0, retry_after))
         current = self._embargo_memory.get(scope)
         if current is not None and current > expiry:
             expiry = current  # preserve the latest active expiry
         self._embargo_memory[scope] = expiry
-        if not self._embargo_store.record_or_marker(scope, expiry):
-            # Unresolved embargo write: the recovery marker is on disk before
-            # this boundary is released and the pending set retries the
-            # durable write on every later locked path (fail closed until it
-            # lands), so a restart cannot reopen the embargo.
+        try:
+            durable = self._embargo_store.record_or_marker(scope, expiry)
+        except EmbargoStorageError:
+            # Unresolved storage failure: in-process fail-closed embargo plus
+            # the pending-recovery retry on every later locked path; the
+            # caller surfaces the sanitized operational failure.
             self._pending_embargo[scope] = expiry
+            return "unresolved"
+        if not durable:
+            # The marker is on disk (restart-safe); retry the DB write on
+            # later locked paths until it lands (fail closed meanwhile).
+            self._pending_embargo[scope] = expiry
+            return "recovery_marker"
+        self._pending_embargo.pop(scope, None)
+        return "durable"
 
     def _lookup_locked(
         self, cfg: SourceConfig, board: BoardEntry, credit: tuple[str, str, str]
@@ -575,6 +680,13 @@ class LiveLookupService:
         embargo_key = embargo_scope(host, groups, cfg.source_key)
         try:
             embargo_wait = self._embargo_wait_locked(embargo_key)
+        except EmbargoRecoveryUnreadableError:
+            # An unreadable recovery marker exists: the affected scope is
+            # unknown, so this path fails closed with a sanitized operational
+            # failure requiring intervention (zero dispatch).
+            return self._outcome(
+                "error", credit, looked_up_at=None, error_kind="embargo_recovery_unreadable"
+            )
         except SQLAlchemyError:
             # Embargo store unreadable: fail closed, zero dispatch.
             return self._outcome(
@@ -654,11 +766,13 @@ class LiveLookupService:
                 "error", credit, looked_up_at=self._now(), error_kind="accounting_unavailable"
             )
         except ThrottledError as exc:
+            persistence = None
             if exc.retry_after is not None:
                 # Honor Retry-After on the scope (shared across the group's
-                # boards), durable across restarts; a failed write is held
-                # for recovery (fail closed) — see _record_embargo.
-                self._record_embargo(embargo_key, exc.retry_after)
+                # boards). The return value says how the embargo was persisted
+                # ("durable" / "recovery_marker" / "unresolved") and is surfaced
+                # on the outcome; "unresolved" is NOT restart-safe.
+                persistence = self._record_embargo(embargo_key, exc.retry_after)
             return self._outcome(
                 "error",
                 credit,
@@ -667,6 +781,7 @@ class LiveLookupService:
                 retry_after=exc.retry_after,
                 dispatched=self._dispatch_reached(provider),
                 provider=provider,
+                embargo_persistence=persistence,
             )
         except RunBudgetExceededError:
             # Raised both during pacing (BEFORE the accounting boundary
@@ -864,6 +979,8 @@ class LiveLookupService:
         scope = embargo_scope(host, groups, cfg.source_key)
         try:
             embargo_wait = self._embargo_wait_locked(scope)
+        except EmbargoRecoveryUnreadableError:
+            return self._search_error("error", credit, "embargo_recovery_unreadable", None)
         except SQLAlchemyError:
             return self._search_error("error", credit, "accounting_unavailable", None)
         if embargo_wait is None:
@@ -939,9 +1056,17 @@ class LiveLookupService:
             # Ledger/embargo charge failure before transmission: CLOSED GATE.
             return self._search_error("error", credit, "accounting_unavailable", None, provider)
         except ThrottledError as exc:
+            persistence = None
             if exc.retry_after is not None:
-                self._record_embargo(scope, exc.retry_after)
-            return self._search_error("error", credit, "throttled", exc.retry_after, provider)
+                persistence = self._record_embargo(scope, exc.retry_after)
+            return self._search_error(
+                "error",
+                credit,
+                "throttled",
+                exc.retry_after,
+                provider,
+                embargo_persistence=persistence,
+            )
         except RunBudgetExceededError:
             return self._search_error("error", credit, "timeout", None, provider)
         except PermanentRequestError:
@@ -981,8 +1106,11 @@ class LiveLookupService:
             status = "all_rejected"
         elif displayed == 0:
             status = "filtered_empty"
-        elif result.rejected:
-            status = "partial"  # some provider rows were rejected
+        elif result.rejected or result.page_failures:
+            # partial: some provider rows were rejected, or a later page
+            # failed after earlier pages were accepted (kept as a partial
+            # outcome with a sanitized stop reason, never silently "ok").
+            status = "partial"
         else:
             status = "ok"
         accounted, http_requests, tool_calls = self._accounting_counts(provider)
@@ -1017,10 +1145,13 @@ class LiveLookupService:
 
         The owner's local filter applies the editable municipality list to the
         workplace evidence for the Copenhagen area; the broader Danish view
-        excludes only EXPLICIT geographic mismatches and labels unresolved
+        excludes only workplace evidence that is EXPLICITLY non-Danish with no
+        verified Danish alternative (multiple valid workplace locations are
+        alternatives, so "Copenhagen / Stockholm" stays) and labels unresolved
         rows. A regional hit, Danish address or bare `Remote` leaves remote
-        eligibility unknown. Missing/conflicting workplace, work mode,
-        Denmark eligibility, employment type and seniority stay unknown."""
+        eligibility unknown — a Danish workplace or a regional search is
+        never read as Denmark eligibility. Missing/conflicting workplace, work
+        mode, Denmark eligibility, employment type and seniority stay unknown."""
         aggregator_hosts = {
             h.lower()
             for h in (
@@ -1034,20 +1165,20 @@ class LiveLookupService:
         items: list[LiveSearchItem] = []
         filtered = 0
         for obs in result.observations:
-            location = obs.location_text or obs.geography_text
             is_area = area_match(obs.location_text, obs.geography_text, self._area)
+            has_danish = danish_evidence(obs.location_text) or danish_evidence(obs.geography_text)
             if area == "copenhagen":
                 if not is_area:
                     filtered += 1
                     continue
                 label = "area"
             else:
-                if explicit_geo_mismatch(location):
+                if workplace_excludes_denmark(obs.location_text, obs.geography_text, self._area):
                     filtered += 1
                     continue
                 if is_area:
                     label = "area"
-                elif danish_evidence(location):
+                elif has_danish:
                     label = "denmark"
                 else:
                     label = "unresolved"
@@ -1062,7 +1193,11 @@ class LiveLookupService:
                     employment_type=obs.employment_type,
                     published_at=obs.published_at,
                     listing_url=link,
-                    apply_url=link,
+                    # `original_url` is evidence of the original LISTING link,
+                    # not a direct application URL: apply_url stays absent
+                    # unless separate supported application-link evidence exists
+                    # (none is documented for search results).
+                    apply_url=None,
                     area_label=label,
                 )
             )
@@ -1070,10 +1205,12 @@ class LiveLookupService:
 
     def _search_link_ok(self, url: str | None, aggregator_hosts: set[str]) -> str | None:
         """Offer the UNCHANGED `original_url` only when it validates as a safe
-        public HTTPS listing link: absolute https, no credentials, a real
-        host that is not the aggregator itself, and a non-generic path.
+        PUBLIC HTTPS listing link under the accepted link-validation contract:
+        absolute https, no credentials, a public host (never the aggregator
+        itself, a loopback/private/link-local IP or a local name), and a
+        non-generic path (a bare career-page root is not a listing link).
         Missing, unsafe or generic links are non-actionable (None) and never
-        fetched during search."""
+        fetched during search — link liveness is never probed."""
         if not url or not is_http_url(url):
             return None
         try:
@@ -1087,8 +1224,10 @@ class LiveLookupService:
         host = parts.hostname.lower()
         if host in aggregator_hosts:
             return None  # generic aggregator link: non-actionable
-        if parts.path in ("", "/"):
-            return None  # generic page: non-actionable
+        if not _is_public_host(host):
+            return None  # non-public host (localhost / private IP / .local): refused
+        if _is_generic_career_path(parts.path):
+            return None  # generic career page: non-actionable
         return url
 
     def _search_error(
@@ -1098,6 +1237,7 @@ class LiveLookupService:
         error_kind: str | None,
         retry_after: float | None,
         provider: CareersdenmarkProvider | None = None,
+        embargo_persistence: str | None = None,
     ) -> LiveSearchOutcome:
         accounted = http_requests = tool_calls = 0
         dispatched = False
@@ -1126,6 +1266,7 @@ class LiveLookupService:
             tool_calls=tool_calls,
             http_requests=http_requests,
             dispatched=dispatched,
+            embargo_persistence=embargo_persistence,
         )
 
     def _binding_consistent(self, cfg: SourceConfig, board: BoardEntry) -> bool:
@@ -1183,6 +1324,7 @@ class LiveLookupService:
         retry_after: float | None = None,
         dispatched: bool = False,
         provider: Provider | None = None,
+        embargo_persistence: str | None = None,
     ) -> LiveLookupOutcome:
         accounted = http_requests = tool_calls = 0
         if provider is not None:
@@ -1203,6 +1345,7 @@ class LiveLookupService:
             accounted_attempts=accounted,
             http_requests=http_requests,
             tool_calls=tool_calls,
+            embargo_persistence=embargo_persistence,
         )
 
 

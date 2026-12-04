@@ -296,6 +296,19 @@ blocks ALL ingest/scheduler requests):
   restart cannot reopen an unresolved embargo. Rollback:
   `uv run alembic downgrade -1` drops `live_embargoes`; disable the live
   surface by emptying `[live_lookup].allow` / `search_allow`.
+  **Durability guarantees and limitations (post-merge review):** the embargo
+  is restart-safe when the database write succeeds (`embargo_persistence=
+  "durable"`) or when only the database write fails but the marker file is
+  writable (`"recovery_marker"`, still restart-safe; flushed into the DB on
+  later locked paths). If BOTH durable mechanisms fail (or no marker dir is
+  configured), the embargo is held in process memory only — fail closed for
+  the current runtime, but NOT restart-safe — and the outcome reports
+  `embargo_persistence="unresolved"` as an operational failure requiring
+  intervention; the UI says so explicitly and never claims restart safety in
+  that case. An unreadable/corrupt recovery marker is quarantined (renamed to
+  `*.unreadable`, never deleted or treated as "no embargo") and every scope
+  fails closed (`embargo_recovery_unreadable`) until an operator resolves the
+  file. Outcomes report the persistence mode on both live endpoints.
 - `roleradar probe-mcp --source careersdenmark` now shares the SAME boundary:
   it runs under the writer lock, honors the durable embargo and shared pacing
   (refused with exit 3 and zero requests when embargoed/cooldown), records a

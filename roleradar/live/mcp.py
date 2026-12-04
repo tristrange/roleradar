@@ -86,21 +86,27 @@ class McpLiveBoundary:
     def embargo_wait(self) -> float:
         """Seconds until the scope's active embargo expires (0 when none).
 
-        Raises SQLAlchemyError on a store failure: the caller fails closed."""
+        Raises SQLAlchemyError on a store failure and
+        EmbargoRecoveryUnreadableError when an unreadable recovery marker
+        exists: the caller fails closed (zero dispatch)."""
         expiry = self._embargo.active_expiry(self.scope_key)
         if expiry is None:
             return 0.0
         return max(0.0, (expiry - self._now()).total_seconds())
 
-    def record_throttle(self, retry_after_seconds: float) -> bool:
+    def record_throttle(self, retry_after_seconds: float) -> str:
         """Persist a provider Retry-After embargo (absolute UTC expiry, latest
-        active expiry preserved). Returns True when the row is durable; on a
-        database failure a fail-closed recovery marker is written instead and
-        False is returned (the caller reports the unresolved persistence, and
-        every later read still fails closed via the marker)."""
-        return self._embargo.record_or_marker(
+        active expiry preserved). Returns "durable" when the row landed in the
+        database, "recovery_marker" when a database failure was covered by a
+        fail-closed recovery marker on disk (still restart-safe; retried into
+        the database on later locked paths). Raises EmbargoStorageError when
+        BOTH durable mechanisms failed — the caller then reports the
+        unresolved, not-restart-safe storage failure (intervention required)
+        instead of claiming durability."""
+        durable = self._embargo.record_or_marker(
             self.scope_key, self._now() + timedelta(seconds=max(0.0, retry_after_seconds))
         )
+        return "durable" if durable else "recovery_marker"
 
     # ------------------------------------------------------------------
     # Pacing (ledger-backed, cross-invocation; pure read, no side effects)

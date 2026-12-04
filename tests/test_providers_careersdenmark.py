@@ -140,12 +140,10 @@ def test_mcp_mapping_and_cursor_pagination() -> None:
             assert first.title == "Software Engineer III"
             assert first.employer_label == "Trustpilot"
             assert first.location_text == "Copenhagen"
-            # Original employer posting link preserved unchanged.
-            assert (
-                first.listing_url
-                == first.apply_url
-                == "https://ats.example.com/careers/job/8433892"
-            )
+            # Original employer LISTING link preserved unchanged; it is not
+            # automatically an apply URL (no separate application-link evidence).
+            assert first.listing_url == "https://ats.example.com/careers/job/8433892"
+            assert first.apply_url is None
             # Date-only posted_at keeps day precision.
             assert first.published_at == datetime(2026, 12, 1, tzinfo=UTC)
             assert first.published_at_precision == "day"

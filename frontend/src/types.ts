@@ -228,6 +228,11 @@ export interface LiveLookupResult {
   accounted_attempts: number;
   http_requests: number;
   tool_calls: number;
+  // How a recorded provider embargo was persisted: "durable" (database row,
+  // restart-safe), "recovery_marker" (fail-closed marker on disk, still
+  // restart-safe), "unresolved" (no durable storage worked — in-process only,
+  // NOT restart-safe, intervention required), or null when no embargo.
+  embargo_persistence: "durable" | "recovery_marker" | "unresolved" | null;
 }
 
 // --- M04F Careers Denmark live search (transient, ADR 0007 C) ---------------
@@ -282,4 +287,6 @@ export interface LiveSearchResult {
   http_requests: number;
   tool_calls: number;
   dispatched: boolean;
+  // How a recorded provider embargo was persisted — see LiveLookupResult.
+  embargo_persistence: "durable" | "recovery_marker" | "unresolved" | null;
 }

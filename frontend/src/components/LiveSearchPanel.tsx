@@ -111,10 +111,14 @@ export function LiveSearchPanel({
     setSearch(null);
     setError(null);
     setBusy(true);
+    // The transient lifetime is ABSOLUTE from search INITIATION (not from
+    // response receipt): the deadline is armed when the Search action starts,
+    // so a slow response cannot extend the 15-minute window.
+    const expiresAt = Date.now() + UI_LIFETIME_MS;
     try {
       const result = await searchLive({ source: sourceKey, query: term, area, pages });
       if (my !== seq.current) return; // cleared or superseded meanwhile
-      setSearch({ sourceKey, result, expiresAt: Date.now() + UI_LIFETIME_MS });
+      setSearch({ sourceKey, result, expiresAt });
     } catch (err) {
       if (my !== seq.current) return;
       const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);
@@ -196,7 +200,9 @@ export function LiveSearchPanel({
             </button>
           )}
       </form>
-      {busy && <Loading label="Searching Careers Denmark (one bounded request)…" />}
+      {/* One Search action is a bounded MULTI-request MCP action (session
+          initialize + notification + up to two search POSTs) — not one request. */}
+      {busy && <Loading label="Searching Careers Denmark (one bounded multi-request action)…" />}
       {error && (
         <div className="state state-error" role="alert">
           {error}
@@ -235,9 +241,13 @@ function SearchResults({ state }: { state: SearchState }) {
         {" · "}
         {r.pages_fetched} page{r.pages_fetched === 1 ? "" : "s"}
         {r.capped ? " · capped (more may exist)" : ""}
-        {r.later_page_failed ? " · a later page failed" : ""} · transient, not saved ·{" "}
-        {r.accounted_attempts} accounted attempt{r.accounted_attempts === 1 ? "" : "s"},{" "}
-        {r.tool_calls} tool call{r.tool_calls === 1 ? "" : "s"}, {r.http_requests} HTTP request
+        {r.later_page_failed ? ` · a later page failed (${r.stop_reason ?? "page_failed"})` : ""}
+        {r.stop_reason && !r.later_page_failed && r.stop_reason !== "exhausted"
+          ? ` · stopped: ${r.stop_reason}`
+          : ""}{" "}
+        · transient, not saved · {r.accounted_attempts} accounted attempt
+        {r.accounted_attempts === 1 ? "" : "s"}, {r.tool_calls} tool call
+        {r.tool_calls === 1 ? "" : "s"}, {r.http_requests} HTTP request
         {r.http_requests === 1 ? "" : "s"}
       </p>
       {r.status === "cooldown" && (
@@ -273,6 +283,19 @@ function SearchResults({ state }: { state: SearchState }) {
           )}
         </p>
       )}
+      {r.embargo_persistence === "unresolved" && (
+        <p className="state state-error" role="alert">
+          The provider embargo could NOT be persisted to any durable storage (database and recovery
+          marker both failed). It is held in memory for this session only — NOT restart-safe — and
+          needs intervention (check the configured embargo marker directory).
+        </p>
+      )}
+      {r.embargo_persistence === "recovery_marker" && (
+        <p className="state state-empty">
+          The provider embargo was recorded via a fail-closed recovery marker on disk (restart-safe);
+          the database row is still pending and retried on later actions.
+        </p>
+      )}
       {r.status === "empty" && (
         <p className="state state-empty">The source returned zero postings for this search.</p>
       )}
@@ -304,9 +327,15 @@ function SearchResults({ state }: { state: SearchState }) {
                   <span className={`badge badge-mode-${item.work_mode}`}>
                     {workModeLabel(item.work_mode)}
                   </span>{" "}
-                  {item.employment_type && (
-                    <span className="badge badge-unknown">{item.employment_type}</span>
-                  )}
+                  {/* Missing facts are shown as unknown, never omitted or
+                      inferred: search results carry no documented employment
+                      type, seniority or remote/Denmark eligibility evidence —
+                      a Danish workplace is workplace evidence only. */}
+                  <span className="badge badge-unknown">
+                    {item.employment_type ?? "employment type unknown"}
+                  </span>{" "}
+                  <span className="badge badge-unknown">seniority unknown</span>{" "}
+                  <span className="badge badge-unknown">remote eligibility unknown</span>
                   {item.published_at && (
                     <span> · posted {item.published_at.slice(0, 10)} (upstream)</span>
                   )}
