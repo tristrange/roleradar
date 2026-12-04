@@ -12,8 +12,9 @@ regardless of ingestion order:
    - an upstream board claim, ONLY through an explicit per-aggregator
      per-vendor decoder (``[[matching.upstream_claims]]``) whose
      ``<tenant>:<id>`` parses under the vendor profile AND resolves to exactly
-     one registered board (a regionless claim that matches boards in several
-     regions stays unresolved);
+     one registered board (a regionless claim never resolves for a multi-region
+     vendor such as Lever — even with exactly one matching registered board —
+     and stays inspection evidence);
    - a typed ATS posting URL on a registered vendor posting host, strictly
      validated (entire ID segment, exact host, https, no credentials/port,
      allowed route shape; tracking query and the evidenced apply-route
@@ -67,6 +68,7 @@ from roleradar.models import (
     canonical_pair,
 )
 from roleradar.registry import (
+    VENDOR_PROFILES,
     BoardRef,
     PostingHostProfile,
     merge_persisted_boards,
@@ -155,10 +157,18 @@ class MatchingConfig:
     def resolve_board_any_region(self, vendor: str, tenant: str) -> str | None:
         """Unique registered namespace for (vendor, tenant) across regions.
 
-        A regionless upstream claim is ambiguous when the same tenant string
-        exists in several data planes (e.g. Lever global vs EU): it then
-        resolves to None and stays inspection evidence.
+        A regionless upstream claim is ambiguous whenever the vendor has
+        more than one documented data plane (e.g. Lever global vs EU): it
+        then resolves to None and stays inspection evidence — EVEN IF exactly
+        one matching board is currently registered, because the same tenant
+        string may exist in the other plane and a regionless claim carries no
+        trusted regional context (ADR 0006; M04B1). Only vendors with a
+        single documented region (e.g. Ashby, global) may resolve a
+        regionless claim, and only to a unique registered namespace.
         """
+        profile = VENDOR_PROFILES.get(vendor)
+        if profile is not None and len(profile.regions) > 1:
+            return None
         matches = {
             ns for (v, _region, t), ns in self.board_index.items() if v == vendor and t == tenant
         }

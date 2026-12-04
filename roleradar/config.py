@@ -112,7 +112,9 @@ DEFAULT_CANONICAL_URL_PATTERNS: tuple[str, ...] = ()
 # ONLY through a decoder listed here AND a unique registered board resolution;
 # anything else stays inspection evidence. The Freehire→Ashby `tenant:UUID`
 # contract is the one verified in M02C. Greenhouse/Lever upstream claims have
-# no decoder and stay inert until M04B verifies them.
+# no decoder and stay inert: Lever has no independently verified aggregator
+# contract with regional evidence, and a regionless claim never resolves for a
+# multi-region vendor (M04B1).
 DEFAULT_UPSTREAM_CLAIMS: tuple[dict[str, str], ...] = (
     {"aggregator": "freehire", "vendor": "ashby", "format": "tenant:id"},
 )
@@ -653,10 +655,14 @@ def _check_source_board_links(sources: dict[str, SourceConfig], registry: BoardR
     - Only board state `enabled` may be `enabled = true`: blocked, lookup-only,
       retired and staged entries make no requests.
     - The configured endpoint must equal the registry-derived API origin for
-      the board's (vendor, endpoint family, region), and the Ashby adapter
-      board token must equal the registered tenant.
+      the board's (vendor, endpoint family, region), and the adapter board
+      token (`adapter.board`) must equal the registered tenant.
     - A scope declaring `snapshot=complete_board` requires a snapshot-capable
       (certified) board: new boards stay positive-only until reviewed.
+    - Lever boards (M04B1) are collected from the ungrouped, unfiltered list:
+      any scope parameter is rejected, because the documented `location`,
+      `team`, `department`, `commitment`, `level` and `group` query filters
+      would silently narrow the observed scope.
     - A non-ATS source key that collides with a board namespace is rejected so
       policy references stay namespaced.
     Non-ATS sources without a board binding keep working from plain config.
@@ -703,7 +709,10 @@ def _check_source_board_links(sources: dict[str, SourceConfig], registry: BoardR
                 f"vendor {board.vendor!r} / family {board.endpoint_family!r} / region "
                 f"{board.region!r} (got {source.base_url!r})"
             )
-        if board.vendor == "ashby" and source.adapter.get("board", "").strip() != board.tenant:
+        if (
+            board.vendor in ("ashby", "lever")
+            and source.adapter.get("board", "").strip() != board.tenant
+        ):
             raise ValueError(
                 f"sources.{key}.adapter.board must equal the registered tenant "
                 f"{board.tenant!r} (got {source.adapter.get('board')!r})"
@@ -715,6 +724,12 @@ def _check_source_board_links(sources: dict[str, SourceConfig], registry: BoardR
                 f"sources.{key}: a scope declares snapshot=complete_board but board {key!r} "
                 "is not snapshot_capable; new boards stay positive-only until omission "
                 "validation is independently reviewed"
+            )
+        if board.vendor == "lever" and any(params for params in source.all_scopes().values()):
+            raise ValueError(
+                f"sources.{key}: Lever boards are collected from the ungrouped, unfiltered "
+                "postings list; scope parameters (location/team/department/commitment/level/"
+                "group filters) are not supported — remove the scope parameters"
             )
 
 

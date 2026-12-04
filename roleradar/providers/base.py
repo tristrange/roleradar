@@ -217,6 +217,15 @@ def _ashby_factory(
     return AshbyProvider(source_config, sleep=sleep, monotonic=monotonic)
 
 
+@register_provider("lever")
+def _lever_factory(
+    source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
+) -> Provider:
+    from roleradar.providers.lever import LeverProvider
+
+    return LeverProvider(source_config, sleep=sleep, monotonic=monotonic)
+
+
 @register_provider("himalayas")
 def _himalayas_factory(
     source_config: SourceConfig, *, sleep: SleepFn, monotonic: MonotonicFn
