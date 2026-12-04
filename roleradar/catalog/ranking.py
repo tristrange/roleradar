@@ -48,7 +48,7 @@ from pathlib import Path
 from roleradar.catalog.geo import area_match_hit
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.2-2026-12-04"
+RULES_VERSION = "m06a.3-2026-12-04"
 PROFILE_VERSION = 1
 
 
@@ -458,8 +458,11 @@ def classify_employment(
         )
     if employment_type is not None and employment_type.strip():
         value = employment_type.strip()
-        full = _FULLTIME.search(value)
-        other = _OTHER_TYPE.search(value)
+        # Normalize separators so provider-verbatim values like "full_time"
+        # (Remotive job_type, Arbeitnow job_types) match the same patterns.
+        normalized = re.sub(r"[_\-]+", " ", value)
+        full = _FULLTIME.search(normalized)
+        other = _OTHER_TYPE.search(normalized)
         if full and other:
             return EmploymentSignal.UNKNOWN, (
                 f'employment_type "{value}" mixes full-time and other wording (conflict, '
@@ -523,9 +526,18 @@ def classify_geography(
                 f'work_mode {work_mode.value} + area match "{area_hit}" '
                 f"in location/geography evidence ({mode_src})",
             )
-        return GeographySignal.LOCAL_OUTSIDE, (
-            f"work_mode {work_mode.value} + no area match in location/geography "
-            f"evidence ({mode_src})",
+        # No area match. Only claim "outside" when there IS workplace evidence
+        # that simply does not match the area; with no location/geography
+        # evidence at all the geography stays unresolved (unknown), never
+        # asserted as outside.
+        if (location_text or "").strip() or (geography_text or "").strip():
+            return GeographySignal.LOCAL_OUTSIDE, (
+                f"work_mode {work_mode.value} + location/geography evidence present but no "
+                f"area match ({mode_src})",
+            )
+        return GeographySignal.LOCAL_UNRESOLVED, (
+            f"work_mode {work_mode.value} but no location/geography evidence at all — "
+            f"workplace unresolved ({mode_src})",
         )
     # Unknown work mode: a verified in-area workplace stays useful with an
     # explicit unknown-mode label; without area evidence it is unresolved.
@@ -554,15 +566,18 @@ def classify_technical(title: str, terms: Sequence[str]) -> tuple[str, ...]:
 def _value_rank(
     value: str, preferred: tuple[str, ...], accepted: tuple[str, ...], discouraged: tuple[str, ...]
 ) -> int:
+    """Rank by TIER, not by list position: the preferred list is an explicit
+    order, but every accepted value shares one rank and every discouraged
+    value shares one rank, so a neutral profile (everything accepted) leaves
+    the dimension fully inert instead of imposing the enum's declaration
+    order."""
     if value in preferred:
         return preferred.index(value)
-    base = len(preferred)
     if value in accepted:
-        return base + accepted.index(value)
-    base += len(accepted)
+        return len(preferred)
     if value in discouraged:
-        return base + discouraged.index(value)
-    return base + len(discouraged)
+        return len(preferred) + 1
+    return len(preferred) + 2
 
 
 def _occupation_rank(family: RoleFamily, preferred: tuple[str, ...]) -> int:

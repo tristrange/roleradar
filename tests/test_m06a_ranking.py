@@ -222,6 +222,11 @@ def test_seniority_markers(title: str, signal: SenioritySignal) -> None:
         # Title-derived fallback only when the structured field is absent.
         (None, "Student Software Developer", EmploymentSignal.OTHER_KNOWN),
         (None, "Backend Developer (fuldtid)", EmploymentSignal.FULL_TIME),
+        # Provider-verbatim underscore values (Remotive job_type, Arbeitnow
+        # job_types) are real catalog inputs and must classify too.
+        ("full_time", "Backend Developer", EmploymentSignal.FULL_TIME),
+        ("part_time", "Backend Developer", EmploymentSignal.OTHER_KNOWN),
+        ("full_time", "Part-time Student Job", EmploymentSignal.UNKNOWN),
     ],
 )
 def test_employment_classification(
@@ -250,11 +255,19 @@ def test_geography_dimensions() -> None:
         WorkMode.UNKNOWN, "Lyngby", None, DenmarkEligibility.UNKNOWN, AREA, prov
     )
     assert g == GeographySignal.LOCAL_AREA_MODE_UNKNOWN
-    # Onsite/hybrid outside the area.
+    # Onsite/hybrid with evidence outside the area.
     g, _ = classify_geography(
         WorkMode.ONSITE, "Berlin", "Berlin, de", DenmarkEligibility.UNKNOWN, AREA, prov
     )
     assert g == GeographySignal.LOCAL_OUTSIDE
+    # Onsite/hybrid with NO location/geography evidence at all stays
+    # unresolved — never asserted as outside (Codex P1: leave uncertain
+    # facts unknown).
+    g, ev = classify_geography(WorkMode.ONSITE, None, None, DenmarkEligibility.UNKNOWN, AREA, prov)
+    assert g == GeographySignal.LOCAL_UNRESOLVED
+    assert any("no location/geography evidence" in e for e in ev)
+    g, _ = classify_geography(WorkMode.HYBRID, "", "  ", DenmarkEligibility.UNKNOWN, AREA, prov)
+    assert g == GeographySignal.LOCAL_UNRESOLVED
     # Unknown mode without area evidence is unresolved.
     g, _ = classify_geography(WorkMode.UNKNOWN, None, None, DenmarkEligibility.UNKNOWN, AREA, prov)
     assert g == GeographySignal.LOCAL_UNRESOLVED
@@ -370,6 +383,33 @@ def test_neutral_profile_is_non_personal_default() -> None:
     # Neutral profile: every value equally accepted, so only the fixed family
     # tail and the id tie-break order.
     assert a.sort_key[:-1] < b.sort_key[:-1]
+
+
+def test_neutral_profile_keeps_equally_accepted_values_tied() -> None:
+    # Codex P2: with everything accepted, dimension ranks must be identical,
+    # not ordered by enum declaration — otherwise the neutral profile silently
+    # imposes seniority/employment/geography preferences.
+    profile = neutral_profile()
+    unknown_sen = assess_vacancy(item(1, "Backend Developer", "Full-time"), profile, AREA)
+    senior = assess_vacancy(item(2, "Senior Backend Developer", "Full-time"), profile, AREA)
+    parttime = assess_vacancy(item(3, "Backend Developer", "Part-time"), profile, AREA)
+    outside = assess_vacancy(
+        item(4, "Backend Developer", "Full-time", location_text="Berlin", geography_text="de"),
+        profile,
+        AREA,
+    )
+    keys = [a.sort_key[:-1] for a in (unknown_sen, senior, parttime, outside)]
+    assert len(set(keys)) == 1  # all tied; only the -vacancy_id tie-break differs
+    # With the owner-like profile the dimensions do differentiate (seniority
+    # is an earlier key dimension than employment, so a senior title ranks
+    # below an explicit part-time row here).
+    owner = OWNER_LIKE_PROFILE
+    k_unknown = assess_vacancy(item(1, "Backend Developer", "Full-time"), owner, AREA).sort_key
+    k_senior = assess_vacancy(
+        item(2, "Senior Backend Developer", "Full-time"), owner, AREA
+    ).sort_key
+    k_parttime = assess_vacancy(item(3, "Backend Developer", "Part-time"), owner, AREA).sort_key
+    assert k_unknown < k_parttime < k_senior
 
 
 # ---------------------------------------------------------------------------

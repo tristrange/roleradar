@@ -10,7 +10,7 @@ scheduler remains stopped; the seven-day operational evaluation is untouched.
 ## 1. Implementation summary
 
 - **`roleradar/catalog/ranking.py`** (new): the versioned bilingual
-  (English/Danish) rule set (`RULES_VERSION = "m06a.2-2026-12-04"`), the five
+  (English/Danish) rule set (`RULES_VERSION = "m06a.3-2026-12-04"`), the five
   independent classification dimensions, the transparent lexicographic
   ordering key, the suitability/uncertainty labels, and the private
   `PreferenceProfile` loader/validator (`load_profile`, version 1).
@@ -120,7 +120,7 @@ eligible-remote) was remeasured, not assumed.
   early 4, senior 133, unknown 108. Explicit junior/graduate title evidence
   remains scarce, as in the M04 baseline; missing evidence is treated as
   unknown, not as incompatibility.
-- Role-family evidence (rule labels, v2), discovery feed n=1,775: unknown 1,054,
+- Role-family evidence (rule labels, v3), discovery feed n=1,775: unknown 1,054,
   software 297, not_engineering 249, adjacent 102, ai_ml 61, data_engineering 12.
   Local n=41: unknown 19, software 12, not_engineering 5, adjacent 2, ai_ml 2,
   data_engineering 1. Confirmed-eligible remote n=245: unknown 137, software 44,
@@ -156,7 +156,16 @@ eligible-remote) was remeasured, not assumed.
   discipline wording "software engineering" not matching). Both were fixed as
   **labelled exploratory tuning** in v2 (`m06a.2`); the same frozen clock,
   candidate set and profile were then re-run end to end and the table above
-  reports v2 (v1 local B precision@10 was 0.60, reported separately). No
+  reported v2 (v1 local B precision@10 was 0.60, reported separately). After
+  the PR's automated Codex review, three further correctness fixes landed as
+  v3 (`m06a.3`): (i) an onsite/hybrid vacancy with NO location/geography
+  evidence now classifies geography as unresolved instead of "outside area";
+  (ii) provider-verbatim underscore employment values (`full_time`,
+  `part_time` from Remotive/Arbeitnow) are normalized and classified;
+  (iii) equally accepted profile values now share one rank, so the neutral
+  profile leaves dimensions fully inert instead of imposing enum order. The
+  same frozen clock, candidate set, profile and review labels were re-run
+  under v3: all reported metrics are unchanged (table above is v3). No
   promotion decision is taken from this tuned comparison: the default feed
   ordering remains `newest` and switching it is explicitly deferred to the
   owner (see next steps). The untouched boundary sample (B ranks 21–40, not
@@ -200,7 +209,7 @@ owner's profile stay private.
 - `uv run ruff format --check` — 147 files already formatted, clean.
 - `uv run ruff check` — all checks passed.
 - `uv run mypy` — no issues in 47 source files (strict).
-- `uv run pytest` — **682 passed** (591 pre-existing + 91 new M06A cases) against
+- `uv run pytest` — **686 passed** (591 pre-existing + 95 new M06A cases) against
   the disposable migrated PostgreSQL (`roleradar_test`).
 - Frontend: `npm run typecheck` clean; `npm test` **43 passed**; `npm run build`
   production build succeeds.
