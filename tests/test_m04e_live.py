@@ -379,9 +379,38 @@ def test_slow_drip_response_fails_at_the_ten_second_cap(engine: Engine, session_
     outcome = service.lookup("lever-veo")
     assert outcome.status == "error"
     assert outcome.error_kind == "timeout"
+    assert outcome.dispatched is True  # sent + recorded, then capped mid-response
     assert clock.monotonic() - start <= 11.0  # stopped at the chunk past the cap
     assert len(requests) == 1  # one dispatched attempt...
     assert len(ledger_rows(session_factory)) == 1  # ...charged exactly once
+
+
+def test_budget_consumed_during_pacing_is_a_refusal_not_a_charged_attempt(
+    engine: Engine, session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #14 review (P2): if ledger reads in preflight/pacing consume the
+    10 s dispatch budget, MinIntervalGate.respect() raises
+    RunBudgetExceededError BEFORE it records/sends — the outcome must be
+    dispatched=False (a refusal with zero dispatch), never 'accounted for'."""
+    transport, requests = static_handler(load_fixture("lever", "live_veo.json"))
+    clock, wall = FakeClock(), WallClock()
+    service = make_live_service(engine, transport, clock, wall)
+
+    # slow ledger reads: each pacing read burns 6 s of the 10 s budget
+    def slow_last(*args: object, **kwargs: object) -> None:
+        clock.advance(6.0)
+        return None
+
+    monkeypatch.setattr(service._ledger, "last_request_at", slow_last)
+    monkeypatch.setattr(service._ledger, "last_request_at_group", lambda *a, **k: None)
+    monkeypatch.setattr(service._ledger, "window_wait", lambda *a, **k: 0.0)
+    monkeypatch.setattr(service._ledger, "window_wait_group", lambda *a, **k: 0.0)
+    outcome = service.lookup("lever-veo")
+    assert outcome.status == "error"
+    assert outcome.error_kind == "timeout"
+    assert outcome.dispatched is False  # refused before the record/send boundary
+    assert requests == []  # zero provider dispatch
+    assert ledger_rows(session_factory) == []  # nothing charged
 
 
 def test_dispatch_is_capped_at_ten_seconds_end_to_end(engine: Engine, session_factory) -> None:

@@ -267,6 +267,14 @@ shared request accounting boundary.
    attempt that was actually sent and charged exactly once. UI messages distinguish "refused
    before dispatch — no request was sent and nothing was charged" from "dispatched and accounted
    for" (HTTP-level 403/404/422 refusals also say "refused before dispatch").
+   *PR #14 review fix:* `dispatched` is tracked via the pacing gate's ledger record
+   (`MinIntervalGate.last_attempt_recorded()`), NOT inferred from the exception type — a
+   `RunBudgetExceededError` raised during pacing (budget consumed by ledger reads before the
+   record/send boundary) is a zero-dispatch refusal (`dispatched=false`), while one raised while
+   consuming a response is a dispatched-and-charged timeout (`dispatched=true`). Regression tests:
+   `test_last_attempt_recorded_tracks_the_ledger_record_boundary` (gate unit) and
+   `test_budget_consumed_during_pacing_is_a_refusal_not_a_charged_attempt` (live service; verified
+   to fail with `dispatched=True` on the pre-fix code).
 6. **Runtime-only Retry-After embargo — reviewed, deliberately unchanged.** The in-memory
    embargo still does not survive a restart; the durable ledger pacing (30 s minimum interval +
    rolling window, shared request group) still holds across restarts, and a fresh 429
@@ -290,10 +298,11 @@ Backend (repo root, disposable migrated PostgreSQL 17 at
   duplicate).
 - `uv run pytest -p no:warnings --ignore="tests/test_m03c_availability 2.py"
   --ignore="tests/test_m03c_failures 2.py" --ignore="tests/test_m03c_ops 2.py"
-  --ignore="tests/test_m03c_report 2.py"` → **462 passed in ~15 s**, 0 failed (456 post-merge +
-  6 new: preflight closed-gate, binding-conflict rejections ×2 + matching-binding pass-through,
-  dispatched-flag distinctions, API `binding_conflict`/`dispatched` response shape). The four
-  untracked stale duplicate files were excluded from the selection without removing them.
+  --ignore="tests/test_m03c_report 2.py"` → **464 passed in ~15 s**, 0 failed (456 post-merge +
+  8 new: preflight closed-gate, binding-conflict rejections ×2 + matching-binding pass-through,
+  dispatched-flag distinctions, API `binding_conflict`/`dispatched` response shape, pacing-refusal
+  vs dispatched boundary ×2). The four untracked stale duplicate files were excluded from the
+  selection without removing them.
 
 Frontend (`frontend/`): `npm run typecheck` clean; `npm test` → **31 passed** (26 + 5 new:
 superseding-lookup immediate clear, refused-vs-dispatched messages, wake expiry,

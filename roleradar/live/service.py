@@ -49,10 +49,14 @@ reviewed allowlist only (`[live_lookup].allow`, validated at config load):
   modifies board bindings.
 - **Sanitized refusals vs dispatched attempts.** Every outcome carries a
   `dispatched` flag: refusals (cooldown, busy, `accounting_unavailable`,
-  `binding_conflict`) send zero requests; every other outcome is a dispatched
-  attempt that was charged to the shared ledger exactly once. Preflight
-  pacing reads (`pacing_wait`) are inside the same closed-gate handling as
-  the dispatch itself: a ledger failure at any point returns a sanitized
+  `binding_conflict`) send zero requests; a dispatched attempt is one the
+  pacing gate actually RECORDED in the ledger just before sending, charged
+  exactly once — the flag is read from the gate (`last_attempt_recorded()`),
+  never inferred from the exception type, so a `RunBudgetExceededError`
+  raised during pacing (budget consumed before recording/sending) is
+  correctly a refusal with zero dispatch. Preflight pacing reads
+  (`pacing_wait`) are inside the same closed-gate handling as the dispatch
+  itself: a ledger failure at any point returns a sanitized
   `accounting_unavailable` with zero dispatch.
 - **Retry-After embargo persistence (reviewed, deliberately unchanged).** The
   in-memory embargo is runtime-only by design: after a restart the durable
@@ -100,6 +104,7 @@ from roleradar.domain import (
 from roleradar.ingestion.ledger import RequestLedger, host_of_url
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.providers.base import (
+    MinIntervalGate,
     Provider,
     build_provider,
     install_pacing_hooks,
@@ -185,9 +190,12 @@ class LiveLookupOutcome:
 
     `dispatched` distinguishes refusals from dispatched attempts: False for
     every outcome that sent zero requests (cooldown, busy, and the error
-    kinds `accounting_unavailable` / `binding_conflict`), True when the one
+    kinds `accounting_unavailable` / `binding_conflict`, plus any failure
+    raised before the pacing gate recorded the attempt), True when the one
     page attempt was actually sent and charged to the shared request ledger
-    exactly once (success, empty, and all dispatched failure kinds).
+    exactly once (success, empty, and all dispatched failure kinds). The
+    flag is tracked via the gate's ledger record — not inferred from the
+    exception type.
     """
 
     status: str
@@ -436,11 +444,19 @@ class LiveLookupService:
                 looked_up_at=self._now(),
                 error_kind="throttled",
                 retry_after=exc.retry_after,
-                dispatched=True,
+                dispatched=self._dispatch_reached(provider),
             )
         except RunBudgetExceededError:
+            # Raised both during pacing (BEFORE the gate records/sends — a
+            # refusal with zero dispatch) and while consuming the response
+            # (after record/send — dispatched and charged). The gate's
+            # recorded flag distinguishes the two.
             return self._outcome(
-                "error", credit, looked_up_at=self._now(), error_kind="timeout", dispatched=True
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="timeout",
+                dispatched=self._dispatch_reached(provider),
             )
         except PermanentRequestError:
             return self._outcome(
@@ -448,7 +464,7 @@ class LiveLookupService:
                 credit,
                 looked_up_at=self._now(),
                 error_kind="permanent_request",
-                dispatched=True,
+                dispatched=self._dispatch_reached(provider),
             )
         except InvalidResponseError:
             return self._outcome(
@@ -456,11 +472,15 @@ class LiveLookupService:
                 credit,
                 looked_up_at=self._now(),
                 error_kind="invalid_response",
-                dispatched=True,
+                dispatched=self._dispatch_reached(provider),
             )
         except TransportError:
             return self._outcome(
-                "error", credit, looked_up_at=self._now(), error_kind="transport", dispatched=True
+                "error",
+                credit,
+                looked_up_at=self._now(),
+                error_kind="transport",
+                dispatched=self._dispatch_reached(provider),
             )
         except FetchError as exc:
             return self._outcome(
@@ -468,7 +488,7 @@ class LiveLookupService:
                 credit,
                 looked_up_at=self._now(),
                 error_kind=exc.kind[:50],
-                dispatched=True,
+                dispatched=self._dispatch_reached(provider),
             )
         except Exception as exc:
             # Unexpected adapter error, contained at the provider boundary:
@@ -479,7 +499,7 @@ class LiveLookupService:
                 credit,
                 looked_up_at=self._now(),
                 error_kind=f"adapter_error:{type(exc).__name__}"[:50],
-                dispatched=True,
+                dispatched=self._dispatch_reached(provider),
             )
         finally:
             # Operational ledger retention also runs while scheduled
@@ -506,8 +526,22 @@ class LiveLookupService:
             bounded=bounded,
             error_kind=None,
             retry_after_seconds=None,
-            dispatched=True,
+            dispatched=self._dispatch_reached(provider),
         )
+
+    def _dispatch_reached(self, provider: Provider) -> bool:
+        """Whether the accounting/dispatch boundary was actually reached for
+        the attempt: the pacing gate records in the ledger JUST BEFORE
+        sending, so a recorded attempt is exactly a dispatched-and-accounted
+        one. A `RunBudgetExceededError` raised during pacing (budget consumed
+        before recording) or any other pre-send adapter failure leaves the
+        flag False — a refusal with zero dispatch, never reported as charged.
+        Providers without a pacing gate: any fetch error means an attempt was
+        made."""
+        gate = getattr(provider, "_gate", None)
+        if isinstance(gate, MinIntervalGate):
+            return gate.last_attempt_recorded()
+        return True
 
     def _binding_consistent(self, cfg: SourceConfig, board: BoardEntry) -> bool:
         """Read-only check that the configured live board agrees with its

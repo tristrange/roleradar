@@ -101,6 +101,7 @@ class MinIntervalGate:
         self._persisted_last: Callable[[], datetime | None] | None = None
         self._window_wait: Callable[[], float] | None = None
         self._record: Callable[[], None] | None = None
+        self._last_recorded = False
         self._groups: tuple[GroupPacing, ...] = ()
 
     def set_remaining_budget(self, remaining: Callable[[], float] | None) -> None:
@@ -156,6 +157,15 @@ class MinIntervalGate:
             wait = max(wait, group.window_wait())
         return wait
 
+    def last_attempt_recorded(self) -> bool:
+        """True when the most recent `respect()` actually recorded the outgoing
+        request in the ledger. The record happens JUST BEFORE sending, so a
+        recorded attempt is exactly a dispatched-and-accounted one; a
+        `RunBudgetExceededError` raised during pacing is raised BEFORE
+        recording and leaves this False (a refusal with zero dispatch).
+        Pure read, no side effects."""
+        return self._last_recorded
+
     def remaining_budget(self) -> float | None:
         """Seconds left of the runner-installed budget, or None when unknown."""
         if self._remaining is None:
@@ -188,6 +198,7 @@ class MinIntervalGate:
             )
 
     def respect(self, client: httpx.Client | None = None) -> None:
+        self._last_recorded = False
         wait = self.required_wait()
         if self._remaining is not None:
             wait = min(wait, max(0.0, self._remaining()))
@@ -201,6 +212,7 @@ class MinIntervalGate:
         if self._record is not None:
             # The request is sent now: record it in the persistent ledger.
             self._record()
+            self._last_recorded = True
         if client is not None and self._remaining is not None:
             # The request timeout must account for time already spent in the
             # pacing wait (in-memory OR persisted cross-invocation pacing):
