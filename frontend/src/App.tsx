@@ -72,6 +72,9 @@ export default function App() {
     if (d === "browse") p.delete("dest");
     else p.set("dest", d);
     if (d === "live" || d === "ops") p.delete("job");
+    // Switching destination changes the effective result query (For You
+    // defaults to Combined + relevance): never carry a stale page over.
+    p.delete("page");
     const qs = p.toString();
     return qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
   };
@@ -79,6 +82,7 @@ export default function App() {
     const updates: Record<string, string | null> =
       d === "browse" ? { dest: null } : { dest: d };
     if (d === "live" || d === "ops") updates.job = null;
+    updates.page = null;
     update(updates);
   };
 

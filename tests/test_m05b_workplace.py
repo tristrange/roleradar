@@ -92,10 +92,26 @@ def test_legitimate_foreign_and_alternate_evidence_still_qualifies(text: str, ar
     [
         "Copenhagen, Alaska",  # a US state qualifies the place name (region)
         "Copenhagen, UK",  # country code qualifies the place name
+        "Copenhagen, Nørrebro, Sweden",  # district text keeps the scan running
     ],
 )
 def test_later_country_or_region_segment_taints_whole_match(text: str) -> None:
     assert place_verdict(text, AREA).verdict == "outside_area", text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Codex review: a country suffix closes the preceding place, so a
+        # later foreign country belongs to the later alternative city.
+        "Copenhagen, Denmark, Stockholm, Sweden",
+        # Another specific foreign place is a new alternative boundary.
+        "Copenhagen, Stockholm, Sweden",
+        "Copenhagen, London, Berlin",
+    ],
+)
+def test_later_country_does_not_taint_across_a_place_boundary(text: str) -> None:
+    assert place_verdict(text, AREA).verdict == "in_area", text
 
 
 def test_configured_foreign_municipality_via_assessment() -> None:

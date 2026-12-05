@@ -550,6 +550,26 @@ def _segment_is_country_only(segment: str) -> bool:
     )
 
 
+def _later_segment_taint(segments: list[str], index: int) -> bool:
+    """Whether segments AFTER `segments[index]` place its place name in a
+    non-Denmark country/region ("Copenhagen, Sweden"). The scan stops at the
+    first later non-bare segment that establishes a boundary: a country-only
+    segment ("Copenhagen, Denmark, Stockholm, Sweden" — the Denmark suffix
+    closes the Copenhagen place, so the later Sweden belongs to Stockholm),
+    or a segment naming another specific foreign place ("Copenhagen,
+    Stockholm, Sweden" — Stockholm is a new alternative). Other locality text
+    (districts, streets) keeps the scan running, so "Copenhagen, Nørrebro,
+    Sweden" still taints."""
+    for later in segments[index + 1 :]:
+        if _segment_is_bare(later):
+            continue
+        if _NON_DENMARK_COUNTRY_RE.search(later):
+            return True
+        if _NON_DENMARK_RE.search(later) or _segment_is_country_only(later):
+            return False
+    return False
+
+
 def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdict:
     """The shared conservative area verdict for one workplace text (M05A).
 
@@ -590,20 +610,17 @@ def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdi
                 continue
             if _QUALIFIER_PHRASE.search(segment):
                 continue  # near/exclusion phrasing cannot qualify
-            # Address hierarchy: a LATER comma segment naming an explicit
+            # Address hierarchy: a later comma segment naming an explicit
             # non-Denmark COUNTRY or region places this segment's place name
             # there ("Copenhagen, Sweden" is a Copenhagen in Sweden, not the
             # configured Danish Copenhagen), so it taints even a whole
             # place-name match — unless the configured municipality is itself
             # a known foreign locality ("Berlin, Germany" under a configured
-            # "Berlin" stays consistent). A later comma segment naming a CITY
-            # is an alternative workplace ("Copenhagen, London, Berlin"), not
-            # a qualifier, and never taints.
-            later_contradictory = any(
-                _NON_DENMARK_COUNTRY_RE.search(later)
-                for later in segments[index + 1 :]
-                if not _segment_is_bare(later)
-            )
+            # "Berlin" stays consistent). The scan stops at an established
+            # boundary (a country-only segment or another specific foreign
+            # place), so "Copenhagen, Denmark, Stockholm, Sweden" keeps the
+            # supported Copenhagen workplace.
+            later_contradictory = _later_segment_taint(segments, index)
             for municipality, form, match in _segment_matches(segment, patterns):
                 if any_contradictory and not _match_is_place_name(segment, match):
                     # A different locality carries this token ("New

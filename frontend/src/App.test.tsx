@@ -424,6 +424,25 @@ describe("App shell and destinations", () => {
     expect(calls.some((c) => c.startsWith("/live/lookup") || c === "/live/search")).toBe(false);
   });
 
+  it("resets pagination when switching destinations (click handler and nav URL)", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
+    await waitFor(() => expect(window.location.search).toContain("page=2"));
+    const forYouLink = screen.getByRole("link", { name: "For You" });
+    expect(forYouLink.getAttribute("href")).not.toContain("page=");
+    await userEvent.click(forYouLink);
+    await waitFor(() => expect(window.location.search).toBe("?dest=foryou"));
+    // The For You request starts at offset 0 with the combined+relevance query.
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).toContain("view=combined");
+      expect(last).toContain("order=relevance");
+      expect(last).toContain("offset=0");
+    });
+  });
+
   it("keeps exactly one history entry per navigation update even under StrictMode", async () => {
     installMockApi();
     render(
@@ -764,12 +783,21 @@ describe("Detail modal", () => {
     render(<App />);
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveFocus();
-    // Same selector and DOM order the dialog's Tab handler uses.
-    const focusable = Array.from(
-      dialog.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
-      ),
-    );
+    // Same selector, DOM order and closed-disclosure filtering the dialog's
+    // Tab handler uses: contents of a closed <details> are not tabbable.
+    const focusableOf = () =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => {
+        const disclosure = el.closest("details");
+        return disclosure === null || disclosure.open;
+      });
+    let focusable = focusableOf();
+    // Hidden disclosure contents (occurrence links) are not in the trap.
+    const hiddenLink = dialog.querySelector(".occurrence a");
+    if (hiddenLink) expect(focusable).not.toContain(hiddenLink);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     act(() => {
@@ -784,6 +812,24 @@ describe("Detail modal", () => {
     // Shift+Tab on the first wraps to the last.
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
     expect(last).toHaveFocus();
+    // Traversal starting from the dialog container itself enters the trap.
+    act(() => {
+      dialog.focus();
+    });
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(focusableOf()[0]).toHaveFocus();
+    act(() => {
+      dialog.focus();
+    });
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(focusableOf()[focusableOf().length - 1]).toHaveFocus();
+    // Opening the disclosure makes its links tabbable (and they join the trap).
+    const occSummary = [...dialog.querySelectorAll("details summary")].find((s) =>
+      s.textContent?.includes("Source occurrences"),
+    ) as HTMLElement;
+    await userEvent.click(occSummary);
+    focusable = focusableOf();
+    expect(focusable).toContain(hiddenLink);
   });
 
   it("supports direct detail links and falls back to the results heading on close", async () => {

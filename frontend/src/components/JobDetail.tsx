@@ -204,19 +204,31 @@ export function JobDetail({
       return;
     }
     if (e.key !== "Tab") return;
-    // Contain focus within the dialog.
+    // Contain focus within the dialog. Only CURRENTLY tabbable elements count:
+    // contents of a closed <details> disclosure are not tabbable and must not
+    // be focused.
     const dialog = dialogRef.current;
     if (!dialog) return;
-    const focusable = dialog.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
-    );
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => {
+      const disclosure = el.closest("details");
+      return disclosure === null || disclosure.open;
+    });
     if (focusable.length === 0) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
+    const active = document.activeElement;
+    if (active === dialog || !dialog.contains(active)) {
+      // Traversal starting from the dialog container itself.
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    } else if (e.shiftKey && active === first) {
       e.preventDefault();
       last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
+    } else if (!e.shiftKey && active === last) {
       e.preventDefault();
       first.focus();
     }
