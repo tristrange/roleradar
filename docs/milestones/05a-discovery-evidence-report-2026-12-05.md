@@ -119,16 +119,17 @@ untouched.
 
 ## 3. Verification (exact commands, all run on this branch)
 
-- `uv run ruff format --check` — clean (169 files). `uv run ruff check` — all
+- `uv run ruff format --check` — clean (170 files). `uv run ruff check` — all
   checks passed. `uv run mypy` — no issues in 49 source files (strict).
-- `uv run pytest` — **782 passed** against the disposable migrated PostgreSQL
-  (`roleradar_test`) on the clean-checkout file set (721 pre-existing + 61 new
-  M05A cases). Note: the pre-existing stale `" 2"` duplicate files in the
-  working tree are untracked, were already broken at `771b259` (e.g.
-  `App.test 2.tsx` predates the M06A `order` param; `test_m03c_* 2.py` predates
-  the M04A `ats_rules`→`ats_profiles` rename), and are left untouched; with
-  them present the local run shows exactly those 3 pre-existing failures
-  (798 passed, 3 failed), identical to `main`.
+- `uv run pytest` — **789 passed** against the disposable migrated PostgreSQL
+  (`roleradar_test`) on the clean-checkout file set (721 pre-existing + 68 new
+  M05A cases, incl. 7 added with the Codex review resolutions). Note: the
+  pre-existing stale `" 2"` duplicate files in the working tree are untracked,
+  were already broken at `771b259` (e.g. `App.test 2.tsx` predates the M06A
+  `order` param; `test_m03c_* 2.py` predates the M04A
+  `ats_rules`→`ats_profiles` rename), and are left untouched; with them
+  present the local run shows exactly those 3 pre-existing failures, identical
+  to `main`.
 - Frontend (from `frontend/`): `npm run typecheck` clean; `npm test` **47
   passed** (44 pre-existing + 3 new M05A cases); `npm run build` production
   build succeeds.
@@ -167,5 +168,22 @@ Two-axis self-review (standards + spec) was run against `771b259...HEAD` before
 handing back; substantive findings were resolved in `45dda3a` (typed verdict
 literals, cached matcher patterns, structured employment basis, visible
 unfiltered-inventory labelling, content-free/retention-suppressed presentation
-coverage). Remaining gates: Codex review of the PR, then owner authorization
-for merge. M05B/C/D are not started.
+coverage).
+
+Codex's PR review (three P2 findings) was resolved in a follow-up commit, each
+reproduced by a new regression test first:
+
+- `GET /jobs/{id}?presentation=inspect&order=relevance` with `availability`
+  omitted now assesses the FULL retention-visible projection (scope
+  `inspect`), matching the headline/workplace resolution, instead of the
+  qualifying-only projection (`roleradar/api/app.py`).
+- The folded Danish `ø` district suffix (`København Ø`) is recognized in
+  whole-place-name checks, so an ATS alternate workplace
+  `Stockholm, København Ø, SE` qualifies via the Danish alternative
+  (`roleradar/catalog/workplace.py`).
+- A remaining address hierarchy that supplies only a country
+  (`near Copenhagen, Denmark`, `Greater Copenhagen, Denmark`, bare
+  `Denmark`) stays `unresolved` instead of `outside_area` — a country suffix
+  names no locality (unknown beats unsupported, AGENTS.md data invariants).
+
+Remaining gates: owner authorization for merge. M05B/C/D are not started.

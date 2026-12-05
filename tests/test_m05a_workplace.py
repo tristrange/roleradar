@@ -89,6 +89,20 @@ def test_alternate_ats_workplace_counts() -> None:
     assert result.source_key == "lever-acme"
 
 
+def test_danish_o_district_suffix_in_alternative_workplace() -> None:
+    # Codex review: the Lever adapter comma-joins allLocations + country into
+    # geography_text, so a supported workplace field can contain a foreign
+    # alternative plus `København Ø`. The folded `ø` is a district suffix like
+    # `K`, so the Danish alternative must still qualify the whole place name.
+    result = assess(None, "Stockholm, København Ø, SE", geo_src="lever-acme")
+    assert result.verdict == "in_area", result.evidence
+    assert result.municipality == "København"
+    assert result.field == "geography_text"
+    assert result.source_key == "lever-acme"
+    # The ASCII spelling of the same suffix keeps working too.
+    assert assess(None, "Stockholm, København O, SE", geo_src="lever-acme").verdict == "in_area"
+
+
 def test_primary_location_wins_over_non_workplace_geography() -> None:
     # freehire geography_text is broad search-region data, not a workplace.
     result = assess("Lyngby", "Worldwide", geo_src="freehire")
@@ -124,6 +138,25 @@ def test_false_or_ambiguous_evidence_is_not_in_area(text: str, expected: str) ->
     assert result.verdict == expected, f"{text!r}: {result.evidence}"
     if expected == "outside_area":
         assert result.municipality is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "near Copenhagen, Denmark",  # qualified city + country suffix
+        "Greater Copenhagen, Denmark",  # broad-qualified city + country suffix
+        "Copenhagen area, Denmark",
+        "Denmark",  # country-only text names no locality
+        "Remote, Denmark",  # bare remote wording + country supplies no workplace
+    ],
+)
+def test_country_qualified_ambiguous_locations_stay_unresolved(text: str) -> None:
+    # Codex review: a country suffix does not establish that an unspecified
+    # workplace is outside the configured municipalities — the remaining
+    # address hierarchy supplies only a country, so the verdict stays
+    # unresolved (unknown beats unsupported, AGENTS.md data invariants).
+    result = assess(text)
+    assert result.verdict == "unresolved", f"{text!r}: {result.evidence}"
 
 
 def test_candidate_restriction_only_stays_unresolved() -> None:

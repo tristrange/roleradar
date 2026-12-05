@@ -270,8 +270,9 @@ NON_DENMARK_TOKENS = (
 
 def _fold_token(text: str) -> str:
     """Normalize one token/phrase for matching: NFKD, strip combining marks
-    (æ→ae, ø→o, å→a), casefold, collapse whitespace. Hyphens are preserved —
-    they are word-continuation characters, not separators."""
+    (å→a; æ/ø have no decomposition and fold to themselves), casefold,
+    collapse whitespace. Hyphens are preserved — they are word-continuation
+    characters, not separators."""
     decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return re.sub(r"\s+", " ", stripped).strip().casefold()
@@ -405,8 +406,10 @@ def _municipality_patterns(
 
 
 # Danish district suffixes that may follow a municipality name as a separate
-# token ("København K") without making the match partial.
-_DISTRICT_SUFFIX = frozenset({"k", "s", "n", "e", "v", "o", "c", "nv", "ne", "sv", "se"})
+# token ("København K") without making the match partial. "ø" is the folded
+# Danish Ø suffix (NFKD does not decompose it, so it stays "ø"); "o" accepts
+# the ASCII spelling of the same suffix.
+_DISTRICT_SUFFIX = frozenset({"k", "s", "n", "e", "v", "o", "ø", "c", "nv", "ne", "sv", "se"})
 
 
 def _segment_matches(
@@ -447,6 +450,19 @@ def _segment_is_bare(segment: str) -> bool:
     return not _NON_WORKPLACE_TOKEN.sub(" ", segment).strip(" ,;:-()[]")
 
 
+# Country-level wording: naming only the country supplies no locality, so it
+# can never establish an outside-area workplace ("near Copenhagen, Denmark"
+# stays unresolved — unknown beats unsupported).
+_COUNTRY_ONLY_RE = re.compile(r"(?<![\w-])(?:denmark|danmark|dk)(?![\w-])")
+
+
+def _segment_is_country_only(segment: str) -> bool:
+    """True when the segment carries only country-level wording ("Denmark")."""
+    return bool(_COUNTRY_ONLY_RE.search(segment)) and not _COUNTRY_ONLY_RE.sub(" ", segment).strip(
+        " ,;:-()[]"
+    )
+
+
 def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdict:
     """The shared conservative area verdict for one workplace text (M05A).
 
@@ -459,7 +475,9 @@ def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdi
     qualifies ("Berlin, Germany" under a configured "Berlin"). When nothing
     qualifies, supported place evidence that establishes a locality outside
     the configured area is "outside_area"; bare remote/broad-region wording,
-    near/exclusion-only and broad-qualified segments stay "unresolved".
+    near/exclusion-only and broad-qualified segments stay "unresolved", as
+    does a remaining address hierarchy that supplies only a country
+    ("near Copenhagen, Denmark" names no locality).
     """
     if not text or not text.strip():
         return PlaceVerdict("unresolved", detail="no workplace text")
@@ -492,6 +510,11 @@ def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdi
                 )
         for segment in segments:
             if _segment_is_bare(segment):
+                continue
+            if _segment_is_country_only(segment):
+                # A country suffix alone names no locality: it neither
+                # qualifies the component nor establishes an outside-area
+                # workplace ("near Copenhagen, Denmark" stays unresolved).
                 continue
             token = _NON_DENMARK_RE.search(segment)
             if token:

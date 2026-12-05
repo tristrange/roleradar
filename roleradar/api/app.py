@@ -877,24 +877,23 @@ def create_app(
                 # occurrence is visible in inspection. The caller carries the
                 # list's availability scope and presentation: 'inspect' (or an
                 # inspection list with availability=inspect) assesses the full
-                # retention-visible projection; 'discoverable' with
-                # presentation=list assesses the QUALIFYING projection, so
-                # opening a discovery row never changes its explanation.
-                # Content-free handles carry no ranking explanation at all.
+                # retention-visible projection — the SAME projection the
+                # headline and workplace resolve from — also when availability
+                # is omitted; 'discoverable' with presentation=list assesses
+                # the QUALIFYING projection, so opening a discovery row never
+                # changes its explanation. Content-free handles carry no
+                # ranking explanation at all.
                 qualifying = qualifying_pairs(pairs)
-                scope = (
-                    "inspect"
-                    if availability == "inspect" or presentation == "inspect"
-                    else "discoverable"
-                )
                 if content_free:
                     relevance = None
-                elif presentation == "list" and availability == "discoverable":
-                    projection = resolve_projection([o for o, _ in presented])
-                    relevance = to_relevance_out(assess(vacancy.id, projection), scope=scope)
-                elif availability == "inspect":
+                elif presentation == "inspect" or availability == "inspect":
                     projection = resolve_projection([o for o, _ in pairs])
                     relevance = to_relevance_out(assess(vacancy.id, projection), scope="inspect")
+                elif presentation == "list" and availability == "discoverable":
+                    projection = resolve_projection([o for o, _ in presented])
+                    relevance = to_relevance_out(
+                        assess(vacancy.id, projection), scope="discoverable"
+                    )
                 elif qualifying and vac_avail.discoverable:
                     projection = resolve_projection([o for o, _ in qualifying])
                     relevance = to_relevance_out(

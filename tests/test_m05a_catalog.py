@@ -409,6 +409,44 @@ def test_stale_higher_authority_occurrence_agrees_across_list_and_detail(
     assert legacy["location_text"] == "Berlin, Germany"
 
 
+def test_inspect_presentation_assesses_the_full_retention_visible_projection(
+    client, seeded, session_factory
+) -> None:
+    # Codex review: with presentation=inspect (and availability omitted, i.e.
+    # the discoverable default) the ranking evidence must be the FULL
+    # retention-visible projection — the same one the headline and workplace
+    # resolve from — not the qualifying-only projection. Otherwise the stale
+    # higher-authority Berlin occurrence yields a Berlin headline alongside a
+    # Frederiksberg ranking.
+    with session_factory() as session:
+        stale = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == U1)
+        ).scalar_one()
+        vid = stale.vacancy_id
+
+    def geo_of(relevance: dict) -> str:
+        return next(d["value"] for d in relevance["dimensions"] if d["dimension"] == "geography")
+
+    insp = client.get(
+        f"/jobs/{vid}", params={"presentation": "inspect", "order": "relevance"}
+    ).json()
+    assert insp["location_text"] == "Berlin, Germany"  # headline: all retained
+    assert insp["workplace"]["verdict"] == "outside_area"
+    assert insp["relevance"]["scope"] == "inspect"
+    assert geo_of(insp["relevance"]) == "local_outside"  # same full projection
+    # The list row (and its list-scoped detail) still assess the qualifying
+    # projection only, at scope "discoverable".
+    listing = client.get("/jobs", params={"order": "relevance", "limit": 100}).json()
+    entry = next(i for i in listing["items"] if i["id"] == vid)
+    assert entry["location_text"] == "Frederiksberg"
+    assert entry["relevance"]["scope"] == "discoverable"
+    assert geo_of(entry["relevance"]) == "local_area"
+    listed = client.get(
+        f"/jobs/{vid}", params={"order": "relevance", "presentation": "list"}
+    ).json()
+    assert listed["relevance"] == entry["relevance"]
+
+
 def test_alias_and_content_free_handles_stay_resolvable_with_presentation(
     client, seeded, session_factory
 ) -> None:
