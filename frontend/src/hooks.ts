@@ -65,7 +65,12 @@ export interface FetchState<T> {
   reload: () => void;
 }
 
-/** Small data-fetching hook with loading/error/retry states. */
+/** Small data-fetching hook with loading/error/retry states.
+ *
+ * The returned `data` always belongs to the CURRENT deps: when the deps
+ * change, the previous response is dropped during render (not only in the
+ * effect), so consumers can never pair a new query with the previous
+ * query's data (e.g. a stale total) while the new response is in flight. */
 export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]): FetchState<T> {
   const [nonce, setNonce] = useState(0);
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({
@@ -73,6 +78,18 @@ export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]):
     error: null,
     loading: true,
   });
+  const depsKey = [...deps, nonce];
+  const [prevDeps, setPrevDeps] = useState<readonly unknown[]>(depsKey);
+  if (
+    depsKey.length !== prevDeps.length ||
+    depsKey.some((d, i) => !Object.is(d, prevDeps[i]))
+  ) {
+    // Deps changed: reset synchronously during render so no stale data is
+    // ever exposed alongside the new query (React's "adjust state on prop
+    // change" pattern — re-renders before committing).
+    setPrevDeps(depsKey);
+    setState({ data: null, error: null, loading: true });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +106,7 @@ export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]):
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, nonce]);
+  }, depsKey);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { ...state, reload };

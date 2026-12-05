@@ -564,6 +564,26 @@ describe("Browse discovery", () => {
     expect(screen.getByText("21–25 of 25 matching jobs")).toBeInTheDocument();
   });
 
+  it("does not clobber a restored history page with the previous query's total", async () => {
+    // Codex review: after Browse page 2 -> a smaller scope -> Back, the
+    // recovery effect must wait for the restored query's own response, not
+    // replace the restored page using the smaller scope's stale total.
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?page=2");
+    render(<App />);
+    expect((await screen.findAllByText("Backend Engineer")).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    await waitFor(() => expect(window.location.search).toBe("?view=local"));
+    expect(await screen.findByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+    window.history.back();
+    await waitFor(() => expect(window.location.search).toBe("?page=2"));
+    // The restored Browse page-2 query refetches at offset 20 and the URL is
+    // NOT rewritten to page one from the local scope's stale total (12).
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    expect(window.location.search).toBe("?page=2");
+    expect(await screen.findByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+  });
+
   it("resets to page one when the result set becomes empty", async () => {
     const { calls } = installMockApi();
     window.history.replaceState(null, "", "/?page=2");
