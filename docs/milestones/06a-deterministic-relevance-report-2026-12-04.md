@@ -2,9 +2,9 @@
 
 Branch `feat/m06a-deterministic-relevance` from `main@ce018c5`. Implements the
 [approved M06A brief](06a-initial-personalized-ranking.md) on the retained
-lawful catalog. The default feed ordering is unchanged (`order=newest`); the
-relevance order is opt-in (`order=relevance`). Nothing is persisted: no
-scores, no derived claims, no provider requests, no new durable data. The
+lawful catalog. Merged as `1b0fe5e`. The default feed ordering is `order=newest`.
+Relevance is opt-in (`order=relevance`). It computes order and explanations
+at read time with zero provider requests or durable writes. The
 scheduler remains stopped; the seven-day operational evaluation is untouched.
 
 ## 1. Implementation summary
@@ -41,7 +41,7 @@ scheduler remains stopped; the seven-day operational evaluation is untouched.
   full relevance section in the job detail. No dashboard redesign.
 - No provider adapters, no ingestion, no retention, no ATS changes; the
   ranking module is provider-independent and reusable for future transient
-  live-result ranking (M06B+).
+  live-result ranking in [M06A.1](06a.1-ranking-refinement-and-live-results.md).
 
 ## 2. Ranking design and rationale
 
@@ -99,10 +99,14 @@ qualifying read projection at that clock), frozen profile and rules. Order A =
 differs from publication recency). Order B = `order=relevance`. Views
 evaluated separately: Copenhagen-area local (`view=local`) and confirmed
 Denmark-eligible remote (`view=remote&eligibility=eligible`). The union of
-each order's first 20 per view plus a boundary sample (B ranks 21–40) was
-reviewed privately with **independently assigned labels** (not the rule
-output). The historical M04 baseline (1,826 actionable / 41 local / 245
-eligible-remote) was remeasured, not assumed.
+each order's first 20 per view was labelled privately by Mistral using job
+metadata and context while rank and classifier output were visible. B ranks
+21–40 were inspected separately, with aggregate notes. The historical M04
+baseline (1,826 actionable / 41 local / 245 eligible-remote) was remeasured.
+The label file mentions full-time and early-career preferences in its
+objective and carries a single relevance label per row. The table preserves
+those historical labels. It cannot measure occupational relevance and
+employment or experience suitability independently.
 
 ### Remeasured catalog at the frozen clock
 
@@ -127,7 +131,7 @@ eligible-remote) was remeasured, not assumed.
   not_engineering 38, adjacent 16, ai_ml 9, data_engineering 1. The large
   `unknown` share is honest abstention on titles without a supported signal.
 
-### Paired results (independent labels; denominators actual)
+### Paired results (exploratory labels and actual denominators)
 
 | View | Order | precision@10 | relevant in top 20 | union reviewed (rel/irrel/unres) |
 | --- | --- | --- | --- | --- |
@@ -138,17 +142,22 @@ eligible-remote) was remeasured, not assumed.
 
 - **Geographic eligibility violations in the confirmed-eligible view: 0**
   (asserted over both orders' full qualifying sets, required gate).
-- Unknown suitability in the reviewed unions is reported per row via the
-  `uncertainty` label (local union: 9 strong / 1 plausible / 15 uncertain /
-  4 low; remote-eligible union: 20 strong / 2 plausible / 11 uncertain /
-  6 low).
-- Boundary sample: local B ranks 21–40 are non-engineering rows plus
-  abstaining hardware/network/mechanical titles; remote-eligible B ranks
-  21–40 are dominated by senior/staff/principal software engineers
-  (occupationally relevant, demoted for explicit seniority — expected for an
-  early-career profile). No confirmed false exclusions: every relevant row in
-  the union appears in B's top 20; the only relevant rows below B rank 20 are
-  explicitly senior/lead roles.
+- The rule-generated `suitability` badges in the reviewed unions were 9 strong,
+  1 plausible, 15 uncertain and 4 low (local), and 20 strong, 2 plausible,
+  11 uncertain and 6 low (eligible remote). A strong badge could coexist with
+  missing employment or seniority evidence under the M06A rules.
+- B's top 20 contained 14 of 14 relevant local union vacancies and 11 of 14
+  relevant eligible-remote union vacancies. The three remote union vacancies
+  below B rank 20 all had explicit seniority markers and received software,
+  AI/ML and adjacent family labels respectively. They are shortlist misses on
+  the exploratory relevance labels. They have recognized occupational signals
+  and evidence of a seniority mismatch under an early-career preference. The
+  union comparison alone cannot isolate which rank dimension caused each miss.
+- The B ranks 21–40 boundary notes cite local non-engineering and abstaining
+  engineering titles, and predominantly senior/staff/principal roles remotely.
+  The boundary overlaps the paired union by eight local and one remote row.
+  Aggregate notes leave classifier false-negative rates and feed-wide recall
+  unmeasured.
 - Rules version note (brief safeguard, "freeze rules … or label exploratory
   tuning separately and use a later untouched set for promotion"): v1
   (`m06a.1`) was evaluated and reviewed first and showed two title weaknesses
@@ -180,12 +189,7 @@ eligible-remote) was remeasured, not assumed.
   frozen setup: all reported metrics are unchanged (table above is v5). No
   promotion decision is taken from this tuned comparison: the default feed
   ordering remains `newest` and switching it is explicitly deferred to the
-  owner (see next steps). The untouched boundary sample (B ranks 21–40, not
-  part of the top-20 review) was labelled afterwards as a confirmation slice:
-  local ranks 21–40 are non-engineering rows plus abstaining
-  hardware/network/mechanical titles; remote-eligible ranks 21–40 are
-  predominantly senior/staff/principal software engineers — occupationally
-  relevant rows demoted by explicit seniority, i.e. no false exclusions.
+  owner (see next steps). Use a later untouched slice for promotion.
 - Reversed/date-sensitive conclusions: none observed. The ordering never
   reads publication dates; the tie-break is the vacancy id, and the newest-ID
   proxy differs from publication recency by construction (documented as the
@@ -211,10 +215,17 @@ uv run python <session-scratchpad>/m06a/eval_m06a.py     # remeasure + paired A/
 uv run python <session-scratchpad>/m06a/metrics_m06a.py  # aggregate metrics from private labels
 ```
 
-The scripts are kept in the private session scratchpad (they embed the frozen
-clock `2026-12-04T22:00:00Z` and export the review sets); only aggregate
-results are published here, per the brief. Review-row details and the
-owner's profile stay private.
+The scripts, row sets and label file are in the private session scratchpad.
+The session record shows Mistral wrote the labels. Independent owner review
+is unverified. The metrics script sums those labels, and its saved aggregates
+can be reproduced from the exports. A read-only replay on merged `1b0fe5e`
+using the local catalog and private profile at `2026-12-04T22:00:00Z` also
+reproduced both candidate sets, both orders' top-20 lists, B ranks 21–40 and
+the tabulated hit counts. Every row in both eligible-remote orders passed the
+work-mode and eligible-field check. The scratchpad records candidate IDs,
+rules and profile source. Exact future replay from the database requires the
+same catalog state and profile contents. Review rows and the profile stay
+private.
 
 ## 5. Verification (exact commands, all run on this branch)
 
@@ -256,10 +267,8 @@ owner's profile stay private.
   (pre-existing area-match semantics, shared with the view filter); the
   relevance explanation shows the matched evidence.
 - The paired evaluation is a small local sample (41 local, 245 eligible-remote
-  candidates; 29/39 reviewed union rows); results are meaningful for the
-  shortlist objective but not a market census. Labels were assigned by one
-  reviewer (the owner) — independently of the rule output, but not blinded to
-  it.
+  candidates with 29 and 39 union rows reviewed). The exploratory labels and
+  reuse of the comparison set during tuning limit what the gains establish.
 - Relevance ordering is not integrated with Lever / Careers Denmark live
   results (explicitly out of scope for M06A).
 
