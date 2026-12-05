@@ -70,7 +70,12 @@ export interface Relevance {
   profile_version: number;
   profile_source: string;
   order: string;
+  // "discoverable" (catalog discovery feed) | "inspect" (retention-visible
+  // inspection) | "live" (a transient live result set).
+  scope: string;
   sort_key: number[];
+  // Occupational relevance label, separate from suitability evidence.
+  role_match: string;
   suitability: "strong" | "plausible" | "uncertain" | "low";
   uncertainty: string;
   reasons: string[];
@@ -137,8 +142,15 @@ export interface CatalogSummary {
   by_eligibility: Record<string, number>;
   by_source: SourceCount[];
   area_municipalities: string[];
-  local_unresolved_area: number;
-  local_outside_area: number;
+  // M06A.1: local counts derive from the same discoverable population and read
+  // clock as the local feed, via the shared workplace assessment (non-remote
+  // vacancies: onsite/hybrid/unknown-mode).
+  local_discoverable_in_area: number;
+  local_discoverable_in_area_mode_unknown: number;
+  local_discoverable_outside_area: number;
+  local_discoverable_unresolved: number;
+  // The totals/by_* counters above are raw inventory (not availability-filtered).
+  inventory_scope: string;
   // M03B availability-aware counts (labelled, one clock at availability_now).
   by_availability: Record<string, number>;
   discoverable_vacancies: number;
@@ -240,6 +252,10 @@ export interface LiveLookupItem {
   // Only validated, actionable original posting/apply links (typed ATS URLs).
   listing_url: string | null;
   apply_url: string | null;
+  // M06A.1: session-local row key from the normalized response order (never a
+  // canonical vacancy id) plus the transient read-time assessment.
+  ordinal: number;
+  relevance: Relevance | null;
 }
 
 export interface LiveLookupResult {
@@ -299,6 +315,9 @@ export interface LiveSearchItem {
   apply_url: string | null;
   // "area" | "denmark" | "unresolved"
   area_label: string;
+  // M06A.1: session-local row key (across accepted pages) + transient assessment.
+  ordinal: number;
+  relevance: Relevance | null;
 }
 
 export interface LiveSearchResult {

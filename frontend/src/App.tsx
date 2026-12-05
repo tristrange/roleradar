@@ -87,8 +87,10 @@ export default function App() {
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
-        `${summary.data.local_unresolved_area} onsite/hybrid roles are outside the area list or have no location evidence ` +
-        `(${summary.data.local_unresolved_area - summary.data.local_outside_area} with no location evidence at all) — inspect them in the All view.`
+        `${summary.data.local_discoverable_in_area} in-area roles shown here ` +
+        `(${summary.data.local_discoverable_in_area_mode_unknown} with unknown work mode); ` +
+        `${summary.data.local_discoverable_outside_area} with a supported workplace outside the area and ` +
+        `${summary.data.local_discoverable_unresolved} without workplace evidence — inspect them in the All view.`
       : null;
 
   const inspectNote =

@@ -202,15 +202,22 @@ def test_catalog_summary_counts(client: TestClient, seeded) -> None:
     assert by_source["freehire"]["url"] == "https://freehire.test"
     assert by_source["jobicy"]["occurrences"] == 2
     assert body["area_municipalities"] == AREA
-    # Berlin onsite is the one onsite/hybrid row outside the configured area.
-    assert body["local_unresolved_area"] == 1
+    # M06A.1: local counts derive from the discoverable population via the
+    # shared workplace assessment. fh-1/fh-3 are in area; fh-2 (Berlin onsite)
+    # is supported outside-area workplace evidence; fh-4 (unknown mode, no
+    # workplace evidence) is unresolved.
+    assert body["local_discoverable_in_area"] == 2
+    assert body["local_discoverable_in_area_mode_unknown"] == 0
+    assert body["local_discoverable_outside_area"] == 1
+    assert body["local_discoverable_unresolved"] == 1
 
 
 def test_catalog_summary_empty(client: TestClient) -> None:
     body = client.get("/catalog/summary").json()
     assert body["total_vacancies"] == 0
     assert body["by_source"] == []
-    assert body["local_unresolved_area"] == 0
+    assert body["local_discoverable_unresolved"] == 0
+    assert body["local_discoverable_in_area"] == 0
 
 
 def test_static_mount_serves_frontend_but_not_api_routes(
@@ -250,8 +257,11 @@ def test_empty_area_list_is_valid_and_matches_nothing(
     assert summary.status_code == 200
     body = summary.json()
     assert body["area_municipalities"] == []
-    # Every onsite/hybrid row is unresolved when the area list is empty.
-    assert body["local_unresolved_area"] == 3  # fh-1, fh-2, fh-3
+    # With an empty area list nothing matches: rows WITH supported workplace
+    # evidence are outside-area, only evidence-less rows are unresolved.
+    assert body["local_discoverable_unresolved"] == 1  # fh-4 (no workplace evidence)
+    assert body["local_discoverable_in_area"] == 0
+    assert body["local_discoverable_outside_area"] == 3  # fh-1, fh-2, fh-3
     # The all view is unaffected.
     assert empty_client.get("/jobs", params={"view": "all"}).json()["total"] == 6
 
@@ -266,7 +276,13 @@ def test_summary_distinguishes_outside_area_from_unresolved_location(
             "freehire",
             ObservationPage(
                 observations=[
-                    obs("fh-9", "Field Engineer", work_mode=WorkMode.ONSITE, location_text=None)
+                    obs(
+                        "fh-9",
+                        "Field Engineer",
+                        work_mode=WorkMode.ONSITE,
+                        location_text=None,
+                        listing_url="https://ats.example.com/jobs/009",
+                    )
                 ]
             ),
             NOW,
@@ -277,10 +293,11 @@ def test_summary_distinguishes_outside_area_from_unresolved_location(
         create_app(session_factory, sources, now=lambda: NOW, area_municipalities=AREA)
     )
     body = client.get("/catalog/summary").json()
-    # fh-2 (Berlin, has evidence) + fh-9 (no evidence) are both outside the area list.
-    assert body["local_unresolved_area"] == 2
-    # Only fh-2 carries location evidence; fh-9 is genuinely unresolved.
-    assert body["local_outside_area"] == 1
+    # fh-2 (Berlin) is supported outside-area workplace evidence; fh-4 (unknown
+    # mode, no location) and fh-9 (onsite, no location) are genuinely unresolved.
+    assert body["local_discoverable_outside_area"] == 1
+    assert body["local_discoverable_unresolved"] == 2
+    assert body["local_discoverable_in_area"] == 2
 
 
 def test_area_list_is_configurable(engine: Engine, session_factory: sessionmaker, seeded) -> None:
@@ -294,5 +311,8 @@ def test_area_list_is_configurable(engine: Engine, session_factory: sessionmaker
     assert resp["items"][0]["title"] == "Platform Engineer"
     summary = berlin_client.get("/catalog/summary").json()
     assert summary["area_municipalities"] == ["Berlin"]
-    # Copenhagen rows are now the unresolved ones.
-    assert summary["local_unresolved_area"] == 2
+    # Under the Berlin area list, fh-2 is in area; the Copenhagen rows carry
+    # supported workplace evidence and are outside; fh-4 stays unresolved.
+    assert summary["local_discoverable_in_area"] == 1
+    assert summary["local_discoverable_outside_area"] == 2
+    assert summary["local_discoverable_unresolved"] == 1

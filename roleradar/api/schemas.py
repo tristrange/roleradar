@@ -84,21 +84,29 @@ class RelevanceDimensionOut(BaseModel):
 
 
 class RelevanceOut(BaseModel):
-    """M06A read-time relevance explanation attached when `order=relevance`.
+    """M06A/M06A.1 read-time relevance explanation attached when `order=relevance`
+    (catalog) or to transient live rows (M06A.1).
 
-    Deterministic and reproducible at one clock: same catalog projection +
-    same rules version + same profile => same assessment. `sort_key` is the
-    transparent lexicographic ordering key (per-dimension ranks, then
-    -vacancy_id); it is an ordering, NOT a score or a probability of
-    employment/interview success. `suitability` is a qualitative tier and
+    Deterministic and reproducible at one clock: same projection + same
+    rules version + same profile => same assessment. `sort_key` is the
+    transparent lexicographic ordering key (per-dimension ranks, then the
+    family tie-break, then -identity) — an ordering, NOT a score or a
+    probability of employment/interview success. `role_match` is the
+    occupational relevance label, presented separately from `suitability`
+    (a qualitative tier describing the available signals and their gaps);
     `unknowns` lists the dimensions where evidence was absent or conflicting.
+    `scope` says which population was assessed: "discoverable" (the
+    qualifying discovery projection), "inspect" (all retention-visible
+    occurrences) or "live" (a transient live result set).
     """
 
     rules_version: str
     profile_version: int
     profile_source: str  # "default" or "file" — which profile was used
     order: str = "relevance"
+    scope: str = "discoverable"  # "discoverable" | "inspect" | "live"
     sort_key: list[int]
+    role_match: str = "unknown"  # occupational relevance label (separate from suitability)
     suitability: str  # "strong" | "plausible" | "uncertain" | "low"
     uncertainty: str  # "low" | "medium" | "high"
     reasons: list[str] = []  # most important contributing evidence
@@ -179,12 +187,25 @@ class SourceCount(BaseModel):
 class CatalogSummary(BaseModel):
     """Read-side catalog counts for the dashboard header.
 
-    `local_unresolved_area` counts onsite/hybrid vacancies whose raw location
-    evidence does not match the configured area list: they are excluded from
-    the local view but stay inspectable in the all view. `local_outside_area`
-    is the subset of those that DO carry location/geography evidence (i.e.
-    genuinely outside the area); the remainder have no location evidence at
-    all and are labeled "unresolved" in the UI.
+    The `local_*` counts are derived (M06A.1) from the SAME unfiltered
+    discoverable population and read clock as the local feed, using the
+    shared workplace assessment (roleradar.catalog.workplace), over non-remote
+    (onsite/hybrid/unknown-mode) vacancies:
+
+    - `local_discoverable_in_area`: supported workplace matches a configured
+      area entry (onsite/hybrid);
+    - `local_discoverable_in_area_mode_unknown`: the explicit unknown-mode
+      subset of the in-area population;
+    - `local_discoverable_outside_area`: supported workplace evidence exists
+      but matches no configured area entry (supported outside-area
+      workplaces);
+    - `local_discoverable_unresolved`: no supported workplace evidence at
+      all (candidate restrictions, broad search regions and bare "Remote"
+      supply no local workplace).
+
+    `total_vacancies`, `total_occurrences`, `by_work_mode`, `by_eligibility`
+    and `by_source` are raw INVENTORY counters (all retained rows, not
+    availability-filtered) — labelled by `inventory_scope`.
     """
 
     total_vacancies: int
@@ -193,8 +214,11 @@ class CatalogSummary(BaseModel):
     by_eligibility: dict[str, int]
     by_source: list[SourceCount]
     area_municipalities: list[str]
-    local_unresolved_area: int
-    local_outside_area: int
+    local_discoverable_in_area: int
+    local_discoverable_in_area_mode_unknown: int
+    local_discoverable_outside_area: int
+    local_discoverable_unresolved: int
+    inventory_scope: str = "all retained vacancies/occurrences (not availability-filtered)"
     # M03B availability-aware counts (one clock at `availability_now`), clearly
     # labelled: `by_availability` counts ACTIVE handles per projected state and
     # `discoverable_vacancies` is the size of the normal discovery feed.
@@ -314,7 +338,12 @@ class LiveLookupRequest(BaseModel):
 
 class LiveLookupItem(BaseModel):
     """One transient live result row (allowed display fields only; links are
-    offered only when validated as original typed posting/apply URLs)."""
+    offered only when validated as original typed posting/apply URLs).
+
+    M06A.1: `ordinal` is the session-local row key assigned from the
+    normalized response order (never a canonical vacancy ID), and
+    `relevance` is the read-time deterministic assessment of the already
+    permitted metadata — transient, never persisted."""
 
     title: str
     employer_label: str | None
@@ -324,6 +353,8 @@ class LiveLookupItem(BaseModel):
     employment_type: str | None
     listing_url: str | None
     apply_url: str | None
+    ordinal: int = 0
+    relevance: RelevanceOut | None = None
 
 
 class LiveLookupResult(BaseModel):
@@ -405,7 +436,11 @@ class LiveSearchItem(BaseModel):
     (`original_url` is listing evidence, not automatically an application URL:
     `apply_url` stays absent without separate supported application-link
     evidence). Work mode / Denmark eligibility / seniority stay unknown when
-    the source gives no evidence."""
+    the source gives no evidence.
+
+    M06A.1: `ordinal` is the session-local row key assigned from the
+    normalized response order across accepted pages (never a canonical
+    vacancy ID), and `relevance` is the transient read-time assessment."""
 
     title: str
     employer_label: str | None
@@ -418,6 +453,8 @@ class LiveSearchItem(BaseModel):
     apply_url: str | None
     # "area" | "denmark" | "unresolved"
     area_label: str
+    ordinal: int = 0
+    relevance: RelevanceOut | None = None
 
 
 class LiveSearchResult(BaseModel):

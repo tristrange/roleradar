@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, searchLive } from "../api";
-import { formatDateTime, safeUrl, workModeLabel } from "../format";
+import {
+  formatDateTime,
+  relevanceTooltip,
+  roleMatchClass,
+  roleMatchLabel,
+  safeUrl,
+  workModeLabel,
+} from "../format";
+import { displayLiveItems } from "./LiveLookupPanel";
 import { Loading } from "./Status";
-import type { LiveSearchArea, LiveSearchResult, LiveSearchSource } from "../types";
+import type { LiveSearchArea, LiveSearchItem, LiveSearchResult, LiveSearchSource } from "../types";
 
 /** Maximum UI lifetime of one live search result set (M04F brief), as an
  * ABSOLUTE deadline (epoch ms) — same rule as the board lookup: expiry is
@@ -223,6 +231,13 @@ function areaLabel(label: string): string {
 function SearchResults({ state }: { state: SearchState }) {
   const r = state.result;
   const sourceUrl = safeUrl(r.source.url);
+  // M06A.1: transient in-place controls, local to THIS search result set —
+  // sorting, the "In my area" filter and explanation disclosure run on rows
+  // already in memory and never repeat the provider action.
+  const [order, setOrder] = useState<"returned" | "relevance">("returned");
+  const [inAreaOnly, setInAreaOnly] = useState(false);
+  const ranked = r.items.some((i) => i.relevance !== null);
+  const shown = displayLiveItems(r.items, order, inAreaOnly, ranked);
   return (
     <div className="live-results" aria-live="polite">
       <p className="live-meta">
@@ -235,7 +250,7 @@ function SearchResults({ state }: { state: SearchState }) {
           r.source.name
         )}{" "}
         ({r.source.key}) · looked up {r.looked_up_at ? formatDateTime(r.looked_up_at) : "—"} ·{" "}
-        {r.rows_returned} shown of {r.raw_rows} raw
+        {shown.length} shown of {r.rows_returned} returned of {r.raw_rows} raw
         {r.rejected_count > 0 ? `, ${r.rejected_count} rejected` : ""}
         {r.duplicate_count > 0 ? `, ${r.duplicate_count} duplicates` : ""}
         {r.filtered_count > 0 ? `, ${r.filtered_count} outside the selected area` : ""}
@@ -251,6 +266,30 @@ function SearchResults({ state }: { state: SearchState }) {
         {r.tool_calls === 1 ? "" : "s"}, {r.http_requests} HTTP request
         {r.http_requests === 1 ? "" : "s"}
       </p>
+      {ranked && (r.status === "ok" || r.status === "partial") && (
+        <div className="live-controls" role="group" aria-label="Live search display controls">
+          <label className="live-sort-label">
+            Order{" "}
+            <select
+              className="filter-select"
+              value={order}
+              onChange={(e) => setOrder(e.target.value as "returned" | "relevance")}
+              aria-label="Live search result order"
+            >
+              <option value="returned">Returned order</option>
+              <option value="relevance">Relevance</option>
+            </select>
+          </label>
+          <label className="live-sort-label">
+            <input
+              type="checkbox"
+              checked={inAreaOnly}
+              onChange={(e) => setInAreaOnly(e.target.checked)}
+            />{" "}
+            In my area
+          </label>
+        </div>
+      )}
       {r.status === "cooldown" && (
         <p className="state state-empty">
           Cooling down: shared pacing or a provider embargo needs about{" "}
@@ -314,50 +353,62 @@ function SearchResults({ state }: { state: SearchState }) {
       )}
       {(r.status === "ok" || r.status === "partial") && (
         <ul className="live-list">
-          {r.items.map((item, index) => {
-            const listing = safeUrl(item.listing_url);
-            const apply = safeUrl(item.apply_url);
-            return (
-              <li key={index} className="live-item">
-                <div className="live-title">{item.title}</div>
-                <div className="live-detail">
-                  {item.employer_label ?? r.source.name}
-                  {item.upstream_source ? ` · via ${item.upstream_source}` : ""} ·{" "}
-                  {item.location_text ?? "workplace unknown"}{" "}
-                  <span className="badge badge-unknown">{areaLabel(item.area_label)}</span>{" "}
-                  <span className={`badge badge-mode-${item.work_mode}`}>
-                    {workModeLabel(item.work_mode)}
-                  </span>{" "}
-                  {/* Missing facts are shown as unknown, never omitted or
-                      inferred: search results carry no documented employment
-                      type, seniority or remote/Denmark eligibility evidence —
-                      a Danish workplace is workplace evidence only. */}
-                  <span className="badge badge-unknown">
-                    {item.employment_type ?? "employment type unknown"}
-                  </span>{" "}
-                  <span className="badge badge-unknown">seniority unknown</span>{" "}
-                  <span className="badge badge-unknown">remote eligibility unknown</span>
-                  {item.published_at && (
-                    <span> · posted {item.published_at.slice(0, 10)} (upstream)</span>
-                  )}
-                </div>
-                {listing && (
-                  <div className="live-links">
-                    <a href={listing} target="_blank" rel="noreferrer noopener">
-                      Original listing
-                    </a>
-                    {apply && apply !== listing && (
-                      <a href={apply} target="_blank" rel="noreferrer noopener">
-                        Apply on the source site
-                      </a>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
+          {shown.map((item) => (
+            <SearchResultRow key={item.ordinal} item={item} fallbackEmployer={r.source.name} />
+          ))}
         </ul>
       )}
     </div>
+  );
+}
+
+function SearchResultRow({
+  item,
+  fallbackEmployer,
+}: {
+  item: LiveSearchItem;
+  fallbackEmployer: string;
+}) {
+  const listing = safeUrl(item.listing_url);
+  const apply = safeUrl(item.apply_url);
+  return (
+    <li className="live-item">
+      <div className="live-title">{item.title}</div>
+      <div className="live-detail">
+        {item.employer_label ?? fallbackEmployer}
+        {item.upstream_source ? ` · via ${item.upstream_source}` : ""} ·{" "}
+        {item.location_text ?? "workplace unknown"}{" "}
+        <span className="badge badge-unknown">{areaLabel(item.area_label)}</span>{" "}
+        <span className={`badge badge-mode-${item.work_mode}`}>{workModeLabel(item.work_mode)}</span>{" "}
+        {/* Missing facts are shown as unknown, never omitted or
+            inferred: search results carry no documented employment
+            type, seniority or remote/Denmark eligibility evidence —
+            a Danish workplace is workplace evidence only. */}
+        <span className="badge badge-unknown">{item.employment_type ?? "employment type unknown"}</span>{" "}
+        <span className="badge badge-unknown">seniority unknown</span>{" "}
+        <span className="badge badge-unknown">remote eligibility unknown</span>
+        {item.published_at && <span> · posted {item.published_at.slice(0, 10)} (upstream)</span>}
+      </div>
+      {item.relevance && (
+        <div className="relevance-line" title={relevanceTooltip(item.relevance)}>
+          <span className={roleMatchClass(item.relevance.role_match)}>
+            {roleMatchLabel(item.relevance.role_match)}
+          </span>
+          <span className="relevance-reasons">{item.relevance.reasons.join(" · ")}</span>
+        </div>
+      )}
+      {listing && (
+        <div className="live-links">
+          <a href={listing} target="_blank" rel="noreferrer noopener">
+            Original listing
+          </a>
+          {apply && apply !== listing && (
+            <a href={apply} target="_blank" rel="noreferrer noopener">
+              Apply on the source site
+            </a>
+          )}
+        </div>
+      )}
+    </li>
   );
 }

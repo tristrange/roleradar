@@ -77,11 +77,13 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
 // --- M06A synthetic relevance explanations (shapes mirror the API) ----------
 
 export const RELEVANCE_STRONG: Relevance = {
-  rules_version: "m06a.1-2026-12-04",
+  rules_version: "m06a.6-2026-12-05",
   profile_version: 1,
   profile_source: "file",
   order: "relevance",
-  sort_key: [0, 1, 0, 0, 1, -1],
+  scope: "discoverable",
+  sort_key: [0, 1, 0, 0, 1, 0, -1],
+  role_match: "preferred_family",
   suitability: "strong",
   uncertainty: "medium",
   reasons: [
@@ -126,7 +128,8 @@ export const RELEVANCE_STRONG: Relevance = {
 
 export const RELEVANCE_PLAUSIBLE: Relevance = {
   ...RELEVANCE_STRONG,
-  sort_key: [3, 1, 1, 2, 1, -2],
+  sort_key: [3, 1, 1, 2, 1, 3, -2],
+  role_match: "adjacent",
   suitability: "plausible",
   uncertainty: "high",
   reasons: ['role adjacent (title "Platform Engineer")', "seniority unknown", "employment type unknown", "geography local_outside"],
@@ -148,7 +151,8 @@ export const RELEVANCE_PLAUSIBLE: Relevance = {
 
 export const RELEVANCE_UNCERTAIN: Relevance = {
   ...RELEVANCE_STRONG,
-  sort_key: [4, 1, 1, 4, 1, -5],
+  sort_key: [4, 1, 1, 4, 1, 3, -5],
+  role_match: "unknown",
   suitability: "uncertain",
   uncertainty: "high",
   reasons: ["role unknown (no supported title signal)", "seniority unknown", "employment type unknown", "geography local_unresolved"],
@@ -296,8 +300,11 @@ export const SUMMARY: CatalogSummary = {
     { key: "freehire", name: "Freehire", url: "https://freehire.example", occurrences: ALL_JOBS.length },
   ],
   area_municipalities: AREA,
-  local_unresolved_area: 1, // the Berlin onsite row
-  local_outside_area: 1, // the Berlin row carries location evidence
+  local_discoverable_in_area: 2,
+  local_discoverable_in_area_mode_unknown: 0,
+  local_discoverable_outside_area: 1, // the Berlin onsite row (supported workplace)
+  local_discoverable_unresolved: 1, // the row with no workplace evidence
+  inventory_scope: "all retained vacancies/occurrences (not availability-filtered)",
   by_availability: { active: ALL_JOBS.length, provider_closed: 1 },
   discoverable_vacancies: ALL_JOBS.length,
   availability_now: "2026-12-03T12:00:00+00:00",
@@ -427,7 +434,10 @@ export function queryJobs(search: URLSearchParams): JobList {
   if (availability === "discoverable") items = items.filter((j) => j.availability?.discoverable !== false);
   else items = [...items, CLOSED_JOB];
   const view = search.get("view");
-  if (view === "local") items = items.filter((j) => ["onsite", "hybrid"].includes(j.work_mode) && matchesArea(j));
+  if (view === "local")
+    items = items.filter(
+      (j) => ["onsite", "hybrid", "unknown"].includes(j.work_mode) && matchesArea(j),
+    );
   if (view === "remote")
     items = items.filter(
       (j) => j.work_mode === "remote" && j.denmark_eligibility !== "ineligible",

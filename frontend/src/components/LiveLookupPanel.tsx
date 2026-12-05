@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchLiveBoards, fetchLiveSearchSources, lookupLive } from "../api";
-import { formatDateTime, safeUrl, workModeLabel } from "../format";
+import {
+  formatDateTime,
+  liveRowInArea,
+  relevanceTooltip,
+  roleMatchClass,
+  roleMatchLabel,
+  safeUrl,
+  workModeLabel,
+} from "../format";
 import { LiveSearchPanel } from "./LiveSearchPanel";
 import { Loading } from "./Status";
-import type { LiveBoard, LiveLookupResult, LiveSearchSource } from "../types";
+import type { LiveBoard, LiveLookupItem, LiveLookupResult, LiveSearchSource, Relevance } from "../types";
 
 /** Maximum UI lifetime of one live result set (M04E brief), as an ABSOLUTE
  * deadline (epoch ms). The deadline — not a lone timer — is the source of
@@ -226,6 +234,13 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
 function LiveResults({ state }: { state: LiveState }) {
   const r = state.result;
   const sourceUrl = safeUrl(r.source.url);
+  // M06A.1: transient in-place controls, local to THIS result set — sorting,
+  // the "In my area" filter and explanation disclosure never touch the
+  // catalog URL, extend the result lifetime or repeat the provider action.
+  const [order, setOrder] = useState<"returned" | "relevance">("returned");
+  const [inAreaOnly, setInAreaOnly] = useState(false);
+  const ranked = r.items.some((i) => i.relevance !== null);
+  const shown = displayLiveItems(r.items, order, inAreaOnly, ranked);
   return (
     <div className="live-results" aria-live="polite">
       <p className="live-meta">
@@ -238,11 +253,35 @@ function LiveResults({ state }: { state: LiveState }) {
           r.source.name
         )}{" "}
         ({r.source.key}) · looked up {r.looked_up_at ? formatDateTime(r.looked_up_at) : "—"} ·{" "}
-        {r.rows_returned} shown
+        {shown.length} shown of {r.rows_returned} returned
         {r.rejected_count > 0 ? `, ${r.rejected_count} rejected` : ""}
         {r.bounded ? " · capped page (more may exist)" : ""} · one page only — not a complete
         traversal · transient, not saved
       </p>
+      {ranked && (r.status === "ok" || r.status === "all_rejected") && (
+        <div className="live-controls" role="group" aria-label="Live result display controls">
+          <label className="live-sort-label">
+            Order{" "}
+            <select
+              className="filter-select"
+              value={order}
+              onChange={(e) => setOrder(e.target.value as "returned" | "relevance")}
+              aria-label="Live result order"
+            >
+              <option value="returned">Returned order</option>
+              <option value="relevance">Relevance</option>
+            </select>
+          </label>
+          <label className="live-sort-label">
+            <input
+              type="checkbox"
+              checked={inAreaOnly}
+              onChange={(e) => setInAreaOnly(e.target.checked)}
+            />{" "}
+            In my area
+          </label>
+        </div>
+      )}
       {r.status === "cooldown" && (
         <p className="state state-empty">
           Cooling down: the source&apos;s shared pacing needs about{" "}
@@ -295,41 +334,76 @@ function LiveResults({ state }: { state: LiveState }) {
       )}
       {r.status === "ok" && (
         <ul className="live-list">
-          {r.items.map((item, index) => {
-            const listing = safeUrl(item.listing_url);
-            const apply = safeUrl(item.apply_url);
-            return (
-              <li key={index} className="live-item">
-                <div className="live-title">{item.title}</div>
-                <div className="live-detail">
-                  {item.employer_label ?? r.source.name} ·{" "}
-                  {item.location_text ?? item.geography_text ?? "workplace unknown"}{" "}
-                  <span className={`badge badge-mode-${item.work_mode}`}>
-                    {workModeLabel(item.work_mode)}
-                  </span>{" "}
-                  <span className="badge badge-unknown">
-                    {item.employment_type ?? "employment type unknown"}
-                  </span>
-                </div>
-                {(listing || apply) && (
-                  <div className="live-links">
-                    {listing && (
-                      <a href={listing} target="_blank" rel="noreferrer noopener">
-                        Original listing
-                      </a>
-                    )}
-                    {apply && (
-                      <a href={apply} target="_blank" rel="noreferrer noopener">
-                        Apply on the source site
-                      </a>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
+          {shown.map((item) => (
+            <LiveResultRow key={item.ordinal} item={item} fallbackEmployer={r.source.name} />
+          ))}
         </ul>
       )}
     </div>
+  );
+}
+
+/** M06A.1: apply the in-memory order/filter to rows already in memory. */
+export function displayLiveItems<T extends { ordinal: number; relevance: Relevance | null }>(
+  items: T[],
+  order: "returned" | "relevance",
+  inAreaOnly: boolean,
+  ranked: boolean,
+): T[] {
+  let out = inAreaOnly ? items.filter((i) => liveRowInArea(i)) : [...items];
+  if (order === "relevance" && ranked) {
+    out = [...out].sort((a, b) => compareSortKeys(a.relevance?.sort_key, b.relevance?.sort_key));
+  }
+  return out;
+}
+
+function compareSortKeys(a: number[] | undefined, b: number[] | undefined): number {
+  const aa = a ?? [];
+  const bb = b ?? [];
+  for (let i = 0; i < Math.max(aa.length, bb.length); i++) {
+    const d = (aa[i] ?? 0) - (bb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function LiveResultRow({ item, fallbackEmployer }: { item: LiveLookupItem; fallbackEmployer: string }) {
+  const listing = safeUrl(item.listing_url);
+  const apply = safeUrl(item.apply_url);
+  return (
+    <li className="live-item">
+      <div className="live-title">{item.title}</div>
+      <div className="live-detail">
+        {item.employer_label ?? fallbackEmployer} ·{" "}
+        {item.location_text ?? item.geography_text ?? "workplace unknown"}{" "}
+        <span className={`badge badge-mode-${item.work_mode}`}>{workModeLabel(item.work_mode)}</span>{" "}
+        <span className="badge badge-unknown">{item.employment_type ?? "employment type unknown"}</span>
+      </div>
+      {item.relevance && (
+        <div
+          className="relevance-line"
+          title={relevanceTooltip(item.relevance)}
+        >
+          <span className={roleMatchClass(item.relevance.role_match)}>
+            {roleMatchLabel(item.relevance.role_match)}
+          </span>
+          <span className="relevance-reasons">{item.relevance.reasons.join(" · ")}</span>
+        </div>
+      )}
+      {(listing || apply) && (
+        <div className="live-links">
+          {listing && (
+            <a href={listing} target="_blank" rel="noreferrer noopener">
+              Original listing
+            </a>
+          )}
+          {apply && (
+            <a href={apply} target="_blank" rel="noreferrer noopener">
+              Apply on the source site
+            </a>
+          )}
+        </div>
+      )}
+    </li>
   );
 }
