@@ -1,0 +1,50 @@
+"""M03C launchd wrapper artifacts (PR #9 review): the plist template must
+render to a valid launchd plist whose KeepAlive is gated on an explicit start —
+install registers the job with KeepAlive=false and RunAtLoad=false, so mere
+installation never starts the scheduler and never arms a restart condition;
+only `ops/scheduler.sh start` renders KeepAlive=true."""
+
+from __future__ import annotations
+
+import plistlib
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / "ops" / "scheduler.sh"
+
+
+def _render(keep_alive: str, out: Path) -> dict:
+    subprocess.run(
+        ["bash", str(SCRIPT), "render", keep_alive, str(out)],
+        check=True,
+        capture_output=True,
+        cwd=REPO,
+    )
+    with out.open("rb") as fh:
+        return plistlib.load(fh)
+
+
+def test_install_render_never_auto_starts_or_restarts(tmp_path: Path) -> None:
+    d = _render("false", tmp_path / "install.plist")
+    assert d["Label"] == "com.roleradar.scheduler"
+    assert d["RunAtLoad"] is False  # no start at load/login
+    assert d["KeepAlive"] is False  # no keep-alive from mere installation
+    args = d["ProgramArguments"]
+    assert args[1:4] == ["run", "roleradar", "schedule"]
+    assert "--tick-seconds" in args and "--max-pages" in args
+    # Persistent, unbuffered logs.
+    assert d["StandardOutPath"].endswith("/roleradar/scheduler.log")
+    assert d["StandardErrorPath"] == d["StandardOutPath"]
+    assert d["EnvironmentVariables"]["PYTHONUNBUFFERED"] == "1"
+    assert d["EnvironmentVariables"]["PYTHONPATH"] == str(REPO)
+    assert d["WorkingDirectory"] == str(REPO)
+    # Loopback privacy boundary: the job runs only the local CLI.
+    assert "serve" not in args
+
+
+def test_start_render_enables_keep_alive_only_after_explicit_start(tmp_path: Path) -> None:
+    d = _render("true", tmp_path / "start.plist")
+    assert d["RunAtLoad"] is False  # still no start at load/login
+    assert d["KeepAlive"] is True  # crash keep-alive active only from explicit start
+    assert d["Label"] == "com.roleradar.scheduler"

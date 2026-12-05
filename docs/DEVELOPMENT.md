@@ -352,7 +352,17 @@ whole place components on token edges, never raw substrings — "Lyngbyvej 20,
 Aarhus" or "New Copenhagen, Alaska" never match; supported outside-area
 workplaces and unresolved locations stay out and are distinguishable via the
 per-row `workplace` verdict), `remote` = remote AND not
-classified ineligible by explicit source restrictions, `all`), plus
+classified ineligible by explicit source restrictions, `all`, and (M05B)
+`combined` = the UNION of the local and remote predicates (onsite/hybrid/
+unknown-mode with a supported in-area workplace OR remote with confirmed-or-
+unknown Denmark eligibility), one entry per canonical vacancy — explicit
+remote incompatibility and out-of-area or unresolved workplaces stay out of
+`combined` and remain accessible in `all`; the M05A matcher also taints a
+whole place-name match when a later comma segment names a non-Denmark country
+or region ("Copenhagen, Sweden"), while configured foreign municipalities
+("Berlin, Germany" under `area=["Berlin"]`), city alternatives
+("Copenhagen, London, Berlin") and newline-separated alternatives keep
+qualifying), plus
 `source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
 Every job row (list and detail) carries the typed `workplace` verdict

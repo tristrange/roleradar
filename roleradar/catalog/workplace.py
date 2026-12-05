@@ -27,18 +27,27 @@ the projection's per-field provenance), not guessed from the raw text:
 M05A place matcher (``place_verdict``): a supported workplace text is split
 into alternative place components (``/`` ``;`` ``+`` newlines and the words
 "or"/"eller"; commas stay inside a component because they carry address
-hierarchy). Each component is normalized (case, Unicode folding, whitespace,
-common dash delimiters) and a configured municipality — or an explicitly
-supported spelling of it — must match as a whole phrase on token edges, so a
+hierarchy). Newlines are split BEFORE whitespace normalization, so a
+newline-separated alternative list ("Copenhagen\nStockholm") keeps its
+delimiter and is assessed as alternatives, not as one run-together phrase.
+Each component is normalized (case, Unicode folding, whitespace, common dash
+delimiters) and a configured municipality — or an explicitly supported
+spelling of it — must match as a whole phrase on token edges, so a
 street name ("Lyngbyvej"), a hyphenated compound ("Lyngby-vej"), a substring
 in a different locality or a near/exclusion/broad qualifier ("near
 Copenhagen", "Copenhagen area") cannot qualify. A component that also names
 an explicit non-Denmark geography ("New Copenhagen, Alaska") cannot qualify
-either. Danish district suffixes ("København K") and multi-location
-alternatives ("Copenhagen / Stockholm") are preserved. Without a qualifying
-component, supported place evidence that establishes a locality outside the
-configured area is "outside_area"; broad regions, bare remote wording,
-near/exclusion-only and otherwise ambiguous text stay "unresolved".
+either; within one component, a later comma segment naming a non-Denmark
+geography also taints a whole place-name match in an earlier segment
+("Copenhagen, Sweden" is Copenhagen in Sweden, not the configured Danish
+Copenhagen) — unless the configured municipality is itself a known foreign
+locality, so a legitimately configured foreign municipality still qualifies
+("Berlin, Germany" under ``area=["Berlin"]``). Danish district suffixes
+("København K") and multi-location alternatives ("Copenhagen / Stockholm",
+ATS alternates like "Stockholm, København Ø, SE") are preserved. Without a
+qualifying component, supported place evidence that establishes a locality
+outside the configured area is "outside_area"; broad regions, bare remote
+wording, near/exclusion-only and otherwise ambiguous text stay "unresolved".
 
 Workplace geography, work mode and remote (Denmark) eligibility stay separate
 facts: a Danish workplace is never read as remote eligibility, and remote
@@ -297,6 +306,67 @@ _NON_DENMARK_RE = re.compile(
     + r")(?![\w-])"
 )
 
+# City-level non-Denmark geographies: in a comma-separated workplace list a
+# city is an ALTERNATIVE place ("Copenhagen, London, Berlin" lists three
+# workplaces), not a qualifier of the preceding place name. Countries and
+# regions (incl. US states), by contrast, DO qualify a preceding place name
+# ("Copenhagen, Sweden" is a Copenhagen in Sweden) — that subset drives the
+# later-segment contradiction taint below.
+_NON_DENMARK_LOCALITY_TOKENS = frozenset(
+    _fold_token(t)
+    for t in (
+        "stockholm",
+        "oslo",
+        "helsinki",
+        "berlin",
+        "hamburg",
+        "münchen",
+        "warsaw",
+        "warszawa",
+        "krakow",
+        "prague",
+        "praha",
+        "vienna",
+        "wien",
+        "amsterdam",
+        "rotterdam",
+        "brussels",
+        "bruxelles",
+        "zurich",
+        "zürich",
+        "geneva",
+        "london",
+        "paris",
+        "madrid",
+        "barcelona",
+        "milan",
+        "rome",
+        "dublin",
+        "lisbon",
+        "athens",
+        "athen",
+        "zagreb",
+        "belgrade",
+        "bucharest",
+        "sofia",
+        "toronto",
+        "vancouver",
+        "new york",
+        "san francisco",
+        "boston",
+        "seattle",
+        "austin",
+    )
+)
+_NON_DENMARK_COUNTRY_TOKENS = tuple(
+    t for t in NON_DENMARK_TOKENS if _fold_token(t) not in _NON_DENMARK_LOCALITY_TOKENS
+)
+_NON_DENMARK_COUNTRY_RE = re.compile(
+    r"(?<![\w-])(?:"
+    + "|".join(re.escape(_fold_token(t)) for t in _NON_DENMARK_COUNTRY_TOKENS)
+    + r")(?![\w-])"
+)
+
 # Near/exclusion phrasing: a component containing any of these cannot qualify
 # a municipality match ("near Copenhagen", "bortset fra København").
 _QUALIFIER_PHRASE = re.compile(
@@ -354,6 +424,23 @@ def explicit_non_denmark_geography(text: str | None) -> bool:
     if not text:
         return False
     return _NON_DENMARK_RE.search(_fold(text)) is not None
+
+
+# Folded forms of the known non-Denmark geographies: a configured municipality
+# whose own name is on this list is a KNOWN FOREIGN locality (e.g. a
+# deliberately configured "Berlin"), so a matching country segment next to it
+# ("Berlin, Germany") is consistent rather than contradictory.
+_FOREIGN_LOCALITY_FOLDS = frozenset(_fold_token(t) for t in NON_DENMARK_TOKENS)
+
+
+def _municipality_is_foreign_locality(municipality: str) -> bool:
+    """True when the configured municipality is itself a known non-Denmark
+    locality (its folded name, or the hyphen-as-space variant, is a listed
+    non-Denmark token)."""
+    return (
+        _fold(municipality) in _FOREIGN_LOCALITY_FOLDS
+        or _fold(municipality.replace("-", " ")) in _FOREIGN_LOCALITY_FOLDS
+    )
 
 
 # The three possible workplace/area verdicts.
@@ -481,8 +568,13 @@ def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdi
     """
     if not text or not text.strip():
         return PlaceVerdict("unresolved", detail="no workplace text")
-    folded = _fold(text)
-    components = [c for c in _ALTERNATIVE_SPLIT.split(folded) if c.strip()]
+    # Newline-separated alternatives are split on the RAW text, before
+    # whitespace normalization collapses the newlines into plain spaces:
+    # "Copenhagen\nStockholm" is two alternative places, not one run-together
+    # phrase (the documented newline-alternative behavior).
+    components: list[str] = []
+    for raw_line in re.split(r"\n+", text):
+        components.extend(c for c in _ALTERNATIVE_SPLIT.split(_fold(raw_line)) if c.strip())
     patterns = _municipality_patterns(municipalities)
     all_patterns = tuple(pattern for _, _, pattern in patterns)
     outside_detail: str | None = None
@@ -493,15 +585,37 @@ def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdi
         any_contradictory = any(
             _NON_DENMARK_RE.search(seg) for seg in segments if not _segment_is_bare(seg)
         )
-        for segment in segments:
+        for index, segment in enumerate(segments):
             if _segment_is_bare(segment):
                 continue
             if _QUALIFIER_PHRASE.search(segment):
                 continue  # near/exclusion phrasing cannot qualify
+            # Address hierarchy: a LATER comma segment naming an explicit
+            # non-Denmark COUNTRY or region places this segment's place name
+            # there ("Copenhagen, Sweden" is a Copenhagen in Sweden, not the
+            # configured Danish Copenhagen), so it taints even a whole
+            # place-name match — unless the configured municipality is itself
+            # a known foreign locality ("Berlin, Germany" under a configured
+            # "Berlin" stays consistent). A later comma segment naming a CITY
+            # is an alternative workplace ("Copenhagen, London, Berlin"), not
+            # a qualifier, and never taints.
+            later_contradictory = any(
+                _NON_DENMARK_COUNTRY_RE.search(later)
+                for later in segments[index + 1 :]
+                if not _segment_is_bare(later)
+            )
             for municipality, form, match in _segment_matches(segment, patterns):
                 if any_contradictory and not _match_is_place_name(segment, match):
                     # A different locality carries this token ("New
                     # Copenhagen, Alaska"): the token alone cannot qualify.
+                    continue
+                if (
+                    later_contradictory
+                    and _match_is_place_name(segment, match)
+                    and not _municipality_is_foreign_locality(municipality)
+                ):
+                    # "Copenhagen, Sweden": the whole place name sits in a
+                    # segment that a later segment places outside Denmark.
                     continue
                 return PlaceVerdict(
                     "in_area",
