@@ -4,11 +4,17 @@
 
 export type WorkMode = "remote" | "hybrid" | "onsite" | "unknown";
 export type DenmarkEligibility = "eligible" | "ineligible" | "unknown";
-export type View = "local" | "remote" | "all";
+// M05B: `combined` is the union of the local and remote membership predicates.
+export type View = "local" | "remote" | "all" | "combined";
 export type AvailabilityMode = "discoverable" | "inspect";
 // M06A: opt-in read ordering. "newest" (default) is the current newest-ID-first
 // order; "relevance" is the deterministic read-time relevance order.
 export type Order = "newest" | "relevance";
+// M05B destinations. Browse is the bare URL (no `dest` param); the others are
+// explicit `dest` query values on the same root.
+export type Destination = "browse" | "foryou" | "live" | "ops";
+// M05B appearance preference: the only value stored in the browser.
+export type Appearance = "system" | "light" | "dark";
 
 /** Availability projection (ADR 0005): listing-level facts vs canonical closure. */
 export interface Availability {

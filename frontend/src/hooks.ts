@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 export function useQueryState(): [
   URLSearchParams,
   (updates: Record<string, string | null>) => void,
+  (updates: Record<string, string | null>) => void,
   number,
 ] {
   const [params, setParams] = useState(() => new URLSearchParams(window.location.search));
@@ -25,7 +26,7 @@ export function useQueryState(): [
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const update = useCallback((updates: Record<string, string | null>) => {
+  const apply = useCallback((updates: Record<string, string | null>, mode: "push" | "replace") => {
     // Compute the next params from the current URL (kept in sync by the
     // popstate handler) and perform the history side effect OUTSIDE the state
     // updater: updaters must stay pure because React may invoke them more than
@@ -37,15 +38,24 @@ export function useQueryState(): [
       else next.set(key, value);
     }
     const qs = next.toString();
-    window.history.pushState(
-      null,
-      "",
-      qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
-    );
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (mode === "push") window.history.pushState(null, "", url);
+    else window.history.replaceState(null, "", url);
     setParams(next);
   }, []);
 
-  return [params, update, navNonce];
+  const update = useCallback(
+    (updates: Record<string, string | null>) => apply(updates, "push"),
+    [apply],
+  );
+  // M05B: URL replacement for programmatic recovery (e.g. a stale
+  // out-of-range page reloads at the last valid page without a history entry).
+  const replace = useCallback(
+    (updates: Record<string, string | null>) => apply(updates, "replace"),
+    [apply],
+  );
+
+  return [params, update, replace, navNonce];
 }
 
 export interface FetchState<T> {

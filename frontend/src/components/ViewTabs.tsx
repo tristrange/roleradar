@@ -1,26 +1,40 @@
 import type { View } from "../types";
 
+// M05B: the geographic scope choices shared by Browse and For You. All stays
+// the fallback for unresolved workplaces and explicit mismatches; Combined is
+// the union of Copenhagen area and Remote and the initial For You scope.
 const VIEWS: { id: View; label: string; hint: string }[] = [
   {
-    id: "local",
-    label: "Local",
-    hint: "onsite/hybrid with workplace in the configured Copenhagen area",
+    id: "all",
+    label: "All",
+    hint: "the full currently discoverable catalog, incl. unresolved workplaces and explicit mismatches",
   },
-  { id: "remote", label: "Remote", hint: "remote work mode; Denmark eligibility shown as observed" },
-  { id: "all", label: "All", hint: "the entire collected catalog, incl. unresolved geography" },
+  {
+    id: "local",
+    label: "Copenhagen area",
+    hint: "onsite/hybrid/unknown-mode with a supported workplace in the configured area (unknown mode labelled)",
+  },
+  {
+    id: "remote",
+    label: "Remote",
+    hint: "remote work mode; Denmark eligibility shown as observed (confirmed or unknown)",
+  },
+  {
+    id: "combined",
+    label: "Combined",
+    hint: "the union of Copenhagen area and Remote — one entry per vacancy",
+  },
 ];
 
 export function ViewTabs({
   view,
   onChange,
-  total,
 }: {
   view: View;
   onChange: (view: View) => void;
-  total: number | null;
 }) {
   return (
-    <nav className="tabs" aria-label="Browsing views">
+    <nav className="tabs" aria-label="Geographic scope">
       {VIEWS.map((v) => (
         <button
           key={v.id}
@@ -33,7 +47,6 @@ export function ViewTabs({
           {v.label}
         </button>
       ))}
-      {total !== null && <span className="tabs-total">{total} in view</span>}
     </nav>
   );
 }

@@ -1,4 +1,5 @@
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef } from "react";
+import type { RefObject } from "react";
 import {
   availabilityClass,
   availabilityLabel,
@@ -15,13 +16,44 @@ import {
 import type { Job, Occurrence } from "../types";
 import { ErrorBox, Loading } from "./Status";
 
-function ExternalLink({ url, label }: { url: string | null; label: string }) {
-  const safe = safeUrl(url);
-  if (!safe) return <span className="link-missing">{label}: none recorded</span>;
+/** Collect distinct supported action URLs across the presented occurrences.
+ * The original listing and the apply action use ONLY their corresponding
+ * URLs: a listing URL is never presented as an apply URL. */
+function actionLinks(job: Job): { listings: string[]; applies: string[] } {
+  const listings: string[] = [];
+  const applies: string[] = [];
+  for (const occ of job.occurrences) {
+    const listing = safeUrl(occ.listing_url);
+    const apply = safeUrl(occ.apply_url);
+    if (listing && !listings.includes(listing)) listings.push(listing);
+    if (apply && !applies.includes(apply)) applies.push(apply);
+  }
+  return { listings, applies };
+}
+
+function ActionLinks({ job }: { job: Job }) {
+  const { listings, applies } = actionLinks(job);
   return (
-    <a href={safe} target="_blank" rel="noreferrer noopener">
-      {label}
-    </a>
+    <div className="detail-actions">
+      {listings.length > 0 ? (
+        listings.map((url) => (
+          <a key={url} className="action-link" href={url} target="_blank" rel="noreferrer noopener">
+            Open original listing
+          </a>
+        ))
+      ) : (
+        <span className="link-missing">Original listing: none recorded</span>
+      )}
+      {applies.length > 0 ? (
+        applies.map((url) => (
+          <a key={url} className="action-link action-apply" href={url} target="_blank" rel="noreferrer noopener">
+            Apply on the source site
+          </a>
+        ))
+      ) : (
+        <span className="link-missing">Apply: no supported application link recorded</span>
+      )}
+    </div>
   );
 }
 
@@ -98,19 +130,43 @@ function OccurrenceCard({ occurrence }: { occurrence: Occurrence }) {
         </dd>
         <dt>Links</dt>
         <dd className="links">
-          <ExternalLink url={occurrence.listing_url} label="Original listing" />
-          <ExternalLink url={occurrence.apply_url} label="Apply" />
+          {safeUrl(occurrence.listing_url) ? (
+            <a href={safeUrl(occurrence.listing_url)!} target="_blank" rel="noreferrer noopener">
+              Original listing
+            </a>
+          ) : (
+            <span className="link-missing">Original listing: none recorded</span>
+          )}
+          {safeUrl(occurrence.apply_url) ? (
+            <a href={safeUrl(occurrence.apply_url)!} target="_blank" rel="noreferrer noopener">
+              Apply
+            </a>
+          ) : (
+            <span className="link-missing">Apply: none recorded</span>
+          )}
         </dd>
       </dl>
     </article>
   );
 }
 
+/**
+ * M05B scoped detail surface: a focus-managed modal dialog (right-side on
+ * wide screens, full-height on phones). Focus moves into the dialog on open,
+ * stays contained while open (Tab cycles), Escape and the Close button close
+ * it, and focus is restored to the element that opened it — or to the results
+ * heading for a direct detail link. The background app is inert while open.
+ *
+ * Content order: headline, then the supported original-listing / apply
+ * actions, then "Why this appears" / "Why ranked here" evidence, with dates,
+ * raw source claims and provenance behind explicit disclosures.
+ */
 export function JobDetail({
   jobId,
   state,
   onClose,
   onInspect,
+  fallbackFocus,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
@@ -118,26 +174,83 @@ export function JobDetail({
   // M05A: shown when a list-presentation detail answers 409
   // (not in the current discovery feed) — opens the retained inspection.
   onInspect?: () => void;
+  // Results heading: focus fallback when the detail was opened from a direct
+  // link (no originating row button exists).
+  fallbackFocus?: RefObject<HTMLElement | null>;
 }) {
   const { data: job, error, loading, reload } = state;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const notInFeed = error !== null && error.includes("not in the current discovery feed");
+
+  // Focus management: take focus on open; restore it on close/unmount.
+  useEffect(() => {
+    openerRef.current = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+    return () => {
+      const opener = openerRef.current;
+      // Restore focus to the element that opened the dialog; a direct detail
+      // link (opened from <body>) falls back to the results heading.
+      if (opener && opener !== document.body && document.contains(opener)) opener.focus();
+      else fallbackFocus?.current?.focus();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    // Contain focus within the dialog.
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusable = dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    );
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label="Vacancy detail">
-      <div className="detail">
+    <div className="overlay">
+      <div
+        className="detail"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="detail-heading"
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+      >
         <header className="detail-header">
           <div>
-            <h2>{job?.title ?? (job?.state === "content_free" ? "Content unavailable" : `Vacancy #${jobId}`)}</h2>
+            <h2 id="detail-heading">
+              {job?.title ?? (job?.state === "content_free" ? "Content unavailable" : `Vacancy #${jobId}`)}
+            </h2>
             {job?.state === "content_free" && (
-              <div className="detail-sub">This handle's source content was removed; it resolves as an explicit unavailable result.</div>
+              <div className="detail-sub">
+                This handle's source content was removed; it resolves as an explicit unavailable result.
+              </div>
             )}
             {job && (
               <div className="detail-sub">
                 {job.employer_label ?? "Unknown employer"} · {workModeLabel(job.work_mode)} ·{" "}
-                {job.location_text ?? "unresolved location"}
+                {job.location_text ?? "workplace unresolved"}
               </div>
             )}
           </div>
-          <button type="button" onClick={onClose} aria-label="Close detail">
+          <button type="button" className="detail-close" onClick={onClose} aria-label="Close detail">
             ✕
           </button>
         </header>
@@ -156,99 +269,126 @@ export function JobDetail({
         )}
         {job && (
           <div className="detail-body">
-            <dl className="kv">
-              <dt>Denmark eligibility</dt>
-              <dd>
-                <span className={eligibilityClass(job.denmark_eligibility)}>
-                  {eligibilityLabel(job.denmark_eligibility)}
-                </span>
-              </dd>
-              <dt>Geography evidence (raw)</dt>
-              <dd className="raw">{job.geography_text ?? "none recorded"}</dd>
-              <dt>Workplace (shared verdict)</dt>
-              <dd title={job.workplace?.evidence ?? ""}>
-                {workplaceLabel(job.workplace)}
-                {job.workplace?.field && job.workplace?.source_key
-                  ? ` — via ${job.workplace.field}, source ${job.workplace.source_key}`
-                  : ""}
-              </dd>
-              <dt>Eligibility evidence</dt>
-              <dd className="raw">
-                {job.eligibility_evidence
-                  ? `basis: ${String(job.eligibility_evidence.basis ?? "none")} · decision: ${String(job.eligibility_evidence.decision ?? "unknown")}`
-                  : "none recorded"}
-              </dd>
-              <dt>Published</dt>
-              <dd>{formatPublished(job.published_at, job.published_at_precision)}</dd>
-              <dt>Provider expiry</dt>
-              <dd>
-                {job.expires_at ? formatDateTime(job.expires_at) : "none recorded"}
-                {job.provider_expiry_elapsed === true && (
-                  <span className="badge badge-warn"> elapsed — not proof of closure</span>
+            <ActionLinks job={job} />
+            <section aria-labelledby="detail-why">
+              <h3 id="detail-why">
+                {job.relevance ? "Why ranked here" : "Why this appears"}
+              </h3>
+              <dl className="kv">
+                <dt>Workplace (shared verdict)</dt>
+                <dd title={job.workplace?.evidence ?? ""}>
+                  {workplaceLabel(job.workplace)}
+                  {job.workplace?.field && job.workplace?.source_key
+                    ? ` — via ${job.workplace.field}, source ${job.workplace.source_key}`
+                    : ""}
+                </dd>
+                <dt>Work mode</dt>
+                <dd>{workModeLabel(job.work_mode)}</dd>
+                <dt>Denmark eligibility</dt>
+                <dd>
+                  <span className={eligibilityClass(job.denmark_eligibility)}>
+                    {eligibilityLabel(job.denmark_eligibility)}
+                  </span>
+                </dd>
+                <dt>Availability</dt>
+                <dd>
+                  <span
+                    className={availabilityClass(job.availability)}
+                    title={
+                      job.availability
+                        ? `${job.availability.state} (${job.availability.reason})` +
+                          (job.availability.evidence_at ? ` · evidence ${job.availability.evidence_at}` : "")
+                        : undefined
+                    }
+                  >
+                    {availabilityLabel(job.availability)}
+                  </span>
+                  {job.availability?.recheck_due === true && (
+                    <span className="badge badge-unknown">recheck due</span>
+                  )}
+                  {job.availability && !job.availability.discoverable && (
+                    <span className="badge badge-unknown">outside the normal discovery feed</span>
+                  )}
+                </dd>
+                {job.relevance && (
+                  <>
+                    <dt>Relevance</dt>
+                    <dd>
+                      <span className={suitabilityClass(job.relevance.suitability)}>
+                        {job.relevance.suitability}
+                      </span>{" "}
+                      <span className="badge badge-unknown">
+                        uncertainty {job.relevance.uncertainty}
+                      </span>{" "}
+                      <span className="badge badge-unknown">
+                        role: {roleMatchLabel(job.relevance.role_match)}
+                      </span>{" "}
+                      <span className="relevance-note">
+                        read-time, not saved · rules v{job.relevance.rules_version} · profile{" "}
+                        {job.relevance.profile_source} · scope {job.relevance.scope} · order key [
+                        {job.relevance.sort_key.join(", ")}]
+                      </span>
+                    </dd>
+                    {job.relevance.dimensions.map((d) => (
+                      <Fragment key={d.dimension}>
+                        <dt>Relevance · {d.dimension}</dt>
+                        <dd>
+                          {d.value}
+                          {d.unknown && <span className="badge badge-unknown">unknown</span>}
+                          {d.evidence.length > 0 && (
+                            <span className="relevance-note"> — {d.evidence.join("; ")}</span>
+                          )}
+                        </dd>
+                      </Fragment>
+                    ))}
+                    <dt>Relevance · unknowns</dt>
+                    <dd>{job.relevance.unknowns.join(", ") || "none"}</dd>
+                    <dt>Relevance · reasons</dt>
+                    <dd>{job.relevance.reasons.join(" · ") || "none"}</dd>
+                  </>
                 )}
-              </dd>
-              <dt>In catalog since</dt>
-              <dd>{formatDateTime(job.created_at)}</dd>
-              <dt>Availability</dt>
-              <dd>
-                <span
-                  className={availabilityClass(job.availability)}
-                  title={
-                    job.availability
-                      ? `${job.availability.state} (${job.availability.reason})` +
-                        (job.availability.evidence_at ? ` · evidence ${job.availability.evidence_at}` : "")
-                      : undefined
-                  }
-                >
-                  {availabilityLabel(job.availability)}
-                </span>
-                {job.availability?.recheck_due === true && (
-                  <span className="badge badge-unknown">recheck due</span>
+              </dl>
+            </section>
+            <details className="disclosure">
+              <summary>Dates, provenance and raw evidence</summary>
+              <dl className="kv">
+                <dt>Published</dt>
+                <dd>{formatPublished(job.published_at, job.published_at_precision)}</dd>
+                <dt>Provider expiry</dt>
+                <dd>
+                  {job.expires_at ? formatDateTime(job.expires_at) : "none recorded"}
+                  {job.provider_expiry_elapsed === true && (
+                    <span className="badge badge-warn"> elapsed — not proof of closure</span>
+                  )}
+                </dd>
+                <dt>First discovered (RoleRadar)</dt>
+                <dd>
+                  {job.first_discovered_at ? formatDateTime(job.first_discovered_at) : "unknown"}
+                </dd>
+                <dt>In catalog since</dt>
+                <dd>{formatDateTime(job.created_at)}</dd>
+                <dt>Geography evidence (raw)</dt>
+                <dd className="raw">{job.geography_text ?? "none recorded"}</dd>
+                <dt>Eligibility evidence</dt>
+                <dd className="raw">
+                  {job.eligibility_evidence
+                    ? `basis: ${String(job.eligibility_evidence.basis ?? "none")} · decision: ${String(job.eligibility_evidence.decision ?? "unknown")}`
+                    : "none recorded"}
+                </dd>
+                {job.resolved_from !== null && (
+                  <>
+                    <dt>Resolved from handle</dt>
+                    <dd>#{job.resolved_from}</dd>
+                  </>
                 )}
-                {job.availability && !job.availability.discoverable && (
-                  <span className="badge badge-unknown">outside the normal discovery feed</span>
-                )}
-              </dd>
-              {job.relevance && (
-                <>
-                  <dt>Relevance</dt>
-                  <dd>
-                    <span className={suitabilityClass(job.relevance.suitability)}>
-                      {job.relevance.suitability}
-                    </span>{" "}
-                    <span className="badge badge-unknown">
-                      uncertainty {job.relevance.uncertainty}
-                    </span>{" "}
-                    <span className="badge badge-unknown">
-                      role: {roleMatchLabel(job.relevance.role_match)}
-                    </span>{" "}
-                    <span className="relevance-note">
-                      read-time, not saved · rules v{job.relevance.rules_version} · profile{" "}
-                      {job.relevance.profile_source} · scope {job.relevance.scope} · order key [
-                      {job.relevance.sort_key.join(", ")}]
-                    </span>
-                  </dd>
-                  {job.relevance.dimensions.map((d) => (
-                    <Fragment key={d.dimension}>
-                      <dt>Relevance · {d.dimension}</dt>
-                      <dd>
-                        {d.value}
-                        {d.unknown && <span className="badge badge-unknown">unknown</span>}
-                        {d.evidence.length > 0 && (
-                          <span className="relevance-note"> — {d.evidence.join("; ")}</span>
-                        )}
-                      </dd>
-                    </Fragment>
-                  ))}
-                  <dt>Relevance · unknowns</dt>
-                  <dd>{job.relevance.unknowns.join(", ") || "none"}</dd>
-                </>
-              )}
-            </dl>
-            <h3>Source occurrences ({job.occurrences.length})</h3>
-            {job.occurrences.map((o) => (
-              <OccurrenceCard key={`${o.source.key}:${o.external_id}`} occurrence={o} />
-            ))}
+              </dl>
+            </details>
+            <details className="disclosure">
+              <summary>Source occurrences — raw retained evidence ({job.occurrences.length})</summary>
+              {job.occurrences.map((o) => (
+                <OccurrenceCard key={`${o.source.key}:${o.external_id}`} occurrence={o} />
+              ))}
+            </details>
           </div>
         )}
       </div>
