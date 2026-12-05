@@ -66,6 +66,46 @@ class OccurrenceOut(BaseModel):
     availability: AvailabilityOut | None = None
 
 
+class RelevanceDimensionOut(BaseModel):
+    """One M06A classified dimension (read-time only, never persisted).
+
+    `value` is the classified signal, `rank` its position in the transparent
+    ordering for this dimension, `evidence` the contributing field(s) with
+    their literal matched term and source when provenance is available, and
+    `unknown` marks absent/conflicting evidence (an abstention, never a
+    confirmed incompatibility).
+    """
+
+    dimension: str  # occupation | seniority | employment | geography | technical
+    value: str
+    rank: int
+    evidence: list[str] = []
+    unknown: bool = False
+
+
+class RelevanceOut(BaseModel):
+    """M06A read-time relevance explanation attached when `order=relevance`.
+
+    Deterministic and reproducible at one clock: same catalog projection +
+    same rules version + same profile => same assessment. `sort_key` is the
+    transparent lexicographic ordering key (per-dimension ranks, then
+    -vacancy_id); it is an ordering, NOT a score or a probability of
+    employment/interview success. `suitability` is a qualitative tier and
+    `unknowns` lists the dimensions where evidence was absent or conflicting.
+    """
+
+    rules_version: str
+    profile_version: int
+    profile_source: str  # "default" or "file" — which profile was used
+    order: str = "relevance"
+    sort_key: list[int]
+    suitability: str  # "strong" | "plausible" | "uncertain" | "low"
+    uncertainty: str  # "low" | "medium" | "high"
+    reasons: list[str] = []  # most important contributing evidence
+    unknowns: list[str] = []  # dimensions with absent/conflicting evidence
+    dimensions: list[RelevanceDimensionOut] = []
+
+
 class Job(BaseModel):
     id: int
     # None only on a content-free handle (no lawful content survives, e.g.
@@ -106,6 +146,10 @@ class Job(BaseModel):
     # response). "active" = discoverable; anything else is out of the normal
     # discovery feed and inspectable with reason + evidence time.
     availability: AvailabilityOut | None = None
+    # M06A read-time relevance explanation; present only when the request
+    # asked for order=relevance. Computed from the presented (retention-
+    # visible, qualifying) occurrences only; never persisted.
+    relevance: RelevanceOut | None = None
 
 
 class JobList(BaseModel):
@@ -117,6 +161,10 @@ class JobList(BaseModel):
     # discovery feed) or "inspect" (all retained entries, labelled). Independent
     # of the geographic view.
     availability: str = "discoverable"
+    # The ordering this list was computed in: "newest" (default, newest-ID-
+    # first, the operational recency proxy) or "relevance" (M06A opt-in
+    # deterministic relevance order, computed before pagination).
+    order: str = "newest"
 
 
 class SourceCount(BaseModel):

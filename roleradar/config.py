@@ -25,6 +25,7 @@ from roleradar.registry import (
 
 if TYPE_CHECKING:
     from roleradar.catalog.planner import MatchingConfig
+    from roleradar.catalog.ranking import PreferenceProfile
 
 DEFAULT_CONFIG_NAME = "config.toml"
 EXAMPLE_CONFIG_NAME = "config.example.toml"
@@ -191,6 +192,36 @@ class RequestGroup(BaseModel):
     min_request_interval_seconds: float = 0.0
 
 
+# --- M06A deterministic relevance (private preference profile) --------------
+# The owner's preference profile lives in a SEPARATE git-ignored TOML file
+# (default `profile.toml` next to the config file; see profile.example.toml).
+# It is preference context only — never committed, never hardcoded, never
+# exposed through public fixtures. A missing file means the neutral default
+# profile (every dimension value equally accepted); an invalid file is a
+# config error, like any other malformed setting.
+DEFAULT_PROFILE_NAME = "profile.toml"
+
+
+@dataclass(frozen=True)
+class RankingSettings:
+    """M06A read-time relevance settings: where the private profile lives and
+    the loaded profile itself (or the neutral default when no file exists).
+
+    The profile type is imported lazily (TYPE_CHECKING only) because
+    roleradar.catalog pulls in the planner, which imports this module.
+    """
+
+    profile_path: str | None = DEFAULT_PROFILE_NAME
+    profile: PreferenceProfile = field(default_factory=lambda: _neutral_ranking_profile())
+    profile_source: str = "default"  # "default" or "file"
+
+
+def _neutral_ranking_profile() -> PreferenceProfile:
+    from roleradar.catalog.ranking import neutral_profile
+
+    return neutral_profile()
+
+
 class LiveLookupSettings(BaseModel):
     """Mode-C live lookup allowlists (ADR 0007 C; M04E brief + M04F brief).
 
@@ -345,6 +376,8 @@ class Config:
     # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C). Independent of
     # per-source `enabled` (which keeps gating ingest/scheduler requests).
     live_lookup: LiveLookupSettings = field(default_factory=LiveLookupSettings)
+    # M06A: deterministic read-time relevance settings + private profile.
+    ranking: RankingSettings = field(default_factory=RankingSettings)
 
     def source(self, source_key: str) -> SourceConfig:
         try:
@@ -1063,6 +1096,34 @@ def load_config(path: Path | None = None) -> Config:
         if not marker.is_absolute():
             marker = path.resolve().parent / marker
         live_lookup.embargo_marker_dir = str(marker)
+    # M06A: the private preference profile path resolves against the config
+    # file's directory (like the embargo marker dir). A missing file is NOT an
+    # error: the neutral default profile applies. An existing but invalid file
+    # is a config error.
+    ranking_table = _table(raw, "ranking")
+    profile_path_raw = ranking_table.get("profile_path", DEFAULT_PROFILE_NAME)
+    if profile_path_raw is not None and not isinstance(profile_path_raw, str):
+        raise ValueError('ranking.profile_path must be a path string ("" disables the lookup)')
+    # An empty string disables the profile lookup entirely (TOML has no null).
+    profile_path: str | None = (
+        profile_path_raw.strip()
+        if isinstance(profile_path_raw, str) and profile_path_raw.strip()
+        else None
+    )
+    profile = _neutral_ranking_profile()
+    profile_source = "default"
+    if profile_path is not None:
+        profile_file = Path(profile_path)
+        if not profile_file.is_absolute():
+            profile_file = path.resolve().parent / profile_file
+        if profile_file.exists():
+            from roleradar.catalog.ranking import load_profile
+
+            profile = load_profile(profile_file)
+            profile_source = "file"
+    ranking = RankingSettings(
+        profile_path=profile_path, profile=profile, profile_source=profile_source
+    )
     for claim in matching.upstream_claims:
         if not _KEY_RE_LOCAL.match(claim.aggregator):
             raise ValueError(
@@ -1080,6 +1141,7 @@ def load_config(path: Path | None = None) -> Config:
         availability=availability,
         request_groups=request_groups,
         live_lookup=live_lookup,
+        ranking=ranking,
     )
 
 

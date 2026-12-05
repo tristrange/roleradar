@@ -528,6 +528,23 @@ search_max_rows = 20
 embargo_marker_dir = ".state/embargo-markers"
 
 # ---------------------------------------------------------------------------
+# M06A deterministic personalized relevance (read-time only; nothing is
+# persisted, no provider requests are made). The discovery read path
+# `GET /jobs?order=relevance` is OPT-IN: the default `order=newest` keeps the
+# current newest-ID-first ordering. Relevance is computed over the qualifying
+# candidate set BEFORE pagination, with a deterministic tie-break, and each row
+# carries a compact explanation (contributing fields, matched terms, unknowns).
+#
+# The owner's preference profile is PRIVATE: it lives in a separate git-ignored
+# file (copy profile.example.toml to profile.toml and edit). A relative path
+# resolves against this config file's directory. A missing file is not an
+# error — a neutral built-in default profile is used (every dimension value
+# equally accepted). An invalid file is a config error.
+# ---------------------------------------------------------------------------
+[ranking]
+profile_path = "profile.toml"
+
+# ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
 # (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
 # raw location/geography evidence of a vacancy, so both English and Danish

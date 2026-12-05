@@ -4,7 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { jobsPath } from "./api";
-import { ALL_JOBS, RUNS, SOURCES, SUMMARY, jsonResponse, queryJobs } from "./test/fixtures";
+import {
+  ALL_JOBS,
+  RELEVANCE_UNCERTAIN,
+  RUNS,
+  SOURCES,
+  SUMMARY,
+  jsonResponse,
+  queryJobs,
+} from "./test/fixtures";
 import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
@@ -23,9 +31,14 @@ function installMockApi(
     if (url.startsWith("/ingestion-runs")) return jsonResponse(RUNS);
     if (url.startsWith("/sources")) return jsonResponse(SOURCES);
     if (url.startsWith("/jobs/")) {
-      const id = Number(url.slice("/jobs/".length));
+      const id = Number(url.slice("/jobs/".length).split("?")[0]);
       const found = ALL_JOBS.find((j) => j.id === id);
-      return found ? jsonResponse(found) : jsonResponse({ detail: "unknown job id" }, 404);
+      const body = found
+        ? url.includes("order=relevance")
+          ? { ...found, relevance: found.relevance ?? RELEVANCE_UNCERTAIN }
+          : { ...found, relevance: null }
+        : null;
+      return body ? jsonResponse(body) : jsonResponse({ detail: "unknown job id" }, 404);
     }
     if (url.startsWith("/jobs")) {
       if (options.failJobsOnce && !jobsFailed) {
@@ -412,23 +425,78 @@ describe("App", () => {
     expect((await screen.findAllByText("denmark")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("completed").length).toBeGreaterThan(0);
   });
+
+  describe("M06A relevance ordering", () => {
+    it("keeps newest-first by default (no order parameter sent)", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
+      expect(jobsCalls(calls).every((c) => !c.includes("order="))).toBe(true);
+      // No relevance explanations are rendered in the default order.
+      expect(screen.queryByText("strong")).not.toBeInTheDocument();
+    });
+
+    it("switches to opt-in relevance ordering (order=relevance) and renders compact explanations", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+      expect(window.location.search).toContain("order=relevance");
+      // The strong synthetic row (id 1) now leads the list even though it is
+      // not the newest id, and its compact explanation is visible.
+      expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
+      expect(screen.getByText("strong")).toBeInTheDocument();
+      expect(screen.getByText(/role software \(title "Backend Engineer"\)/)).toBeInTheDocument();
+      expect(screen.getByText(/geography local_area/)).toBeInTheDocument();
+      // Rows without a strong match show the uncertain tier with their reasons.
+      expect(screen.getAllByText("uncertain").length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/role unknown \(no supported title signal\)/).length).toBeGreaterThan(0);
+      // Switching back restores newest-first and drops the explanations.
+      await userEvent.selectOptions(screen.getByLabelText("Order"), "newest");
+      await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("order="));
+      expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByText("strong")).not.toBeInTheDocument());
+    });
+
+    it("passes order=relevance to the detail fetch and shows the full explanation", async () => {
+      const { calls } = installMockApi();
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+      await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
+      await waitFor(() => expect(calls).toContain("/jobs/1?order=relevance"));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
+      expect(within(dialog).getByText(/software/)).toBeInTheDocument();
+      expect(within(dialog).getByText("Relevance · unknowns")).toBeInTheDocument();
+      expect(within(dialog).getByText(/seniority, technical/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/read-time, not saved/)).toBeInTheDocument();
+    });
+  });
 });
 
 describe("jobsPath", () => {
   it("builds the query string and omits empty filters", () => {
     expect(
-      jobsPath({ view: "all", q: "  ", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable" }),
+      jobsPath({ view: "all", q: "  ", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "newest" }),
     ).toBe("/jobs?limit=20&offset=0");
     expect(
-      jobsPath({ view: "local", q: "backend engineer", source: "freehire", workMode: "", limit: 20, offset: 40, availability: "discoverable" }),
+      jobsPath({ view: "local", q: "backend engineer", source: "freehire", workMode: "", limit: 20, offset: 40, availability: "discoverable", order: "newest" }),
     ).toBe("/jobs?view=local&q=backend+engineer&source=freehire&limit=20&offset=40");
     expect(
-      jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0, availability: "discoverable" }),
+      jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0, availability: "discoverable", order: "newest" }),
     ).toBe("/jobs?q=x&work_mode=remote&limit=20&offset=0");
     // Inspection mode is an explicit availability parameter, independent of view.
     expect(
-      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "inspect" }),
+      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "inspect", order: "newest" }),
     ).toBe("/jobs?availability=inspect&limit=20&offset=0");
+    // M06A: relevance ordering is an explicit order parameter, omitted by default.
+    expect(
+      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "relevance" }),
+    ).toBe("/jobs?order=relevance&limit=20&offset=0");
   });
 });
 

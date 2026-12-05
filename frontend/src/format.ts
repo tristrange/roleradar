@@ -1,4 +1,4 @@
-import type { Availability, DenmarkEligibility, Job, WorkMode } from "./types";
+import type { Availability, DenmarkEligibility, Job, Relevance, WorkMode } from "./types";
 
 /** Format an ISO instant as a compact UTC stamp. */
 export function formatDateTime(iso: string): string {
@@ -134,4 +134,35 @@ export function availabilityClass(av: Availability | null): string {
   if (!av || av.state === "active" || av.discoverable) return "badge badge-ok";
   if (av.state === "canonical_closed" || av.state === "provider_closed") return "badge badge-warn";
   return "badge badge-unknown";
+}
+
+/**
+ * M06A suitability badge: a qualitative tier from the read-time relevance
+ * assessment — never a score or a probability of employment/interview success.
+ */
+export function suitabilityClass(suitability: string): string {
+  switch (suitability) {
+    case "strong":
+      return "badge badge-ok";
+    case "plausible":
+      return "badge badge-suitability-plausible";
+    case "low":
+      return "badge badge-warn";
+    default:
+      return "badge badge-unknown";
+  }
+}
+
+/** Compact one-line reasons plus the full explanation (incl. unknowns) for the tooltip. */
+export function relevanceTooltip(r: Relevance): string {
+  const dims = r.dimensions
+    .map((d) => `${d.dimension}: ${d.value}${d.unknown ? " (unknown)" : ""}${d.evidence.length ? ` — ${d.evidence.join("; ")}` : ""}`)
+    .join("\n");
+  const unknowns = r.unknowns.length ? `\nunknowns: ${r.unknowns.join(", ")}` : "";
+  return (
+    `Relevance (read-time, not saved; rules v${r.rules_version}, profile ${r.profile_source})\n` +
+    `suitability ${r.suitability} · uncertainty ${r.uncertainty} · order key [${r.sort_key.join(", ")}]\n` +
+    dims +
+    unknowns
+  );
 }

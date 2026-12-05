@@ -73,6 +73,35 @@ def parse_restriction_items(text: str) -> list[str]:
     return [part.strip() for part in _ITEM_SPLIT.split(text) if part.strip()]
 
 
+def area_match_hit(
+    location_text: str | None,
+    geography_text: str | None,
+    municipalities: list[str] | tuple[str, ...],
+) -> str | None:
+    """The configured area entry that matches the raw location/geography
+    evidence (case-insensitive literal substring), or None.
+
+    Shared by the API's local-view filter and the M06A geography
+    classification so both always agree on what counts as "in area" and on
+    which entry matched (used in explanations).
+    """
+    haystacks = [location_text or "", geography_text or ""]
+    lowered = [h.lower() for h in haystacks]
+    for m in municipalities:
+        if any(m.lower() in h for h in lowered):
+            return m
+    return None
+
+
+def matches_area(
+    location_text: str | None,
+    geography_text: str | None,
+    municipalities: list[str] | tuple[str, ...],
+) -> bool:
+    """Read-side local-area match (see `area_match_hit`)."""
+    return area_match_hit(location_text, geography_text, municipalities) is not None
+
+
 def item_covers_denmark(item: str) -> bool | None:
     """Classify ONE restriction item.
 

@@ -27,6 +27,16 @@ explicit inspection mode independent of the geographic `view`, returning all
 retained entries labelled with state, reason and evidence time. Retention
 visibility (approved expiry of restricted sources, read from the durable
 policy store) applies in BOTH modes.
+
+M06A adds an OPT-IN relevance ordering to the discovery read path:
+`GET /jobs?order=relevance` (default `order=newest` is unchanged) classifies
+each qualifying vacancy at read time with a versioned bilingual rule set
+(roleradar.catalog.ranking) over the retention-visible projection, orders the
+qualifying set BEFORE pagination with a deterministic lexicographic key
+(-vacancy_id tie-break), and attaches a compact explanation (contributing
+fields, matched terms, unknowns) to each item. Nothing is persisted, no
+provider requests are made, and retention-suppressed occurrences never
+contribute because the assessment reads only the presented projection.
 """
 
 from __future__ import annotations
@@ -35,7 +45,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -65,6 +75,8 @@ from roleradar.api.schemas import (
     LiveSearchSourceOut,
     OccurrenceOut,
     ProviderCredit,
+    RelevanceDimensionOut,
+    RelevanceOut,
     SourceCount,
     SourceHealth,
     SourceHealthList,
@@ -76,8 +88,16 @@ from roleradar.catalog.availability import (
     occurrence_availability,
     vacancy_availability,
 )
+from roleradar.catalog.geo import matches_area
 from roleradar.catalog.lifecycle import count_recheck_due
 from roleradar.catalog.policies import restricted_sources
+from roleradar.catalog.ranking import (
+    PreferenceProfile,
+    RankingInput,
+    RelevanceAssessment,
+    assess_vacancy,
+    neutral_profile,
+)
 from roleradar.config import (
     DEFAULT_AREA_MUNICIPALITIES,
     AvailabilityDefaults,
@@ -103,12 +123,16 @@ from roleradar.models import (
     VacancyState,
 )
 
+if TYPE_CHECKING:
+    from roleradar.catalog.service import Projection
+
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
 MAX_Q_LENGTH = 100
 
 ViewName = Literal["local", "remote", "all"]
 AvailabilityMode = Literal["discoverable", "inspect"]
+OrderName = Literal["newest", "relevance"]
 
 
 def escape_like(value: str) -> str:
@@ -120,10 +144,9 @@ def area_match_py(
     location_text: str | None, geography_text: str | None, municipalities: Sequence[str]
 ) -> bool:
     """Case-insensitive substring match of raw location/geography evidence
-    against any configured area entry (Python form of the SQL area_match)."""
-    haystacks = [location_text or "", geography_text or ""]
-    lowered = [h.lower() for h in haystacks]
-    return any(m.lower() in h for m in municipalities for h in lowered)
+    against any configured area entry (Python form of the SQL area_match).
+    Shared with the M06A geography classification via catalog.geo."""
+    return matches_area(location_text, geography_text, list(municipalities))
 
 
 def create_app(
@@ -135,6 +158,7 @@ def create_app(
     static_dir: Path | None = None,
     availability_defaults: AvailabilityDefaults | None = None,
     live_service: LiveLookupService | None = None,
+    profile: PreferenceProfile | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
@@ -148,6 +172,50 @@ def create_app(
         ),
     )
     defaults = availability_defaults or AvailabilityDefaults()
+    # M06A: the private preference profile for opt-in relevance ordering
+    # (order=relevance). Neutral default when not provided. Read-time only.
+    ranking_profile = profile or neutral_profile()
+
+    def to_relevance_out(a: RelevanceAssessment) -> RelevanceOut:
+        return RelevanceOut(
+            rules_version=a.rules_version,
+            profile_version=a.profile_version,
+            profile_source=a.profile_source,
+            sort_key=list(a.sort_key),
+            suitability=a.suitability,
+            uncertainty=a.uncertainty,
+            reasons=list(a.reasons),
+            unknowns=list(a.unknowns),
+            dimensions=[
+                RelevanceDimensionOut(
+                    dimension=d.name,
+                    value=d.value,
+                    rank=d.rank,
+                    evidence=list(d.evidence),
+                    unknown=d.unknown,
+                )
+                for d in a.dimensions
+            ],
+        )
+
+    def assess(vacancy_id: int, projection: Projection) -> RelevanceAssessment:
+        """M06A read-time assessment from the read projection (built over the
+        presented, retention-visible occurrences only — suppressed evidence
+        can never contribute)."""
+        return assess_vacancy(
+            RankingInput(
+                vacancy_id=vacancy_id,
+                title=projection.title or "",
+                employment_type=projection.employment_type,
+                work_mode=projection.work_mode,
+                location_text=projection.location_text,
+                geography_text=projection.geography_text,
+                denmark_eligibility=projection.denmark_eligibility,
+                field_provenance=projection.field_provenance,
+            ),
+            ranking_profile,
+            area_municipalities,
+        )
 
     def _require_local_origin(request: Request) -> None:
         """Regular local-UI origin protection for a user-triggered outbound
@@ -253,6 +321,7 @@ def create_app(
         *,
         current: datetime,
         resolved_from: int | None = None,
+        relevance: RelevanceOut | None = None,
     ) -> Job:
         """Build the read projection from the PRESENTED occurrences only.
 
@@ -305,6 +374,7 @@ def create_app(
             created_at=vacancy.created_at,
             occurrences=occurrences,
             availability=availability_out(vac_avail),
+            relevance=relevance,
         )
 
     def project_vacancies(
@@ -410,6 +480,17 @@ def create_app(
                 "evidence time"
             ),
         ),
+        order: OrderName = Query(
+            default="newest",
+            description=(
+                "M06A opt-in ordering: 'newest' (default) = newest vacancy ID first "
+                "(the operational recency proxy); 'relevance' = deterministic "
+                "personalized relevance order computed over the qualifying set "
+                "BEFORE pagination, with a deterministic tie-break and a compact "
+                "read-time explanation attached to each item. Never persisted; "
+                "no provider requests."
+            ),
+        ),
         limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(default=0, ge=0),
     ) -> JobList:
@@ -426,7 +507,7 @@ def create_app(
                     Vacancy,
                     list[tuple[SourceOccurrence, OccurrenceAvailability]],
                     VacancyAvailability,
-                    object,
+                    Projection,
                 ]
             ] = []
             for vacancy, pairs, vac_avail in projected:
@@ -467,17 +548,40 @@ def create_app(
                     if projection.denmark_eligibility == DenmarkEligibility.INELIGIBLE:
                         continue
                 matched.append((vacancy, presented, vac_avail, projection))
-            # Distinct-ID pagination AFTER all filters: unique vacancy ids,
-            # newest first, then limit/offset.
-            matched.sort(key=lambda item: item[0].id, reverse=True)
+            # M06A: relevance is computed over the qualifying candidate set
+            # AFTER all filters and BEFORE pagination, at this one clock.
+            # Ordering: 'newest' (default) = distinct vacancy ids newest
+            # first; 'relevance' = deterministic lexicographic key over the
+            # classified dimensions with -vacancy_id as the final tie-break,
+            # so pagination over a frozen snapshot is stable.
+            assessments: dict[int, RelevanceAssessment] = {}
+            if order == "relevance":
+                for vacancy, _presented, _vac_avail, matched_projection in matched:
+                    assessments[vacancy.id] = assess(vacancy.id, matched_projection)
+                matched.sort(key=lambda item: assessments[item[0].id].sort_key)
+            else:
+                matched.sort(key=lambda item: item[0].id, reverse=True)
             total = len(matched)
             page = matched[offset : offset + limit]
             items = [
-                to_job(vacancy, presented, vac_avail, current=current)
+                to_job(
+                    vacancy,
+                    presented,
+                    vac_avail,
+                    current=current,
+                    relevance=(
+                        to_relevance_out(assessments[vacancy.id]) if order == "relevance" else None
+                    ),
+                )
                 for vacancy, presented, vac_avail, _projection in page
             ]
             return JobList(
-                items=items, limit=limit, offset=offset, total=total, availability=availability
+                items=items,
+                limit=limit,
+                offset=offset,
+                total=total,
+                availability=availability,
+                order=order,
             )
 
     @app.get("/catalog/summary", response_model=CatalogSummary)
@@ -575,7 +679,17 @@ def create_app(
         return None
 
     @app.get("/jobs/{job_id}", response_model=Job)
-    def get_job(job_id: int) -> Job:
+    def get_job(
+        job_id: int,
+        order: OrderName = Query(
+            default="newest",
+            description=(
+                "M06A opt-in: 'relevance' also attaches the read-time relevance "
+                "explanation to this vacancy (computed over its retention-visible "
+                "occurrences; never persisted)"
+            ),
+        ),
+    ) -> Job:
         current = now()
         with snapshot() as session:
             vacancy = session.get(Vacancy, job_id, options=[selectinload(Vacancy.occurrences)])
@@ -615,7 +729,20 @@ def create_app(
                 now=current,
                 closure_facts=list(closure_rows),
             )
-            return to_job(vacancy, pairs, vac_avail, current=current, resolved_from=resolved_from)
+            relevance: RelevanceOut | None = None
+            if order == "relevance":
+                from roleradar.catalog.service import resolve_projection
+
+                projection = resolve_projection([o for o, _ in pairs])
+                relevance = to_relevance_out(assess(vacancy.id, projection))
+            return to_job(
+                vacancy,
+                pairs,
+                vac_avail,
+                current=current,
+                resolved_from=resolved_from,
+                relevance=relevance,
+            )
 
     @app.get("/ingestion-runs", response_model=IngestionRunList)
     def list_runs(

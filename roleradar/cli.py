@@ -548,6 +548,9 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
         area_municipalities=config.area.municipalities,
         static_dir=args.static_dir,
         live_service=live_service,
+        # M06A: private preference profile for the opt-in order=relevance
+        # read path (neutral default when no profile file exists).
+        profile=config.ranking.profile,
     )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port

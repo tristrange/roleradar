@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import {
   availabilityClass,
   availabilityLabel,
@@ -6,6 +7,7 @@ import {
   formatDateTime,
   formatPublished,
   safeUrl,
+  suitabilityClass,
   workModeLabel,
 } from "../format";
 import type { Job, Occurrence } from "../types";
@@ -182,6 +184,38 @@ export function JobDetail({
                   <span className="badge badge-unknown">outside the normal discovery feed</span>
                 )}
               </dd>
+              {job.relevance && (
+                <>
+                  <dt>Relevance</dt>
+                  <dd>
+                    <span className={suitabilityClass(job.relevance.suitability)}>
+                      {job.relevance.suitability}
+                    </span>{" "}
+                    <span className="badge badge-unknown">
+                      uncertainty {job.relevance.uncertainty}
+                    </span>{" "}
+                    <span className="relevance-note">
+                      read-time, not saved · rules v{job.relevance.rules_version} · profile{" "}
+                      {job.relevance.profile_source} · order key [
+                      {job.relevance.sort_key.join(", ")}]
+                    </span>
+                  </dd>
+                  {job.relevance.dimensions.map((d) => (
+                    <Fragment key={d.dimension}>
+                      <dt>Relevance · {d.dimension}</dt>
+                      <dd>
+                        {d.value}
+                        {d.unknown && <span className="badge badge-unknown">unknown</span>}
+                        {d.evidence.length > 0 && (
+                          <span className="relevance-note"> — {d.evidence.join("; ")}</span>
+                        )}
+                      </dd>
+                    </Fragment>
+                  ))}
+                  <dt>Relevance · unknowns</dt>
+                  <dd>{job.relevance.unknowns.join(", ") || "none"}</dd>
+                </>
+              )}
             </dl>
             <h3>Source occurrences ({job.occurrences.length})</h3>
             {job.occurrences.map((o) => (

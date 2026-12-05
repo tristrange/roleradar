@@ -66,6 +66,26 @@ same Python 3.13 and PostgreSQL 17 as local.
    curl http://127.0.0.1:8000/sources/jobicy    # includes recheck_due
    ```
 
+   M06A (deterministic relevance, read-time only) adds an OPT-IN ordering to
+   the discovery read path — the default `order=newest` (newest-ID-first) is
+   unchanged:
+
+   ```sh
+   curl 'http://127.0.0.1:8000/jobs?view=local&order=relevance'  # relevance order
+   curl 'http://127.0.0.1:8000/jobs/42?order=relevance'           # detail + explanation
+   ```
+
+   Relevance is computed over the qualifying set BEFORE pagination with a
+   deterministic tie-break; each item carries a `relevance` explanation
+   (dimension values, contributing field + matched term + source, reasons,
+   unknowns, suitability/uncertainty). Nothing is persisted and no provider
+   requests are made. The owner's preference profile is PRIVATE: copy
+   `profile.example.toml` to `profile.toml` (git-ignored) and edit it; it is
+   loaded from `[ranking].profile_path` in config.toml (default
+   `profile.toml` next to the config file; `""` disables). A missing file
+   uses the neutral built-in default; an invalid file is a config error.
+   The dashboard exposes the same opt-in via the "Order" select.
+
    M04B1 registers three Lever boards (`lever-veo`, `lever-inpay-2` global; `lever-seb` EU).
 They ship DISABLED pending a reviewed retention policy: `roleradar ingest --source lever-veo`
 exits 2 with zero requests, and `roleradar boards list` / `boards verify` show their registry
