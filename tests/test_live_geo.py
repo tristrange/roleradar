@@ -80,11 +80,23 @@ def test_danish_evidence_tokens() -> None:
     assert danish_evidence("") is False
 
 
-def test_area_match_is_substring_and_case_insensitive() -> None:
+def test_area_match_uses_the_shared_component_matcher_not_substrings() -> None:
+    # M05A: area_match delegates to the shared conservative place matcher in
+    # roleradar.catalog.workplace — case/Unicode-insensitive whole place
+    # components, never raw substrings.
     assert area_match("Copenhagen South", None, AREA) is True
     assert area_match(None, "lyngby campus", AREA) is True
+    assert area_match("KØBENHAVN K", None, AREA) is True  # case + Unicode + district suffix
+    assert area_match("Copenhagen / Stockholm", None, AREA) is True  # multi-location alternative
     assert area_match("Aarhus", None, AREA) is False
     assert area_match(None, None, AREA) is False
+    # The reproduced false matches stay out of the area.
+    assert (
+        area_match("Lyngbyvej 20, Aarhus", None, AREA) is False
+    )  # street name in another locality
+    assert area_match("New Copenhagen, Alaska", None, AREA) is False  # contradictory locality
+    assert area_match("near Copenhagen", None, AREA) is False  # near phrasing
+    assert area_match("Hovedstaden", None, AREA) is False  # broad region
 
 
 # ---------------------------------------------------------------------------

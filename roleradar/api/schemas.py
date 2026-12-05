@@ -66,6 +66,19 @@ class OccurrenceOut(BaseModel):
     availability: AvailabilityOut | None = None
 
 
+class WorkplaceVerdictOut(BaseModel):
+    """The shared workplace verdict (roleradar.catalog.workplace, M05A) attached
+    to every list and detail row, with the contributing municipality, field and
+    source when supported: `verdict` is "in_area" | "outside_area" |
+    "unresolved". The frontend uses this instead of guessing from raw text."""
+
+    verdict: str
+    municipality: str | None = None
+    field: str | None = None
+    source_key: str | None = None
+    evidence: str = ""
+
+
 class RelevanceDimensionOut(BaseModel):
     """One M06A classified dimension (read-time only, never persisted).
 
@@ -131,6 +144,9 @@ class Job(BaseModel):
     field_provenance: dict[str, object] | None
     # Raw geographic evidence from the source, uninterpreted.
     geography_text: str | None
+    # M05A: the typed workplace verdict for the presented projection (None only
+    # on a content-free handle). List and detail share this verdict.
+    workplace: WorkplaceVerdictOut | None = None
     published_at: datetime | None
     # Precision of the canonical publication stamp: "day" means the source
     # gave a date without a time — it must not read as a precise midnight UTC

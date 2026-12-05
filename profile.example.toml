@@ -48,13 +48,14 @@ discouraged = ["other_known"]
 
 # Geography signals (work mode, workplace and remote eligibility stay
 # independent): "local_area", "local_area_mode_unknown", "local_outside",
-# "local_unresolved", "remote_eligible", "remote_unresolved",
+# "local_outside_mode_unknown" (outside-area workplace with unknown work
+# mode), "local_unresolved", "remote_eligible", "remote_unresolved",
 # "remote_ineligible". The local area itself is the editable municipality
 # list in [area].municipalities in config.toml.
 [geography]
 preferred = ["local_area", "remote_eligible"]
 accepted = ["local_area_mode_unknown", "remote_unresolved", "local_unresolved"]
-discouraged = ["local_outside", "remote_ineligible"]
+discouraged = ["local_outside", "local_outside_mode_unknown", "remote_ineligible"]
 
 # Literal technology terms matched in the vacancy TITLE only (word-bounded,
 # e.g. "java" does not match "javascript"). Only literal title wording is

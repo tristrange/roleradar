@@ -52,7 +52,7 @@ from pathlib import Path
 from roleradar.catalog.workplace import WorkplaceAssessment, assess_workplace
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.6-2026-12-05"
+RULES_VERSION = "m06a.7-2026-12-05"
 PROFILE_VERSION = 1
 
 
@@ -83,6 +83,8 @@ class GeographySignal(enum.StrEnum):
     LOCAL_AREA = "local_area"  # onsite/hybrid workplace inside the configured area
     LOCAL_AREA_MODE_UNKNOWN = "local_area_mode_unknown"  # in-area workplace, unknown work mode
     LOCAL_OUTSIDE = "local_outside"  # onsite/hybrid workplace outside the area
+    # M05A: outside-area workplace with the work mode still explicitly unknown.
+    LOCAL_OUTSIDE_MODE_UNKNOWN = "local_outside_mode_unknown"
     LOCAL_UNRESOLVED = "local_unresolved"  # unknown mode and no area evidence
     REMOTE_ELIGIBLE = "remote_eligible"  # remote AND explicitly Denmark-eligible
     REMOTE_UNRESOLVED = "remote_unresolved"  # remote, eligibility unknown (separately inspectable)
@@ -568,10 +570,15 @@ def classify_geography(
             f"work_mode {work_mode.value} but {workplace.evidence} ({mode_src})",
         )
     # Unknown work mode: a verified in-area workplace stays useful with an
-    # explicit unknown-mode label; without supported workplace evidence the
-    # workplace is unresolved.
+    # explicit unknown-mode label; a definite outside-area workplace keeps
+    # that verdict with the mode still explicitly unknown (M05A); without
+    # supported workplace evidence the workplace is unresolved.
     if workplace.verdict == "in_area":
         return GeographySignal.LOCAL_AREA_MODE_UNKNOWN, (
+            f"work_mode unknown + {workplace.evidence} ({mode_src})",
+        )
+    if workplace.verdict == "outside_area":
+        return GeographySignal.LOCAL_OUTSIDE_MODE_UNKNOWN, (
             f"work_mode unknown + {workplace.evidence} ({mode_src})",
         )
     return GeographySignal.LOCAL_UNRESOLVED, (
@@ -762,14 +769,16 @@ def assess_vacancy(
 
     # Overall suitability (display label only — a qualitative tier derived
     # from the dimension ranks, never a probability or score). It describes
-    # the AVAILABLE signals and their gaps: "strong" is CONFIRMED suitability
-    # and additionally requires explicit (non-unknown) seniority and
-    # employment evidence in an acceptable tier plus a PREFERRED geography
-    # (in-area workplace or confirmed Denmark-eligible remote), so an
-    # unknown seniority or employment type can never establish confirmed
-    # suitability (it stays browsable and can reach "plausible" at most), and
-    # unresolved remote eligibility never reads as a strong recommendation.
-    # Acceptance is tier MEMBERSHIP, not a rank threshold: a value is
+    # the AVAILABLE signals and their gaps. M05A (rules m06a.7): a clearly
+    # outside-area onsite/hybrid workplace and an unresolved workplace or
+    # unresolved remote eligibility stay UNCERTAIN evidence (browsable, never
+    # plausible/strong); a confirmed Denmark-ineligible remote role stays "low".
+    # "strong" is CONFIRMED suitability and additionally requires explicit
+    # (non-unknown) seniority and employment evidence in an acceptable tier, a
+    # PREFERRED geography (in-area workplace or confirmed Denmark-eligible
+    # remote) AND a KNOWN work mode — an unknown work mode can never establish
+    # confirmed suitability, even when the profile prefers its geographic
+    # signal. Acceptance is tier MEMBERSHIP, not a rank threshold: a value is
     # acceptable iff it is in the profile's preferred or accepted list, so an
     # explicitly discouraged value can never satisfy these checks regardless
     # of how many values share a tier.
@@ -785,18 +794,57 @@ def assess_vacancy(
     emp_confirmed = emp_ok and employment != EmploymentSignal.UNKNOWN
     geo_preferred = geography.value in profile.geography_preferred
     occ_preferred = family.value in profile.role_families_preferred
+    mode_unknown = item.work_mode == WorkMode.UNKNOWN
     if family == RoleFamily.NOT_ENGINEERING or geography == GeographySignal.REMOTE_INELIGIBLE:
         suitability = "low"
-    elif occ_preferred and sen_confirmed and emp_confirmed and geo_preferred:
+    elif geography in (
+        GeographySignal.LOCAL_OUTSIDE,
+        GeographySignal.LOCAL_OUTSIDE_MODE_UNKNOWN,
+        GeographySignal.LOCAL_UNRESOLVED,
+        GeographySignal.REMOTE_UNRESOLVED,
+    ):
+        # Definite outside-area workplace or unresolved workplace/eligibility:
+        # uncertain evidence — stays browsable, never plausible or strong.
+        suitability = "uncertain"
+    elif occ_preferred and sen_confirmed and emp_confirmed and geo_preferred and not mode_unknown:
         suitability = "strong"
     elif (occ_preferred or family == RoleFamily.ADJACENT) and sen_ok and emp_ok:
         suitability = "plausible"
     else:
         suitability = "uncertain"
 
+    # M05A: the explanation unknowns are one consistent list — the unknown
+    # dimensions plus `work_mode` whenever the mode itself is unknown (also
+    # with a supported in-area or out-of-area workplace). The displayed
+    # uncertainty is recomputed from this list; no sort dimension is added.
     unknowns = tuple(d.name for d in dimensions if d.unknown)
+    if mode_unknown and "work_mode" not in unknowns:
+        unknowns = (*unknowns, "work_mode")
     n_unknown = len(unknowns)
     uncertainty = "low" if n_unknown <= 1 else ("medium" if n_unknown <= 3 else "high")
+
+    # M05A: explicit provider claims (structured `employment_type`) are
+    # explained separately from title-derived signals.
+    emp_from_claim = any("provider claim" in e for e in emp_evidence)
+    emp_from_title = any("title signal" in e for e in emp_evidence)
+    if employment == EmploymentSignal.FULL_TIME:
+        if emp_from_claim:
+            reasons_emp = "full-time (explicit employment_type provider claim)"
+        elif emp_from_title:
+            reasons_emp = "full-time (title wording only, no provider claim)"
+        else:
+            reasons_emp = "full-time"
+    elif employment == EmploymentSignal.OTHER_KNOWN:
+        if emp_from_claim:
+            reasons_emp = (
+                "employment type other than full-time (explicit employment_type provider claim)"
+            )
+        elif emp_from_title:
+            reasons_emp = "employment type other than full-time (title wording only)"
+        else:
+            reasons_emp = "employment type other than full-time"
+    else:
+        reasons_emp = "employment type unknown"
 
     reasons: list[str] = []
     if occ_terms:
@@ -807,13 +855,10 @@ def assess_vacancy(
         reasons.append(f'seniority {seniority.value} (title signal "{" / ".join(sen_terms)}")')
     else:
         reasons.append("seniority unknown")
-    if employment == EmploymentSignal.FULL_TIME:
-        reasons.append("full-time (explicit provider claim or title signal)")
-    elif employment == EmploymentSignal.OTHER_KNOWN:
-        reasons.append("employment type other than full-time (explicit provider claim)")
-    else:
-        reasons.append("employment type unknown")
-    reasons.append(f"geography {geography.value}")
+    reasons.append(reasons_emp)
+    reasons.append(
+        f"geography {geography.value}" + (" (work mode unknown)" if mode_unknown else "")
+    )
     if tech:
         reasons.append(f"tech {', '.join(tech)} (title)")
 

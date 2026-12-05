@@ -320,7 +320,7 @@ def test_lookup_attaches_ordinal_and_transient_relevance(engine, session_factory
         rel = item["relevance"]
         assert rel is not None and rel["scope"] == "live"
         assert rel["sort_key"][-1] == i
-        assert rel["rules_version"] == "m06a.6-2026-12-05"
+        assert rel["rules_version"] == "m06a.7-2026-12-05"
     # Evidence names the provider field behind each claim.
     senior = items[0]
     assert dims(senior)["occupation"]["value"] == "software"
@@ -527,7 +527,9 @@ def test_search_ranks_rows_across_pages_with_credit_and_link_semantics(
     assert items[0]["apply_url"] is None
     # Workplace evidence classifies; region/country leave eligibility unknown.
     assert dims(items[0])["geography"]["value"] == "local_area_mode_unknown"
-    assert dims(items[2])["geography"]["value"] == "local_unresolved"
+    assert (
+        dims(items[2])["geography"]["value"] == "local_outside_mode_unknown"
+    )  # Aarhus: outside-area workplace, unknown mode
     # Request accounting unchanged: 3 attempts (init + notification + tool),
     # 1 logical tool call, 2 pages via one cursor follow-up... (tool calls = 2).
     assert body["accounted_attempts"] == 4  # init + notify + 2 tool POSTs
