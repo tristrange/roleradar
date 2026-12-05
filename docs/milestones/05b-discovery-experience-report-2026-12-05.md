@@ -85,10 +85,11 @@ seven-day operational evaluation is untouched.
 - `uv run ruff format --check` / `ruff check` on all tracked `roleradar/` +
   `tests/` files — clean (110 files). `uv run mypy` — no issues in 49 source
   files (strict).
-- `uv run pytest` — **834 passed, 3 failed** against the disposable migrated
+- `uv run pytest` — **838 passed, 3 failed** against the disposable migrated
   PostgreSQL (`roleradar_test`). The 3 failures are exactly the pre-existing
   broken *untracked* `" 2"` duplicate files (`test_m03c_* 2.py`), identical on
-  `main@188c70e`; a clean checkout is green. New M05B coverage: 25 tests —
+  `main@188c70e`; a clean checkout (and CI) is green. New M05B coverage: 29
+  tests —
   `tests/test_m05b_workplace.py` (both matcher follow-ups incl. preserved
   foreign-municipality/ATS/city-alternative cases) and
   `tests/test_m05b_combined.py` (combined membership in both orders, unique
@@ -96,7 +97,7 @@ seven-day operational evaluation is untouched.
   exclusion set reachable in `all`, bare/all/local/remote unchanged, q /
   source / work_mode filters, inspect mode with a labelled stale row, stable
   disjoint pagination pages, 422 on bad view).
-- Frontend (from `frontend/`): `npm test` — **43 passed** (the suite was
+- Frontend (from `frontend/`): `npm test` — **46 passed** (the suite was
   rewritten for the new shell; all prior behaviors are covered — views, search
   debounce + back-nav, pagination + heading focus, inspect toggle, counts,
   error retry, empty states, day precision, outside-area/unresolved labels,
@@ -206,5 +207,31 @@ unchanged.
 - The pre-existing untracked `" 2"` duplicate files remain broken and
   untouched (as at `main`).
 
-Remaining gates: Codex review of this PR; owner authorization for merge.
-M05C/M05D are not started.
+## 6. Codex review of PR #21
+
+Six P2 findings across four review rounds, all resolved with regression
+tests (each reproduced before fixing):
+
+1. Matcher: later-segment country taint must stop at a place boundary —
+   `Copenhagen, Denmark, Stockholm, Sweden` / `Copenhagen, Stockholm, Sweden`
+   stay in_area; `Copenhagen, Sweden` / `Copenhagen, Nørrebro, Sweden` still
+   taint (`_later_segment_taint` + tests).
+2. Modal focus trap must exclude closed-disclosure *contents* but keep their
+   visible `<summary>` tabbable, and handle Tab/Shift+Tab from the dialog
+   container itself.
+3. Destination switching resets `page` in both the click handler and the
+   generated nav URLs.
+4. Stale-page recovery must pair each query with its own response — `useFetch`
+   now drops the previous response during render when deps change (test fails
+   on the old hook).
+5. Closed-disclosure summaries stay in the tab cycle.
+6. The For You "Browse the same scope newest-first" shortcut also resets
+   page/selection.
+
+CI on the final head (`a10ad3e`): `test`, `frontend`, CodeQL and all Analyze
+checks pass. The stale `" 2"` duplicates that a directory-wide `git add`
+briefly re-staged were removed from tracking again (untracked as at `main`),
+which also fixed the frontend typecheck in CI.
+
+Remaining gates: owner authorization for merge (not requested). M05C/M05D are
+not started.
