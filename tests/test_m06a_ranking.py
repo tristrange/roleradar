@@ -191,8 +191,12 @@ def test_suitability_uses_tier_membership_not_rank_thresholds() -> None:
     )
     senior = assess_vacancy(item(1, "Senior Software Engineer", "Full-time"), profile, AREA)
     plain = assess_vacancy(item(2, "Software Engineer", "Full-time"), profile, AREA)
+    junior = assess_vacancy(item(3, "Junior Software Engineer", "Full-time"), profile, AREA)
     assert senior.suitability != "strong"  # seniority discouraged -> not strong
-    assert plain.suitability == "strong"
+    # M06A.1: unknown seniority stays browsable but can never establish
+    # CONFIRMED ("strong") suitability — it reaches "plausible" at most.
+    assert plain.suitability == "plausible"
+    assert junior.suitability == "strong"  # explicit seniority + employment + area
 
 
 # ---------------------------------------------------------------------------
@@ -283,44 +287,52 @@ def test_employment_classification(
 
 
 def test_geography_dimensions() -> None:
+    from roleradar.catalog.workplace import assess_workplace
+
     prov = {"work_mode": {"source_key": "freehire"}}
+
+    def wp(loc, geo):
+        return assess_workplace(loc, geo, AREA, provenance=prov)
+
     # Local workplace, known mode, area match.
     g, ev = classify_geography(
-        WorkMode.HYBRID, "Copenhagen", "Copenhagen, dk", DenmarkEligibility.UNKNOWN, AREA, prov
+        WorkMode.HYBRID, DenmarkEligibility.UNKNOWN, wp("Copenhagen", "Copenhagen, dk"), prov
     )
     assert g == GeographySignal.LOCAL_AREA and any("Copenhagen" in e for e in ev)
     # Local workplace with UNKNOWN mode is labelled, not dropped.
     g, _ = classify_geography(
-        WorkMode.UNKNOWN, "Lyngby", None, DenmarkEligibility.UNKNOWN, AREA, prov
+        WorkMode.UNKNOWN, DenmarkEligibility.UNKNOWN, wp("Lyngby", None), prov
     )
     assert g == GeographySignal.LOCAL_AREA_MODE_UNKNOWN
     # Onsite/hybrid with evidence outside the area.
     g, _ = classify_geography(
-        WorkMode.ONSITE, "Berlin", "Berlin, de", DenmarkEligibility.UNKNOWN, AREA, prov
+        WorkMode.ONSITE, DenmarkEligibility.UNKNOWN, wp("Berlin", "Berlin, de"), prov
     )
     assert g == GeographySignal.LOCAL_OUTSIDE
-    # Onsite/hybrid with NO location/geography evidence at all stays
-    # unresolved — never asserted as outside (Codex P1: leave uncertain
-    # facts unknown).
-    g, ev = classify_geography(WorkMode.ONSITE, None, None, DenmarkEligibility.UNKNOWN, AREA, prov)
+    # Onsite/hybrid with NO workplace evidence at all stays unresolved — never
+    # asserted as outside (Codex P1: leave uncertain facts unknown).
+    g, ev = classify_geography(WorkMode.ONSITE, DenmarkEligibility.UNKNOWN, wp(None, None), prov)
     assert g == GeographySignal.LOCAL_UNRESOLVED
-    assert any("no location/geography evidence" in e for e in ev)
-    g, _ = classify_geography(WorkMode.HYBRID, "", "  ", DenmarkEligibility.UNKNOWN, AREA, prov)
+    assert any("no workplace evidence" in e for e in ev)
+    g, _ = classify_geography(WorkMode.HYBRID, DenmarkEligibility.UNKNOWN, wp("", "  "), prov)
     assert g == GeographySignal.LOCAL_UNRESOLVED
     # Unknown mode without area evidence is unresolved.
-    g, _ = classify_geography(WorkMode.UNKNOWN, None, None, DenmarkEligibility.UNKNOWN, AREA, prov)
+    g, _ = classify_geography(WorkMode.UNKNOWN, DenmarkEligibility.UNKNOWN, wp(None, None), prov)
+    assert g == GeographySignal.LOCAL_UNRESOLVED
+    # Bare "Remote"/broad-region wording supplies no local workplace.
+    g, _ = classify_geography(
+        WorkMode.UNKNOWN, DenmarkEligibility.UNKNOWN, wp("Remote", None), prov
+    )
     assert g == GeographySignal.LOCAL_UNRESOLVED
     # Remote: eligibility is a separate fact.
     g, _ = classify_geography(
-        WorkMode.REMOTE, "Worldwide", "Worldwide", DenmarkEligibility.ELIGIBLE, AREA, prov
+        WorkMode.REMOTE, DenmarkEligibility.ELIGIBLE, wp("Worldwide", "Worldwide"), prov
     )
     assert g == GeographySignal.REMOTE_ELIGIBLE
-    g, _ = classify_geography(
-        WorkMode.REMOTE, "Europe", None, DenmarkEligibility.UNKNOWN, AREA, prov
-    )
+    g, _ = classify_geography(WorkMode.REMOTE, DenmarkEligibility.UNKNOWN, wp("Europe", None), prov)
     assert g == GeographySignal.REMOTE_UNRESOLVED
     g, _ = classify_geography(
-        WorkMode.REMOTE, "UK only", "United Kingdom", DenmarkEligibility.INELIGIBLE, AREA, prov
+        WorkMode.REMOTE, DenmarkEligibility.INELIGIBLE, wp("UK only", "United Kingdom"), prov
     )
     assert g == GeographySignal.REMOTE_INELIGIBLE
 
@@ -374,24 +386,28 @@ def test_assessment_ordering_and_tiebreak() -> None:
         profile,
         AREA,
     )
-    # Lexicographic key: preferred families in profile order first
-    # (software=0, ai_ml=1, data_engineering=2), then adjacent, unknown,
-    # not_engineering last (stays browsable, never excluded).
+    # Lexicographic key (M06A.1): ALL preferred families share tier 0, so the
+    # software and ai_ml rows tie on occupation and are ordered by the
+    # suitability dimensions inside the tier; unlisted families keep the
+    # fallback order (core canonical, adjacent, unknown, not_engineering
+    # last — stays browsable, never excluded).
     assert strong.sort_key[:1] == (0,)
-    assert early_ai.sort_key[:1] == (1,)
-    assert sales.sort_key[:1] == (5,)
+    assert early_ai.sort_key[:1] == (0,)
+    assert sales.sort_key[:1] == (3,)
     ordered = sorted(
         [strong, early_ai, senior, parttime, remote_unresolved, sales], key=lambda a: a.sort_key
     )
-    # Strong full-time local software first; the sales row last; a senior
-    # title ranks below unknown-seniority; explicit part-time ranks below
-    # unknown employment type.
-    assert ordered[0] is strong
+    # Within the shared preferred tier the explicit early-career marker beats
+    # unknown seniority (the M06A.1 fix: family order no longer overrides
+    # suitability); the sales row stays last; a senior title ranks below
+    # unknown-seniority; explicit part-time ranks below unknown employment.
+    assert ordered[0] is early_ai
     assert ordered[-1] is sales
     assert ordered.index(senior) > ordered.index(strong)
     assert ordered.index(parttime) > ordered.index(remote_unresolved)
     # Suitability labels.
-    assert strong.suitability == "strong"
+    assert strong.suitability == "plausible"  # seniority unknown: not confirmed
+    assert early_ai.suitability == "strong"
     assert sales.suitability == "low"
     assert parttime.suitability == "uncertain"  # preferred family but discouraged employment
     assert remote_unresolved.suitability != "strong"  # unresolved eligibility is never strong
@@ -399,6 +415,7 @@ def test_assessment_ordering_and_tiebreak() -> None:
     assert "seniority" in strong.unknowns
     # The key is the transparent tuple; the last element is -vacancy_id.
     assert strong.sort_key[-1] == -1
+    assert len(strong.sort_key) == 7
     # Deterministic: same input -> same assessment.
     again = assess_vacancy(item(1, "Backend Developer", "Full-time"), profile, AREA)
     assert again == strong
@@ -725,8 +742,10 @@ def test_relevance_order_and_explanations(client: TestClient, seeded) -> None:
     assert "Senior AI Sales Manager" not in got  # expired restricted source: hidden
     assert "Data Entry Clerk" not in got  # only-occurrence suppressed entirely
     assert body["total"] == 10
-    # fh-1 (software, unknown seniority, explicit full-time, local area) leads.
-    assert got[0] == "Backend Developer"
+    # fh-5 (software family, explicit early seniority, explicit full-time,
+    # in-area onsite) leads: within the shared preferred-family tier the
+    # seniority/employment/geography dimensions decide, not the family order.
+    assert got[0] == "Junior Dataingeniør"
     assert body["items"][0]["relevance"]["suitability"] == "strong"
     assert set(got) == {
         "Backend Developer",
@@ -747,7 +766,14 @@ def test_relevance_order_and_explanations(client: TestClient, seeded) -> None:
         assert rel["profile_version"] == PROFILE_VERSION
         assert rel["profile_source"] == "file"
         assert rel["order"] == "relevance"
-        assert len(rel["sort_key"]) == 6 and rel["sort_key"][-1] == -entry["id"]
+        assert len(rel["sort_key"]) == 7 and rel["sort_key"][-1] == -entry["id"]
+        assert rel["role_match"] in {
+            "preferred_family",
+            "core_family",
+            "adjacent",
+            "not_engineering",
+            "unknown",
+        }
         dims = {d["dimension"]: d for d in rel["dimensions"]}
         assert set(dims) == {"occupation", "seniority", "employment", "geography", "technical"}
         # Every non-abstained label identifies the contributing field and source.
@@ -761,7 +787,9 @@ def test_relevance_order_and_explanations(client: TestClient, seeded) -> None:
         assert rel["reasons"] and rel["unknowns"] is not None
     # Specific expectations (first occurrence wins on duplicate titles).
     by_title = {i["title"]: i for i in reversed(body["items"])}
-    assert by_title["Backend Developer"]["relevance"]["suitability"] == "strong"
+    # Unknown seniority is browsable but never confirmed suitability.
+    assert by_title["Backend Developer"]["relevance"]["suitability"] == "plausible"
+    assert by_title["Junior Dataingeniør"]["relevance"]["suitability"] == "strong"
     assert by_title["AI Sales Manager"]["relevance"]["dimensions"][0]["value"] == "not_engineering"
     assert by_title["AI Sales Manager"]["relevance"]["suitability"] == "low"
     assert by_title["Senior Platform Engineer"]["relevance"]["suitability"] in {
@@ -809,11 +837,14 @@ def test_relevance_pagination_is_stable_no_duplicates_or_missing(
 def test_relevance_respects_existing_filters(client: TestClient, seeded) -> None:
     # view=local + order=relevance narrows exactly like the default order.
     local = client.get("/jobs", params={"view": "local", "order": "relevance", "limit": 100}).json()
+    # M06A.1: the unknown-mode in-area workplace (fh-3 Softwareudvikler,
+    # Lyngby) now enters the local view in BOTH orders.
     assert set(titles(local)) == {
         "Backend Developer",
         "Senior Platform Engineer",
         "Junior Dataingeniør",
         "AI Sales Manager",
+        "Softwareudvikler",
     }
     assert local["order"] == "relevance"
     # q filter still applies on top of relevance ordering.

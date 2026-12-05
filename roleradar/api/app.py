@@ -33,10 +33,22 @@ M06A adds an OPT-IN relevance ordering to the discovery read path:
 each qualifying vacancy at read time with a versioned bilingual rule set
 (roleradar.catalog.ranking) over the retention-visible projection, orders the
 qualifying set BEFORE pagination with a deterministic lexicographic key
-(-vacancy_id tie-break), and attaches a compact explanation (contributing
+(-identity tie-break), and attaches a compact explanation (contributing
 fields, matched terms, unknowns) to each item. Nothing is persisted, no
 provider requests are made, and retention-suppressed occurrences never
 contribute because the assessment reads only the presented projection.
+
+M06A.1 refines this: the local view, the relevance geography dimension and
+the discovery summary share ONE workplace assessment
+(roleradar.catalog.workplace) traced to the contributing occurrence's source,
+admitting onsite/hybrid/unknown-mode vacancies with a supported in-area
+workplace (unknown mode labelled); summary local counts derive from the same
+discoverable population at one clock; detail relevance uses the qualifying
+projection so list and detail agree at one snapshot (content-free handles
+carry no explanation). The mode-C live lookup/search responses additionally
+carry a transient, session-local ranking of their accepted rows (ordinal row
+keys + read-time assessment, scope "live") computed at this presentation
+boundary — still no persistence and zero extra provider requests.
 """
 
 from __future__ import annotations
@@ -53,7 +65,6 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
-from sqlalchemy.sql.elements import ColumnElement
 
 from roleradar.api.schemas import (
     AvailabilityOut,
@@ -88,7 +99,6 @@ from roleradar.catalog.availability import (
     occurrence_availability,
     vacancy_availability,
 )
-from roleradar.catalog.geo import matches_area
 from roleradar.catalog.lifecycle import count_recheck_due
 from roleradar.catalog.policies import restricted_sources
 from roleradar.catalog.ranking import (
@@ -98,6 +108,11 @@ from roleradar.catalog.ranking import (
     assess_vacancy,
     neutral_profile,
 )
+from roleradar.catalog.workplace import (
+    WorkplaceAssessment,
+    assess_workplace,
+    workplace_sources_from_config,
+)
 from roleradar.config import (
     DEFAULT_AREA_MUNICIPALITIES,
     AvailabilityDefaults,
@@ -106,6 +121,7 @@ from roleradar.config import (
 )
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
+from roleradar.live.ranking import assess_live_rows
 from roleradar.live.service import (
     LiveLookupService,
     LiveSearchValidationError,
@@ -135,20 +151,6 @@ AvailabilityMode = Literal["discoverable", "inspect"]
 OrderName = Literal["newest", "relevance"]
 
 
-def escape_like(value: str) -> str:
-    """Escape LIKE wildcards so `q` is a literal substring, never a pattern."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def area_match_py(
-    location_text: str | None, geography_text: str | None, municipalities: Sequence[str]
-) -> bool:
-    """Case-insensitive substring match of raw location/geography evidence
-    against any configured area entry (Python form of the SQL area_match).
-    Shared with the M06A geography classification via catalog.geo."""
-    return matches_area(location_text, geography_text, list(municipalities))
-
-
 def create_app(
     session_factory: sessionmaker[Session],
     sources: dict[str, SourceConfig],
@@ -175,13 +177,20 @@ def create_app(
     # M06A: the private preference profile for opt-in relevance ordering
     # (order=relevance). Neutral default when not provided. Read-time only.
     ranking_profile = profile or neutral_profile()
+    # M06A.1: one shared workplace assessment for the local feed, relevance and
+    # the discovery summary. Which source keys map `location_text` /
+    # `geography_text` to a (alternate) workplace is decided by the provider
+    # adapter kind (see roleradar.catalog.workplace).
+    location_workplace_sources, geography_workplace_sources = workplace_sources_from_config(sources)
 
-    def to_relevance_out(a: RelevanceAssessment) -> RelevanceOut:
+    def to_relevance_out(a: RelevanceAssessment, scope: str = "discoverable") -> RelevanceOut:
         return RelevanceOut(
             rules_version=a.rules_version,
             profile_version=a.profile_version,
             profile_source=a.profile_source,
+            scope=scope,
             sort_key=list(a.sort_key),
+            role_match=a.role_match,
             suitability=a.suitability,
             uncertainty=a.uncertainty,
             reasons=list(a.reasons),
@@ -199,7 +208,7 @@ def create_app(
         )
 
     def assess(vacancy_id: int, projection: Projection) -> RelevanceAssessment:
-        """M06A read-time assessment from the read projection (built over the
+        """M06A/M06A.1 read-time assessment from the read projection (built over the
         presented, retention-visible occurrences only — suppressed evidence
         can never contribute)."""
         return assess_vacancy(
@@ -215,6 +224,20 @@ def create_app(
             ),
             ranking_profile,
             area_municipalities,
+            location_workplace_sources=location_workplace_sources,
+            geography_workplace_sources=geography_workplace_sources,
+        )
+
+    def workplace_of(projection: Projection) -> WorkplaceAssessment:
+        """The shared workplace verdict for one projection (local feed,
+        relevance geography and summary all use this)."""
+        return assess_workplace(
+            projection.location_text,
+            projection.geography_text,
+            area_municipalities,
+            provenance=projection.field_provenance,
+            location_workplace_sources=location_workplace_sources,
+            geography_workplace_sources=geography_workplace_sources,
         )
 
     def _require_local_origin(request: Request) -> None:
@@ -536,11 +559,19 @@ def create_app(
                 if eligibility is not None and projection.denmark_eligibility != eligibility:
                     continue
                 if view == "local":
-                    if projection.work_mode not in (WorkMode.ONSITE, WorkMode.HYBRID):
-                        continue
-                    if not area_match_py(
-                        projection.location_text, projection.geography_text, area_municipalities
+                    # M06A.1: the local view admits onsite, hybrid AND
+                    # unknown-mode vacancies when a SUPPORTED workplace
+                    # matches the configured area (one shared workplace
+                    # assessment with relevance and the summary). Explicit
+                    # remote rows stay in the remote path; the explicit
+                    # work_mode filter still narrows exactly.
+                    if projection.work_mode not in (
+                        WorkMode.ONSITE,
+                        WorkMode.HYBRID,
+                        WorkMode.UNKNOWN,
                     ):
+                        continue
+                    if workplace_of(projection).verdict != "in_area":
                         continue
                 elif view == "remote":
                     if projection.work_mode != WorkMode.REMOTE:
@@ -555,6 +586,10 @@ def create_app(
             # classified dimensions with -vacancy_id as the final tie-break,
             # so pagination over a frozen snapshot is stable.
             assessments: dict[int, RelevanceAssessment] = {}
+            # M06A.1: the explanation's scope label matches the mode the list
+            # was computed in, so the detail can reproduce it (the UI carries
+            # the list's availability scope to the detail request).
+            list_scope = "inspect" if availability == "inspect" else "discoverable"
             if order == "relevance":
                 for vacancy, _presented, _vac_avail, matched_projection in matched:
                     assessments[vacancy.id] = assess(vacancy.id, matched_projection)
@@ -570,7 +605,9 @@ def create_app(
                     vac_avail,
                     current=current,
                     relevance=(
-                        to_relevance_out(assessments[vacancy.id]) if order == "relevance" else None
+                        to_relevance_out(assessments[vacancy.id], scope=list_scope)
+                        if order == "relevance"
+                        else None
                     ),
                 )
                 for vacancy, presented, vac_avail, _projection in page
@@ -586,6 +623,8 @@ def create_app(
 
     @app.get("/catalog/summary", response_model=CatalogSummary)
     def catalog_summary() -> CatalogSummary:
+        from roleradar.catalog.service import resolve_projection
+
         current = now()
         with snapshot() as session:
             total_vacancies = session.execute(select(func.count(Vacancy.id))).scalar_one()
@@ -621,28 +660,38 @@ def create_app(
             projected = project_vacancies(session, current)
             by_availability: dict[str, int] = {}
             discoverable = 0
-            for _vacancy, _pairs, vac_avail in projected:
+            # M06A.1: local counts derive from the SAME unfiltered discoverable
+            # population and read clock as the feed, using the shared workplace
+            # assessment (including the explicit unknown-mode subset), instead
+            # of raw stored-field SQL. Only non-remote modes form the local
+            # population; remote rows stay in the remote path.
+            local_in_area = 0
+            local_in_area_mode_unknown = 0
+            local_outside = 0
+            local_unresolved = 0
+            for _vacancy, pairs, vac_avail in projected:
                 by_availability[vac_avail.state.value] = (
                     by_availability.get(vac_avail.state.value, 0) + 1
                 )
-                if vac_avail.discoverable:
-                    discoverable += 1
-            unresolved = session.execute(
-                select(func.count(func.distinct(Vacancy.id))).where(
-                    Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
-                    ~_area_match_sql(area_municipalities),
-                )
-            ).scalar_one()
-            # Of the non-area onsite/hybrid rows, those that carry any location
-            # or geography evidence are "outside area"; the rest are genuinely
-            # unresolved (no evidence). The two labels are reported separately.
-            outside = session.execute(
-                select(func.count(func.distinct(Vacancy.id))).where(
-                    Vacancy.work_mode.in_([WorkMode.ONSITE, WorkMode.HYBRID]),
-                    ~_area_match_sql(area_municipalities),
-                    _has_location_sql(),
-                )
-            ).scalar_one()
+                if not vac_avail.discoverable:
+                    continue
+                discoverable += 1
+                presented = qualifying_pairs(pairs)
+                if not presented:
+                    continue
+                projection = resolve_projection([o for o, _ in presented])
+                if projection.work_mode == WorkMode.REMOTE:
+                    continue
+                verdict = workplace_of(projection).verdict
+                if verdict == "in_area":
+                    if projection.work_mode == WorkMode.UNKNOWN:
+                        local_in_area_mode_unknown += 1
+                    else:
+                        local_in_area += 1
+                elif verdict == "outside_area":
+                    local_outside += 1
+                else:
+                    local_unresolved += 1
             return CatalogSummary(
                 total_vacancies=total_vacancies,
                 total_occurrences=total_occurrences,
@@ -650,8 +699,10 @@ def create_app(
                 by_eligibility=by_eligibility,
                 by_source=by_source,
                 area_municipalities=list(area_municipalities),
-                local_unresolved_area=unresolved,
-                local_outside_area=outside,
+                local_discoverable_in_area=local_in_area,
+                local_discoverable_in_area_mode_unknown=local_in_area_mode_unknown,
+                local_discoverable_outside_area=local_outside,
+                local_discoverable_unresolved=local_unresolved,
                 by_availability=by_availability,
                 discoverable_vacancies=discoverable,
                 availability_now=current,
@@ -685,8 +736,17 @@ def create_app(
             default="newest",
             description=(
                 "M06A opt-in: 'relevance' also attaches the read-time relevance "
-                "explanation to this vacancy (computed over its retention-visible "
-                "occurrences; never persisted)"
+                "explanation to this vacancy (never persisted)"
+            ),
+        ),
+        availability: AvailabilityMode = Query(
+            default="discoverable",
+            description=(
+                "M06A.1: carry the list's availability scope so the detail "
+                "explanation is computed over the SAME population as the list it "
+                "was opened from: 'discoverable' (default) = the qualifying "
+                "discovery projection; 'inspect' = all retention-visible "
+                "occurrences (labelled scope 'inspect')"
             ),
         ),
     ) -> Job:
@@ -733,8 +793,35 @@ def create_app(
             if order == "relevance":
                 from roleradar.catalog.service import resolve_projection
 
-                projection = resolve_projection([o for o, _ in pairs])
-                relevance = to_relevance_out(assess(vacancy.id, projection))
+                # M06A.1: at the same snapshot the list and this detail
+                # explanation must agree, even when a stale higher-authority
+                # occurrence is visible in inspection. The caller carries the
+                # list's availability scope: 'inspect' assesses the full
+                # retention-visible projection (matching an inspection list);
+                # 'discoverable' (default) assesses the QUALIFYING projection
+                # whenever the vacancy qualifies for the feed, so opening a
+                # discovery row never changes its explanation. Content-free
+                # handles carry no ranking explanation at all. Detail still
+                # SHOWS every retention-visible occurrence for inspection.
+                qualifying = qualifying_pairs(pairs)
+                if availability == "inspect":
+                    if vacancy.state == VacancyState.CONTENT_FREE or not pairs:
+                        relevance = None
+                    else:
+                        projection = resolve_projection([o for o, _ in pairs])
+                        relevance = to_relevance_out(
+                            assess(vacancy.id, projection), scope="inspect"
+                        )
+                elif qualifying and vac_avail.discoverable:
+                    projection = resolve_projection([o for o, _ in qualifying])
+                    relevance = to_relevance_out(
+                        assess(vacancy.id, projection), scope="discoverable"
+                    )
+                elif vacancy.state == VacancyState.CONTENT_FREE or not pairs:
+                    relevance = None
+                else:
+                    projection = resolve_projection([o for o, _ in pairs])
+                    relevance = to_relevance_out(assess(vacancy.id, projection), scope="inspect")
             return to_job(
                 vacancy,
                 pairs,
@@ -907,6 +994,22 @@ def create_app(
             except LiveSourceNotAllowedError as exc:
                 # Unapproved board (e.g. SEB): rejected BEFORE network dispatch.
                 raise HTTPException(status_code=403, detail=str(exc)) from None
+            # M06A.1: transient deterministic assessment of the accepted rows
+            # at the API presentation boundary (after provider validation and
+            # filtering). In-memory ordinals from the normalized response
+            # order are the row keys and final tie-break — no canonical IDs,
+            # no persistence, no extra provider requests.
+            live_cfg = sources.get(outcome.source_key)
+            assessed = assess_live_rows(
+                outcome.items,
+                source_key=outcome.source_key,
+                provider_kind=(
+                    live_cfg.provider_kind if live_cfg is not None else outcome.source_key
+                ),
+                profile=ranking_profile,
+                area_municipalities=area_municipalities,
+            )
+            by_ordinal = {a.ordinal: a.assessment for a in assessed}
             return LiveLookupResult(
                 status=outcome.status,  # type: ignore[arg-type]
                 source=ProviderCredit(
@@ -923,8 +1026,14 @@ def create_app(
                         employment_type=item.employment_type,
                         listing_url=item.listing_url,
                         apply_url=item.apply_url,
+                        ordinal=ordinal,
+                        relevance=(
+                            to_relevance_out(by_ordinal[ordinal], scope="live")
+                            if ordinal in by_ordinal
+                            else None
+                        ),
                     )
-                    for item in outcome.items
+                    for ordinal, item in enumerate(outcome.items)
                 ],
                 rows_returned=outcome.rows_returned,
                 rejected_count=outcome.rejected_count,
@@ -981,6 +1090,20 @@ def create_app(
                 raise HTTPException(status_code=403, detail=str(exc)) from None
             except LiveSearchValidationError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from None
+            # M06A.1: same transient assessment for the search result set;
+            # ordinals follow the normalized response order across accepted
+            # MCP pages. Zero extra provider requests, nothing persisted.
+            live_cfg = sources.get(outcome.source_key)
+            assessed = assess_live_rows(
+                outcome.items,
+                source_key=outcome.source_key,
+                provider_kind=(
+                    live_cfg.provider_kind if live_cfg is not None else outcome.source_key
+                ),
+                profile=ranking_profile,
+                area_municipalities=area_municipalities,
+            )
+            by_ordinal = {a.ordinal: a.assessment for a in assessed}
             return LiveSearchResult(
                 status=outcome.status,  # type: ignore[arg-type]
                 source=ProviderCredit(
@@ -999,8 +1122,14 @@ def create_app(
                         listing_url=item.listing_url,
                         apply_url=item.apply_url,
                         area_label=item.area_label,
+                        ordinal=ordinal,
+                        relevance=(
+                            to_relevance_out(by_ordinal[ordinal], scope="live")
+                            if ordinal in by_ordinal
+                            else None
+                        ),
                     )
-                    for item in outcome.items
+                    for ordinal, item in enumerate(outcome.items)
                 ],
                 raw_rows=outcome.raw_rows,
                 rows_returned=outcome.rows_returned,
@@ -1026,25 +1155,3 @@ def create_app(
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
 
     return app
-
-
-def _area_match_sql(municipalities: Sequence[str]) -> ColumnElement[bool]:
-    """SQL form of the area match (used by the catalog summary stats)."""
-    from sqlalchemy import false, or_
-
-    clauses = []
-    for municipality in municipalities:
-        pattern = f"%{escape_like(municipality)}%"
-        clauses.append(func.coalesce(Vacancy.location_text, "").ilike(pattern, escape="\\"))
-        clauses.append(func.coalesce(Vacancy.geography_text, "").ilike(pattern, escape="\\"))
-    result: ColumnElement[bool] = or_(*clauses) if clauses else false()
-    return result
-
-
-def _has_location_sql() -> ColumnElement[bool]:
-    from sqlalchemy import or_
-
-    return or_(
-        Vacancy.location_text.is_not(None),
-        Vacancy.geography_text.is_not(None),
-    )

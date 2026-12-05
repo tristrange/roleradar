@@ -18,9 +18,14 @@ version = 1
 
 # Role families the rule set can classify (roleradar/catalog/ranking.py):
 # "software", "ai_ml", "data_engineering", "adjacent", "not_engineering",
-# "unknown". `preferred` lists families in preference order; "adjacent",
-# "unknown" and "not_engineering" always rank after the preferred ones
-# unless you list them here explicitly.
+# "unknown". M06A.1: `preferred` families share ONE occupational relevance
+# tier — they are peers, so within that tier the seniority, employment,
+# geography and technical dimensions decide the order (a "Junior AI Engineer"
+# can outrank a "Senior Software Engineer" when your profile prefers
+# early-career roles). The list position itself survives only as the FINAL
+# substantive tie-break, after every other dimension. Families not listed
+# here keep the fixed fallback order (remaining core families, then
+# "adjacent", "unknown", "not_engineering").
 [role_families]
 preferred = ["software", "ai_ml", "data_engineering"]
 

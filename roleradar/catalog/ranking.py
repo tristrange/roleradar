@@ -25,11 +25,15 @@ Design (approved M06A brief):
   types or eligibility). A senior title is a senior signal; a missing senior
   marker is NOT positive junior evidence.
 - Ordering is a TRANSPARENT lexicographic key over per-dimension ranks (see
-  ``assess_vacancy``) — not an opaque weighted score. No numerical score is
-  exposed; nothing here is a probability of employment or interview success.
-  The final tie-breaker is the vacancy id descending (the same deterministic
-  tie-break as the default newest-first order), so pagination over a frozen
-  snapshot at one clock is stable.
+  ``assess_vacancy``) — not an opaque weighted score. M06A.1: all PREFERRED
+  core role families share one occupational relevance tier (0), so
+  suitability differences are decided by the seniority/employment/
+  geography/technical dimensions inside that tier; the preferred-list
+  position survives only as the final substantive tie-break. The final
+  tie-breaker is -identity (vacancy id on the catalog, the same
+  deterministic tie-break as the default newest-first order; live result
+  sets pass a session-local ordinal), so pagination over a frozen snapshot
+  at one clock is stable.
 - Preferences come from a small private, editable profile file (never
   hardcoded, never committed): ``PreferenceProfile``. Without a profile file
   the neutral default treats every dimension value as equally accepted, so
@@ -45,10 +49,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from roleradar.catalog.geo import area_match_hit
+from roleradar.catalog.workplace import WorkplaceAssessment, assess_workplace
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.5-2026-12-04"
+RULES_VERSION = "m06a.6-2026-12-05"
 PROFILE_VERSION = 1
 
 
@@ -142,10 +146,20 @@ _SOFTWARE_PREFIX = re.compile(
 )
 # Qualified non-software engineering titles: abstain (UNKNOWN) instead of
 # letting a bare "engineer" word claim the software family — a hardware,
-# network, mechanical or similar engineer is not a software role.
+# network, mechanical or similar engineer is not a software role. Up to two
+# qualifier words may sit between the discipline and the role word, so
+# "Mechanical Design Engineer" abstains too (M06A.1 reviewed trade-off).
 _NON_SOFTWARE_ENGINEERING = re.compile(
     r"\b(?:hardware|network|mechanical|civil|electrical|cryogenic|firmware|rf|analog|optical)"
-    r"\s+(?:engineer|ingeniør)\b",
+    r"\s+(?:\w+\s+){0,2}?(?:engineer|ingeniør)\b",
+    re.IGNORECASE,
+)
+# Danish non-software engineering compounds ("kvalitetsingeniør" = quality
+# engineer, ...) abstain instead of being claimed by the bare
+# udvikler/ingeniør suffix rule.
+_NON_SOFTWARE_ENGINEERING_DK = re.compile(
+    r"\b\w*(?:kvalitetsingeniør|maskiningeniør|bygningsingeniør|elektroingeniør|"
+    r"produktionsingeniør|anlægsingeniør|kemiingeniør|miljøingeniør)\b",
     re.IGNORECASE,
 )
 _ADJACENT = [
@@ -160,7 +174,11 @@ _ADJACENT = [
         r"\b(?:platform|mlops|devops|sre)\w*(?:ingeniør|udvikler|engineer)\b", re.IGNORECASE
     ),
     re.compile(r"\b(?:platform|mlops|devops|sre)\b", re.IGNORECASE),
-    re.compile(r"\b(?:data\s+scientist|dataforsker|analyst|analytiker)\b", re.IGNORECASE),
+    re.compile(r"\b(?:data\s+scientist|dataforsker)\b", re.IGNORECASE),
+    # Analyst wording is adjacent ONLY when narrowly qualified with "data"
+    # (M06A.1): "Data Analyst" stays adjacent, a bare "Financial Analyst" /
+    # "Business Analyst" / "Analytiker" abstains (UNKNOWN).
+    re.compile(r"\bdata\s+analyst\b|\bdataanalytiker\b", re.IGNORECASE),
 ]
 _SOFTWARE_BARE = re.compile(
     r"\b(?:softwareudvikler|softwareingeniør|backendudvikler|backendingeniør|webudvikler|"
@@ -341,6 +359,9 @@ class RankingInput:
 
     Built from the read projection over the PRESENTED (retention-visible,
     qualifying) occurrences only, so suppressed evidence can never leak in.
+    `identity` is the caller-owned row identity used as the final sort
+    tie-break (-identity, descending — the catalog's newest-first analog);
+    live result sets pass identity=-ordinal so ties keep the returned order.
     """
 
     vacancy_id: int
@@ -352,6 +373,7 @@ class RankingInput:
     denmark_eligibility: DenmarkEligibility
     # Per-field provenance from the shared resolver: {field: {source_key, ...}}.
     field_provenance: dict[str, object] | None
+    identity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -373,9 +395,13 @@ class RelevanceAssessment:
     profile_version: int
     profile_source: str
     dimensions: tuple[Dimension, ...]
-    # Lexicographic ordering key; the last element is -vacancy_id so the
+    # Lexicographic ordering key; the last element is -identity so the
     # tie-break matches the default newest-first order and is deterministic.
     sort_key: tuple[int, ...]
+    # Occupational relevance label, presented SEPARATELY from suitability
+    # evidence: "preferred_family" | "core_family" | "adjacent" |
+    # "not_engineering" | "unknown".
+    role_match: str
     suitability: str  # "strong" | "plausible" | "uncertain" | "low"
     uncertainty: str  # "low" | "medium" | "high"
     reasons: tuple[str, ...]  # most important contributing evidence
@@ -386,7 +412,10 @@ def _provenance_label(field_provenance: dict[str, object] | None, field_name: st
     prov = field_provenance.get(field_name) if field_provenance else None
     if isinstance(prov, dict):
         source = prov.get("source_key")
+        field = prov.get("field")
         if isinstance(source, str) and source:
+            if isinstance(field, str) and field:
+                return f"source {source}, field {field}"
             return f"source {source}"
     return "source unknown"
 
@@ -414,7 +443,7 @@ def classify_occupation(title: str) -> tuple[RoleFamily, tuple[str, ...]]:
         m = pattern.search(title)
         if m:
             return RoleFamily.ADJACENT, (m.group(0),)
-    non_sw = _NON_SOFTWARE_ENGINEERING.search(title)
+    non_sw = _NON_SOFTWARE_ENGINEERING.search(title) or _NON_SOFTWARE_ENGINEERING_DK.search(title)
     if non_sw:
         return RoleFamily.UNKNOWN, (non_sw.group(0),)
     bare = _SOFTWARE_BARE.search(title)
@@ -472,7 +501,7 @@ def classify_employment(
         if full and other:
             return EmploymentSignal.UNKNOWN, (
                 f'employment_type "{value}" mixes full-time and other wording (conflict, '
-                f"{_provenance_label(provenance, 'employment_type')})",
+                f"provider claim, {_provenance_label(provenance, 'employment_type')})",
             )
         if full:
             signal = EmploymentSignal.FULL_TIME
@@ -483,35 +512,35 @@ def classify_employment(
             # evidence exists so it is not mistaken for "missing".
             return EmploymentSignal.UNKNOWN, (
                 f'employment_type "{value}" present but not recognized as full-time or a known '
-                f"other type ({_provenance_label(provenance, 'employment_type')})",
+                f"other type (provider claim, {_provenance_label(provenance, 'employment_type')})",
             )
         if title_signal is not None and title_signal != signal:
             return EmploymentSignal.UNKNOWN, (
-                f'conflicting employment evidence: employment_type "{value}" vs title '
-                f'"{title_match}"',
+                f'conflicting employment evidence: employment_type "{value}" (provider claim, '
+                f'{_provenance_label(provenance, "employment_type")}) vs title "{title_match}" '
+                "(title signal)",
             )
         return signal, (
-            f'employment_type "{value}" ({_provenance_label(provenance, "employment_type")})',
+            f'employment_type "{value}" (provider claim, '
+            f"{_provenance_label(provenance, 'employment_type')})",
         )
     if title_signal is not None:
-        return title_signal, (f'title "{title_match}" (field title, title-derived)',)
+        return title_signal, (f'title "{title_match}" (title signal — field title)',)
     return EmploymentSignal.UNKNOWN, ()
 
 
 def classify_geography(
     work_mode: WorkMode,
-    location_text: str | None,
-    geography_text: str | None,
     denmark_eligibility: DenmarkEligibility,
-    municipalities: Sequence[str],
+    workplace: WorkplaceAssessment,
     provenance: dict[str, object] | None,
 ) -> tuple[GeographySignal, tuple[str, ...]]:
-    """Geographic suitability. Work mode, workplace geography and remote
+    """Geographic suitability from the SHARED workplace assessment (see
+    roleradar.catalog.workplace — the same verdict the local feed and the
+    discovery summary use). Work mode, workplace geography and remote
     eligibility stay independent facts; an in-area workplace with unknown
     mode is labelled, and remote eligibility unknown stays separately
     inspectable (never treated as ineligible)."""
-    area_hit = area_match_hit(location_text, geography_text, list(municipalities))
-    in_area = area_hit is not None
     mode_src = _provenance_label(provenance, "work_mode")
     if work_mode == WorkMode.REMOTE:
         if denmark_eligibility == DenmarkEligibility.ELIGIBLE:
@@ -527,33 +556,26 @@ def classify_geography(
             f"no explicit restriction evidence ({mode_src})",
         )
     if work_mode in (WorkMode.ONSITE, WorkMode.HYBRID):
-        if in_area:
+        if workplace.verdict == "in_area":
             return GeographySignal.LOCAL_AREA, (
-                f'work_mode {work_mode.value} + area match "{area_hit}" '
-                f"in location/geography evidence ({mode_src})",
+                f"work_mode {work_mode.value} + {workplace.evidence} ({mode_src})",
             )
-        # No area match. Only claim "outside" when there IS workplace evidence
-        # that simply does not match the area; with no location/geography
-        # evidence at all the geography stays unresolved (unknown), never
-        # asserted as outside.
-        if (location_text or "").strip() or (geography_text or "").strip():
+        if workplace.verdict == "outside_area":
             return GeographySignal.LOCAL_OUTSIDE, (
-                f"work_mode {work_mode.value} + location/geography evidence present but no "
-                f"area match ({mode_src})",
+                f"work_mode {work_mode.value} + {workplace.evidence} ({mode_src})",
             )
         return GeographySignal.LOCAL_UNRESOLVED, (
-            f"work_mode {work_mode.value} but no location/geography evidence at all — "
-            f"workplace unresolved ({mode_src})",
+            f"work_mode {work_mode.value} but {workplace.evidence} ({mode_src})",
         )
     # Unknown work mode: a verified in-area workplace stays useful with an
-    # explicit unknown-mode label; without area evidence it is unresolved.
-    if in_area:
+    # explicit unknown-mode label; without supported workplace evidence the
+    # workplace is unresolved.
+    if workplace.verdict == "in_area":
         return GeographySignal.LOCAL_AREA_MODE_UNKNOWN, (
-            f'work_mode unknown + area match "{area_hit}" '
-            f"in location/geography evidence ({mode_src})",
+            f"work_mode unknown + {workplace.evidence} ({mode_src})",
         )
     return GeographySignal.LOCAL_UNRESOLVED, (
-        f"work_mode unknown and no area match in location/geography evidence ({mode_src})",
+        f"work_mode unknown and {workplace.evidence} ({mode_src})",
     )
 
 
@@ -587,46 +609,82 @@ def _value_rank(
     return len(preferred) + 2
 
 
-def _occupation_rank(family: RoleFamily, preferred: tuple[str, ...]) -> int:
-    # Ordering: the profile's preferred families first, then the remaining
-    # core engineering families in canonical order, then adjacent, then
-    # unknown (abstention), then demonstrably non-engineering — everything
-    # stays browsable, nothing is excluded.
+def _occupation_tier(family: RoleFamily, preferred: tuple[str, ...]) -> int:
+    """The shared occupational relevance TIER (M06A.1): every preferred core
+    role family shares tier 0, so substantial differences in suitability
+    (seniority, employment, geography, technical evidence) are no longer
+    overridden solely by role-family ordering. Unlisted families keep the
+    existing fallback order after the preferred tier: the remaining core
+    engineering families in canonical order, then adjacent, then unknown
+    (abstention), then demonstrably non-engineering — everything stays
+    browsable, nothing is excluded."""
     core = [RoleFamily.SOFTWARE.value, RoleFamily.AI_ML.value, RoleFamily.DATA_ENGINEERING.value]
     tail = [RoleFamily.ADJACENT.value, RoleFamily.UNKNOWN.value, RoleFamily.NOT_ENGINEERING.value]
-    order = list(preferred) + [f for f in core + tail if f not in preferred]
+    if family.value in preferred:
+        return 0
+    order = [f for f in core + tail if f not in preferred]
     if family.value in order:
-        return order.index(family.value)
-    return len(order)
+        return 1 + order.index(family.value)
+    return 1 + len(order)
+
+
+def _family_tiebreak(family: RoleFamily, preferred: tuple[str, ...]) -> int:
+    """The finer role preference kept as a SECONDARY distinction: the
+    preferred-list position, applied only as the final substantive tie-break
+    (after every other dimension), never as the primary occupation order."""
+    if family.value in preferred:
+        return preferred.index(family.value)
+    return len(preferred)
+
+
+def _role_match(family: RoleFamily, preferred: tuple[str, ...]) -> str:
+    """The occupational relevance label, separate from suitability evidence."""
+    if family.value in preferred:
+        return "preferred_family"
+    if family in (RoleFamily.SOFTWARE, RoleFamily.AI_ML, RoleFamily.DATA_ENGINEERING):
+        return "core_family"
+    return family.value  # "adjacent" | "not_engineering" | "unknown"
 
 
 def assess_vacancy(
-    item: RankingInput, profile: PreferenceProfile, area_municipalities: Sequence[str]
+    item: RankingInput,
+    profile: PreferenceProfile,
+    area_municipalities: Sequence[str],
+    *,
+    location_workplace_sources: frozenset[str] | set[str] = frozenset(),
+    geography_workplace_sources: frozenset[str] | set[str] = frozenset(),
 ) -> RelevanceAssessment:
     """Classify one vacancy into independent dimensions and build the
     transparent lexicographic sort key.
 
-    Key order: occupation, seniority, employment, geography, technical,
-    then -vacancy_id (deterministic tie-break matching the default order).
-    No weighted numerical score is produced or exposed.
+    Key order (M06A.1): occupation TIER (all preferred families share tier
+    0), seniority, employment, geography, technical, then the preferred-list
+    family position as the final substantive tie-break, then -identity
+    (deterministic tie-break matching the default newest-first order; live
+    result sets pass identity=-ordinal to keep the returned order). No
+    weighted numerical score is produced or exposed.
     """
     provenance = item.field_provenance
     title_src = _provenance_label(provenance, "title")
     family, occ_terms = classify_occupation(item.title)
     seniority, sen_terms = classify_seniority(item.title)
     employment, emp_evidence = classify_employment(item.employment_type, item.title, provenance)
-    geography, geo_evidence = classify_geography(
-        item.work_mode,
+    workplace = assess_workplace(
         item.location_text,
         item.geography_text,
-        item.denmark_eligibility,
         area_municipalities,
-        provenance,
+        provenance=provenance,
+        location_workplace_sources=location_workplace_sources,
+        geography_workplace_sources=geography_workplace_sources,
+    )
+    geography, geo_evidence = classify_geography(
+        item.work_mode, item.denmark_eligibility, workplace, provenance
     )
     tech = classify_technical(item.title, profile.technical_terms)
     tech_configured = bool(profile.technical_terms)
 
-    occ_rank = _occupation_rank(family, profile.role_families_preferred)
+    occ_tier = _occupation_tier(family, profile.role_families_preferred)
+    family_tie = _family_tiebreak(family, profile.role_families_preferred)
     sen_rank = _value_rank(
         seniority.value,
         profile.seniority_preferred,
@@ -650,7 +708,8 @@ def assess_vacancy(
     # terms rank above no match.
     tech_rank = 0 if not tech_configured else (0 if tech else 1)
 
-    sort_key = (occ_rank, sen_rank, emp_rank, geo_rank, tech_rank, -item.vacancy_id)
+    identity = item.identity if item.identity is not None else item.vacancy_id
+    sort_key = (occ_tier, sen_rank, emp_rank, geo_rank, tech_rank, family_tie, -identity)
 
     occ_evidence: tuple[str, ...] = ()
     if occ_terms:
@@ -658,13 +717,19 @@ def assess_vacancy(
     else:
         occ_evidence = ("no supported occupation signal in title — abstained",)
     sen_evidence = (
-        (f'title "{" / ".join(sen_terms)}" (field title, {title_src})',)
+        (
+            f'title "{" / ".join(sen_terms)}" (title signal, {title_src}; the vacancy\'s '
+            "experience requirements and the candidate's experience fit remain unassessed)",
+        )
         if sen_terms
-        else ("no seniority marker in title — unknown, not junior evidence",)
+        else (
+            "no seniority marker in title — unknown, not junior evidence; experience "
+            "requirements and experience fit remain unassessed",
+        )
     )
 
     dimensions = (
-        Dimension("occupation", family.value, occ_rank, occ_evidence, family == RoleFamily.UNKNOWN),
+        Dimension("occupation", family.value, occ_tier, occ_evidence, family == RoleFamily.UNKNOWN),
         Dimension(
             "seniority",
             seniority.value,
@@ -696,10 +761,14 @@ def assess_vacancy(
     )
 
     # Overall suitability (display label only — a qualitative tier derived
-    # from the dimension ranks, never a probability or score). "strong"
-    # additionally requires a PREFERRED geography (in-area workplace or
-    # confirmed Denmark-eligible remote), so unresolved remote eligibility
-    # never reads as a strong recommendation.
+    # from the dimension ranks, never a probability or score). It describes
+    # the AVAILABLE signals and their gaps: "strong" is CONFIRMED suitability
+    # and additionally requires explicit (non-unknown) seniority and
+    # employment evidence in an acceptable tier plus a PREFERRED geography
+    # (in-area workplace or confirmed Denmark-eligible remote), so an
+    # unknown seniority or employment type can never establish confirmed
+    # suitability (it stays browsable and can reach "plausible" at most), and
+    # unresolved remote eligibility never reads as a strong recommendation.
     # Acceptance is tier MEMBERSHIP, not a rank threshold: a value is
     # acceptable iff it is in the profile's preferred or accepted list, so an
     # explicitly discouraged value can never satisfy these checks regardless
@@ -708,15 +777,17 @@ def assess_vacancy(
         seniority.value in profile.seniority_preferred
         or seniority.value in profile.seniority_accepted
     )
+    sen_confirmed = sen_ok and seniority != SenioritySignal.UNKNOWN
     emp_ok = (
         employment.value in profile.employment_preferred
         or employment.value in profile.employment_accepted
     )
+    emp_confirmed = emp_ok and employment != EmploymentSignal.UNKNOWN
     geo_preferred = geography.value in profile.geography_preferred
     occ_preferred = family.value in profile.role_families_preferred
     if family == RoleFamily.NOT_ENGINEERING or geography == GeographySignal.REMOTE_INELIGIBLE:
         suitability = "low"
-    elif occ_preferred and sen_ok and emp_ok and geo_preferred:
+    elif occ_preferred and sen_confirmed and emp_confirmed and geo_preferred:
         suitability = "strong"
     elif (occ_preferred or family == RoleFamily.ADJACENT) and sen_ok and emp_ok:
         suitability = "plausible"
@@ -733,13 +804,13 @@ def assess_vacancy(
     else:
         reasons.append("role unknown (no supported title signal)")
     if sen_terms:
-        reasons.append(f'seniority {seniority.value} (title "{" / ".join(sen_terms)}")')
+        reasons.append(f'seniority {seniority.value} (title signal "{" / ".join(sen_terms)}")')
     else:
         reasons.append("seniority unknown")
     if employment == EmploymentSignal.FULL_TIME:
-        reasons.append("full-time (explicit or title evidence)")
+        reasons.append("full-time (explicit provider claim or title signal)")
     elif employment == EmploymentSignal.OTHER_KNOWN:
-        reasons.append("employment type other than full-time (explicit evidence)")
+        reasons.append("employment type other than full-time (explicit provider claim)")
     else:
         reasons.append("employment type unknown")
     reasons.append(f"geography {geography.value}")
@@ -752,6 +823,7 @@ def assess_vacancy(
         profile_source=profile.source,
         dimensions=dimensions,
         sort_key=sort_key,
+        role_match=_role_match(family, profile.role_families_preferred),
         suitability=suitability,
         uncertainty=uncertainty,
         reasons=tuple(reasons),

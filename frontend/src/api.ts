@@ -79,8 +79,19 @@ export function jobsPath(query: JobsQuery): string {
 }
 
 export const fetchJobs = (query: JobsQuery): Promise<JobList> => getJson<JobList>(jobsPath(query));
-export const fetchJob = (id: number, order: Order = "newest"): Promise<Job> =>
-  getJson<Job>(`/jobs/${id}${order === "relevance" ? "?order=relevance" : ""}`);
+export const fetchJob = (
+  id: number,
+  order: Order = "newest",
+  availability: AvailabilityMode = "discoverable",
+): Promise<Job> => {
+  // M06A.1: carry the list's availability scope so the detail relevance
+  // explanation is computed over the same population as the list.
+  const p = new URLSearchParams();
+  if (order === "relevance") p.set("order", "relevance");
+  if (availability === "inspect") p.set("availability", "inspect");
+  const qs = p.toString();
+  return getJson<Job>(`/jobs/${id}${qs ? `?${qs}` : ""}`);
+};
 export const fetchSummary = (): Promise<CatalogSummary> => getJson<CatalogSummary>("/catalog/summary");
 export const fetchRuns = (limit = 10): Promise<IngestionRunList> =>
   getJson<IngestionRunList>(`/ingestion-runs?limit=${limit}`);

@@ -160,9 +160,50 @@ export function relevanceTooltip(r: Relevance): string {
     .join("\n");
   const unknowns = r.unknowns.length ? `\nunknowns: ${r.unknowns.join(", ")}` : "";
   return (
-    `Relevance (read-time, not saved; rules v${r.rules_version}, profile ${r.profile_source})\n` +
-    `suitability ${r.suitability} · uncertainty ${r.uncertainty} · order key [${r.sort_key.join(", ")}]\n` +
+    `Relevance (read-time, not saved; rules v${r.rules_version}, profile ${r.profile_source}, scope ${r.scope})\n` +
+    `role match ${roleMatchLabel(r.role_match)} · suitability ${r.suitability} · uncertainty ${r.uncertainty} · order key [${r.sort_key.join(", ")}]\n` +
     dims +
     unknowns
   );
+}
+
+/** M06A.1: the occupational relevance label, shown separately from the
+ * suitability badge. */
+export function roleMatchLabel(roleMatch: string): string {
+  switch (roleMatch) {
+    case "preferred_family":
+      return "preferred role family";
+    case "core_family":
+      return "core engineering family";
+    case "adjacent":
+      return "adjacent role";
+    case "not_engineering":
+      return "not engineering";
+    default:
+      return "role unknown";
+  }
+}
+
+export function roleMatchClass(roleMatch: string): string {
+  switch (roleMatch) {
+    case "preferred_family":
+      return "badge badge-ok";
+    case "core_family":
+      return "badge badge-suitability-plausible";
+    case "adjacent":
+      return "badge badge-unknown";
+    case "not_engineering":
+      return "badge badge-warn";
+    default:
+      return "badge badge-unknown";
+  }
+}
+
+/** M06A.1: a live row is "in my area" when its transient assessment classified
+ * the geography as an in-area workplace (known or unknown work mode). */
+export function liveRowInArea(item: { relevance: Relevance | null; area_label?: string }): boolean {
+  const geo = item.relevance?.dimensions.find((d) => d.dimension === "geography")?.value;
+  if (geo === "local_area" || geo === "local_area_mode_unknown") return true;
+  if (geo) return false;
+  return item.area_label === "area";
 }

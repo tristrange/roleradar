@@ -8,7 +8,8 @@ import {
   formatPublished,
   locationMatchesArea,
   relevanceTooltip,
-  suitabilityClass,
+  roleMatchClass,
+  roleMatchLabel,
   workModeLabel,
 } from "../format";
 import type { Job } from "../types";
@@ -68,8 +69,11 @@ export function JobTable({
                   className="relevance-line"
                   title={relevanceTooltip(job.relevance)}
                 >
-                  <span className={suitabilityClass(job.relevance.suitability)}>
-                    {job.relevance.suitability}
+                  {/* M06A.1: the list line prefers the occupational role-match
+                      label plus short evidence/unknowns; the overall
+                      suitability badge stays in the tooltip and detail. */}
+                  <span className={roleMatchClass(job.relevance.role_match)}>
+                    {roleMatchLabel(job.relevance.role_match)}
                   </span>
                   <span className="relevance-reasons">{job.relevance.reasons.join(" · ")}</span>
                 </span>

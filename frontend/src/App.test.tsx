@@ -89,6 +89,81 @@ let liveSearchScript:
   | ((call: number) => { body: unknown; status?: number; hold?: Promise<void> })
   | null = null;
 
+// M06A.1 synthetic transient assessments attached to live rows (mirror the
+// API shape; never persisted).
+const LIVE_RELEVANCE_LOOKUP = {
+  rules_version: "m06a.6-2026-12-05",
+  profile_version: 1,
+  profile_source: "file",
+  order: "relevance",
+  scope: "live",
+  sort_key: [0, 2, 0, 0, 0, 0, 0],
+  role_match: "preferred_family",
+  suitability: "plausible",
+  uncertainty: "medium",
+  reasons: [
+    'role software (title "Senior Backend Engineer (live)")',
+    'seniority senior (title signal "Senior")',
+    'full-time (explicit provider claim or title signal)',
+    "geography local_area",
+  ],
+  unknowns: ["technical"],
+  dimensions: [
+    {
+      dimension: "occupation",
+      value: "software",
+      rank: 0,
+      evidence: ['title "Backend" (field title, source lever-veo, field text)'],
+      unknown: false,
+    },
+    {
+      dimension: "seniority",
+      value: "senior",
+      rank: 2,
+      evidence: ['title "Senior" (title signal)'],
+      unknown: false,
+    },
+    {
+      dimension: "employment",
+      value: "full_time",
+      rank: 0,
+      evidence: ['employment_type "Full Time" (provider claim, source lever-veo, field categories.commitment)'],
+      unknown: false,
+    },
+    {
+      dimension: "geography",
+      value: "local_area",
+      rank: 0,
+      evidence: ['work_mode hybrid + workplace match "Copenhagen" in field location_text, source lever-veo'],
+      unknown: false,
+    },
+    { dimension: "technical", value: "none", rank: 0, evidence: [], unknown: false },
+  ],
+};
+
+const LIVE_RELEVANCE_SEARCH = {
+  ...LIVE_RELEVANCE_LOOKUP,
+  sort_key: [0, 2, 0, 1, 0, 0, 0],
+  reasons: [
+    'role adjacent (title "Senior Platform Engineer (live search)")',
+    'seniority senior (title signal "Senior")',
+    "geography local_area_mode_unknown",
+  ],
+  dimensions: [
+    { dimension: "occupation", value: "adjacent", rank: 3, evidence: ['title "Platform Engineer"'], unknown: false },
+    { dimension: "seniority", value: "senior", rank: 2, evidence: ['title "Senior" (title signal)'], unknown: false },
+    { dimension: "employment", value: "full_time", rank: 0, evidence: ['employment_type "Full-time"'], unknown: false },
+    {
+      dimension: "geography",
+      value: "local_area_mode_unknown",
+      rank: 1,
+      evidence: ['work_mode unknown + workplace match "Copenhagen" in field location_text, source careersdenmark'],
+      unknown: false,
+    },
+    { dimension: "technical", value: "none", rank: 0, evidence: [], unknown: false },
+  ],
+};
+
 const LIVE_SEARCH_OK = {
   status: "ok",
   source: { key: "careersdenmark", name: "Careers Denmark (MCP)", url: "https://careersdenmark.dk" },
@@ -105,6 +180,8 @@ const LIVE_SEARCH_OK = {
       listing_url: "https://employer.example/jobs/1",
       apply_url: null, // original_url is listing evidence, not an apply URL
       area_label: "area",
+      ordinal: 0,
+      relevance: LIVE_RELEVANCE_SEARCH,
     },
   ],
   raw_rows: 1,
@@ -166,6 +243,8 @@ const LIVE_LOOKUP_OK = {
       employment_type: "Full Time",
       listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
       apply_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
+      ordinal: 0,
+      relevance: LIVE_RELEVANCE_LOOKUP,
     },
   ],
   rows_returned: 1,
@@ -217,9 +296,13 @@ describe("App", () => {
     expect(screen.getByText("Data Engineer")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
     expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument(); // remote
-    // The honest area note is shown, distinguishing outside-area rows from
-    // rows with no location evidence at all.
-    expect(screen.getByText(/outside the area list or have no location evidence/)).toBeInTheDocument();
+    // The honest area note is shown, distinguishing in-area (incl. unknown
+    // mode), supported outside-area and unresolved workplace evidence.
+    // The displayed total sums the onsite/hybrid and unknown-mode in-area
+    // counters (Codex P2): 2 + 1 = 3 in-area roles shown here.
+    expect(screen.getByText(/3 in-area roles shown here/)).toBeInTheDocument();
+    expect(screen.getByText(/1 with unknown work mode/)).toBeInTheDocument();
+    expect(screen.getByText(/without workplace evidence/)).toBeInTheDocument();
   });
 
   it("switches to the Remote view and marks eligibility as unverified", async () => {
@@ -447,17 +530,20 @@ describe("App", () => {
       // The strong synthetic row (id 1) now leads the list even though it is
       // not the newest id, and its compact explanation is visible.
       expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
-      expect(screen.getByText("strong")).toBeInTheDocument();
+      // M06A.1: the list line prefers the occupational role-match label plus
+      // short evidence over the overall suitability badge (which stays in
+      // the tooltip/detail).
+      expect(screen.getByText("preferred role family")).toBeInTheDocument();
       expect(screen.getByText(/role software \(title "Backend Engineer"\)/)).toBeInTheDocument();
       expect(screen.getByText(/geography local_area/)).toBeInTheDocument();
-      // Rows without a strong match show the uncertain tier with their reasons.
-      expect(screen.getAllByText("uncertain").length).toBeGreaterThan(0);
+      // Rows without a supported match show the unknown role-match label.
+      expect(screen.getAllByText("role unknown").length).toBeGreaterThan(0);
       expect(screen.getAllByText(/role unknown \(no supported title signal\)/).length).toBeGreaterThan(0);
       // Switching back restores newest-first and drops the explanations.
       await userEvent.selectOptions(screen.getByLabelText("Order"), "newest");
       await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("order="));
       expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
-      await waitFor(() => expect(screen.queryByText("strong")).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByText("preferred role family")).not.toBeInTheDocument());
     });
 
     it("passes order=relevance to the detail fetch and shows the full explanation", async () => {
@@ -588,6 +674,112 @@ describe("SourcesPanel", () => {
       );
       // the saved catalog list is still rendered below, unchanged
       expect(screen.getByText("Engineer Role 25")).toBeInTheDocument();
+    });
+
+    it("M06A.1: sorts and filters live rows in place (returned/relevance, in-my-area) with zero extra calls", async () => {
+      const { calls } = installMockApi();
+      const rel = (sortKey: number[], geoValue: string, geoRank: number) => ({
+        rules_version: "m06a.6-2026-12-05",
+        profile_version: 1,
+        profile_source: "file",
+        order: "relevance",
+        scope: "live",
+        sort_key: sortKey,
+        role_match: "preferred_family",
+        suitability: "plausible",
+        uncertainty: "low",
+        reasons: ["role software (title)"],
+        unknowns: [],
+        dimensions: [
+          { dimension: "occupation", value: "software", rank: 0, evidence: [], unknown: false },
+          { dimension: "geography", value: geoValue, rank: geoRank, evidence: [], unknown: false },
+        ],
+      });
+      liveLookupScript = () => ({
+        body: {
+          ...LIVE_LOOKUP_OK,
+          items: [
+            {
+              title: "Backend Developer (live, Berlin)",
+              employer_label: "Veo",
+              location_text: "Berlin",
+              geography_text: "Berlin, DE",
+              work_mode: "onsite",
+              employment_type: "Full Time",
+              listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+              apply_url: null,
+              ordinal: 0,
+              relevance: rel([0, 1, 0, 2, 0, 0, 0], "local_outside", 2),
+            },
+            {
+              title: "Junior AI Engineer (live, Copenhagen)",
+              employer_label: "Veo",
+              location_text: "Copenhagen",
+              geography_text: "Copenhagen, DK",
+              work_mode: "hybrid",
+              employment_type: "Full Time",
+              listing_url: "https://jobs.lever.co/veo/22222222-2222-4222-8222-222222222222",
+              apply_url: null,
+              ordinal: 1,
+              relevance: rel([0, 0, 0, 0, 0, 1, -1], "local_area", 0),
+            },
+            {
+              title: "Data Entry Clerk (live)",
+              employer_label: "Veo",
+              location_text: "Copenhagen",
+              geography_text: "Copenhagen, DK",
+              work_mode: "hybrid",
+              employment_type: null,
+              listing_url: "https://jobs.lever.co/veo/33333333-3333-4333-8333-333333333333",
+              apply_url: null,
+              ordinal: 2,
+              relevance: rel([3, 1, 1, 0, 0, 3, -2], "local_area", 0),
+            },
+          ],
+          rows_returned: 3,
+        },
+      });
+      render(<App />);
+      await screen.findByText("25 vacancies");
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Backend Developer (live, Berlin)")).toBeInTheDocument();
+      // Returned order by default; the controls are offered because rows are ranked.
+      const orderSelect = screen.getByLabelText("Live result order");
+      expect(orderSelect).toHaveValue("returned");
+      const titles = () =>
+        screen.getAllByRole("listitem").map((li) => li.querySelector(".live-title")?.textContent);
+      expect(titles()).toEqual([
+        "Backend Developer (live, Berlin)",
+        "Junior AI Engineer (live, Copenhagen)",
+        "Data Entry Clerk (live)",
+      ]);
+      // Switch to relevance IN PLACE: no new provider or catalog calls.
+      const callsBefore = calls.length;
+      await userEvent.selectOptions(orderSelect, "relevance");
+      expect(titles()).toEqual([
+        "Junior AI Engineer (live, Copenhagen)",
+        "Backend Developer (live, Berlin)",
+        "Data Entry Clerk (live)",
+      ]);
+      expect(calls.length).toBe(callsBefore); // zero extra calls of any kind
+      // "In my area" filters the in-memory rows (Berlin row drops out).
+      await userEvent.click(screen.getByLabelText(/In my area/));
+      expect(titles()).toEqual(["Junior AI Engineer (live, Copenhagen)", "Data Entry Clerk (live)"]);
+      expect(screen.getByText(/2 shown of 3 returned/)).toBeInTheDocument();
+      expect(calls.length).toBe(callsBefore);
+      expect(calls.filter((c) => c.startsWith("/live/lookup")).length).toBe(1);
+      expect(jobsCalls(calls).length).toBeGreaterThan(0); // catalog calls only from initial load
+      // Back to returned order restores the original sequence, still in place.
+      await userEvent.selectOptions(orderSelect, "returned");
+      await userEvent.click(screen.getByLabelText(/In my area/));
+      expect(titles()).toEqual([
+        "Backend Developer (live, Berlin)",
+        "Junior AI Engineer (live, Copenhagen)",
+        "Data Entry Clerk (live)",
+      ]);
+      expect(calls.length).toBe(callsBefore);
+      // Each ranked row carries its transient explanation line.
+      expect(screen.getAllByText("preferred role family").length).toBe(3);
     });
 
     it("shows cooldown distinctly and sends no further request for it", async () => {
@@ -883,7 +1075,7 @@ describe("SourcesPanel", () => {
         .closest(".live-item") as HTMLElement;
       expect(within(searchItem).getByText("Copenhagen area")).toBeInTheDocument();
       expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
-      expect(screen.getByText(/1 shown of 1 raw/)).toBeInTheDocument();
+      expect(screen.getByText(/1 shown of 1 returned of 1 raw/)).toBeInTheDocument();
       expect(screen.getByText(/3 accounted attempts, 1 tool call, 3 HTTP requests/)).toBeInTheDocument();
       expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
       expect(screen.getByText(/posted 2026-12-01 \(upstream\)/)).toBeInTheDocument();

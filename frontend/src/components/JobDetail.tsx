@@ -6,6 +6,7 @@ import {
   eligibilityLabel,
   formatDateTime,
   formatPublished,
+  roleMatchLabel,
   safeUrl,
   suitabilityClass,
   workModeLabel,
@@ -194,9 +195,12 @@ export function JobDetail({
                     <span className="badge badge-unknown">
                       uncertainty {job.relevance.uncertainty}
                     </span>{" "}
+                    <span className="badge badge-unknown">
+                      role: {roleMatchLabel(job.relevance.role_match)}
+                    </span>{" "}
                     <span className="relevance-note">
                       read-time, not saved · rules v{job.relevance.rules_version} · profile{" "}
-                      {job.relevance.profile_source} · order key [
+                      {job.relevance.profile_source} · scope {job.relevance.scope} · order key [
                       {job.relevance.sort_key.join(", ")}]
                     </span>
                   </dd>
