@@ -301,7 +301,7 @@ export const SUMMARY: CatalogSummary = {
   ],
   area_municipalities: AREA,
   local_discoverable_in_area: 2,
-  local_discoverable_in_area_mode_unknown: 0,
+  local_discoverable_in_area_mode_unknown: 1, // counted separately by the backend
   local_discoverable_outside_area: 1, // the Berlin onsite row (supported workplace)
   local_discoverable_unresolved: 1, // the row with no workplace evidence
   inventory_scope: "all retained vacancies/occurrences (not availability-filtered)",

@@ -298,7 +298,10 @@ describe("App", () => {
     expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument(); // remote
     // The honest area note is shown, distinguishing in-area (incl. unknown
     // mode), supported outside-area and unresolved workplace evidence.
-    expect(screen.getByText(/in-area roles shown here/)).toBeInTheDocument();
+    // The displayed total sums the onsite/hybrid and unknown-mode in-area
+    // counters (Codex P2): 2 + 1 = 3 in-area roles shown here.
+    expect(screen.getByText(/3 in-area roles shown here/)).toBeInTheDocument();
+    expect(screen.getByText(/1 with unknown work mode/)).toBeInTheDocument();
     expect(screen.getByText(/without workplace evidence/)).toBeInTheDocument();
   });
 

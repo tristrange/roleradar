@@ -586,6 +586,10 @@ def create_app(
             # classified dimensions with -vacancy_id as the final tie-break,
             # so pagination over a frozen snapshot is stable.
             assessments: dict[int, RelevanceAssessment] = {}
+            # M06A.1: the explanation's scope label matches the mode the list
+            # was computed in, so the detail can reproduce it (the UI carries
+            # the list's availability scope to the detail request).
+            list_scope = "inspect" if availability == "inspect" else "discoverable"
             if order == "relevance":
                 for vacancy, _presented, _vac_avail, matched_projection in matched:
                     assessments[vacancy.id] = assess(vacancy.id, matched_projection)
@@ -601,7 +605,9 @@ def create_app(
                     vac_avail,
                     current=current,
                     relevance=(
-                        to_relevance_out(assessments[vacancy.id]) if order == "relevance" else None
+                        to_relevance_out(assessments[vacancy.id], scope=list_scope)
+                        if order == "relevance"
+                        else None
                     ),
                 )
                 for vacancy, presented, vac_avail, _projection in page
@@ -730,8 +736,17 @@ def create_app(
             default="newest",
             description=(
                 "M06A opt-in: 'relevance' also attaches the read-time relevance "
-                "explanation to this vacancy (computed over its retention-visible "
-                "occurrences; never persisted)"
+                "explanation to this vacancy (never persisted)"
+            ),
+        ),
+        availability: AvailabilityMode = Query(
+            default="discoverable",
+            description=(
+                "M06A.1: carry the list's availability scope so the detail "
+                "explanation is computed over the SAME population as the list it "
+                "was opened from: 'discoverable' (default) = the qualifying "
+                "discovery projection; 'inspect' = all retention-visible "
+                "occurrences (labelled scope 'inspect')"
             ),
         ),
     ) -> Job:
@@ -778,17 +793,26 @@ def create_app(
             if order == "relevance":
                 from roleradar.catalog.service import resolve_projection
 
-                # M06A.1: at the same snapshot the discovery list and this detail
+                # M06A.1: at the same snapshot the list and this detail
                 # explanation must agree, even when a stale higher-authority
-                # occurrence is visible in inspection — so the relevance is
-                # computed over the QUALIFYING (discoverable) projection whenever
-                # the vacancy qualifies for the feed, and only falls back to the
-                # full retention-visible projection (labelled scope "inspect")
-                # for inspection-only entries. Content-free handles carry no
-                # ranking explanation at all. Detail still SHOWS every
-                # retention-visible occurrence for inspection.
+                # occurrence is visible in inspection. The caller carries the
+                # list's availability scope: 'inspect' assesses the full
+                # retention-visible projection (matching an inspection list);
+                # 'discoverable' (default) assesses the QUALIFYING projection
+                # whenever the vacancy qualifies for the feed, so opening a
+                # discovery row never changes its explanation. Content-free
+                # handles carry no ranking explanation at all. Detail still
+                # SHOWS every retention-visible occurrence for inspection.
                 qualifying = qualifying_pairs(pairs)
-                if qualifying and vac_avail.discoverable:
+                if availability == "inspect":
+                    if vacancy.state == VacancyState.CONTENT_FREE or not pairs:
+                        relevance = None
+                    else:
+                        projection = resolve_projection([o for o, _ in pairs])
+                        relevance = to_relevance_out(
+                            assess(vacancy.id, projection), scope="inspect"
+                        )
+                elif qualifying and vac_avail.discoverable:
                     projection = resolve_projection([o for o, _ in qualifying])
                     relevance = to_relevance_out(
                         assess(vacancy.id, projection), scope="discoverable"

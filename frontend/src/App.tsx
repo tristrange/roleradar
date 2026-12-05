@@ -70,8 +70,8 @@ export default function App() {
   const runs = useFetch(() => fetchRuns(10), []);
   const sources = useFetch(fetchSources, []);
   const detail = useFetch(
-    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId, order)),
-    [jobId, order],
+    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId, order, availability)),
+    [jobId, order, availability],
   );
 
   const setView = (v: View) => update({ view: v === "all" ? null : v, mode: null, page: null });
@@ -87,7 +87,7 @@ export default function App() {
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
-        `${summary.data.local_discoverable_in_area} in-area roles shown here ` +
+        `${summary.data.local_discoverable_in_area + summary.data.local_discoverable_in_area_mode_unknown} in-area roles shown here ` +
         `(${summary.data.local_discoverable_in_area_mode_unknown} with unknown work mode); ` +
         `${summary.data.local_discoverable_outside_area} with a supported workplace outside the area and ` +
         `${summary.data.local_discoverable_unresolved} without workplace evidence — inspect them in the All view.`

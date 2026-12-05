@@ -418,3 +418,31 @@ def test_newest_first_default_unchanged_on_same_candidates(client: TestClient, s
     ids = [i["id"] for i in default["items"]]
     assert ids == sorted(ids, reverse=True)
     assert all(i["relevance"] is None for i in default["items"])
+
+
+def test_inspect_scope_carried_to_detail_and_labelled_consistently(
+    client: TestClient, seeded
+) -> None:
+    # Codex P2: the list's availability scope is labelled on its assessments
+    # and carried to the detail request, so opening a row in inspection does
+    # not change its explanation at the same clock.
+    inspect = client.get(
+        "/jobs", params={"availability": "inspect", "order": "relevance", "limit": 100}
+    ).json()
+    assert all(i["relevance"]["scope"] == "inspect" for i in inspect["items"] if i["relevance"])
+    disc = client.get("/jobs", params={"order": "relevance", "limit": 100}).json()
+    assert all(i["relevance"]["scope"] == "discoverable" for i in disc["items"] if i["relevance"])
+    for entry in inspect["items"]:
+        if entry["relevance"] is None:
+            continue
+        detail = client.get(
+            f"/jobs/{entry['id']}",
+            params={"order": "relevance", "availability": "inspect"},
+        ).json()
+        assert detail["relevance"] == entry["relevance"], entry["title"]
+        assert detail["relevance"]["scope"] == "inspect"
+    # Discovery rows keep the qualifying-projection explanation by default.
+    for entry in disc["items"]:
+        detail = client.get(f"/jobs/{entry['id']}", params={"order": "relevance"}).json()
+        assert detail["relevance"] == entry["relevance"]
+        assert detail["relevance"]["scope"] == "discoverable"
