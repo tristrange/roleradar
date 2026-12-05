@@ -59,6 +59,13 @@ the detail to the same projection selection as the list row and answers 409
 with an explicit retained-inspection path when the row no longer qualifies;
 `inspect` keeps all retention-visible evidence labelled; omitted keeps the
 legacy detail contract).
+
+M05B adds `view=combined` to `GET /jobs`: the union of the existing local and
+remote membership predicates (onsite/hybrid/unknown-mode with a supported
+in-area workplace OR remote with confirmed-or-unknown Denmark eligibility)
+within the same single authorized read projection — unique canonical IDs
+before count, order and pagination, exactly like the other views. Bare
+requests and the existing `all`/`local`/`remote` values are unchanged.
 """
 
 from __future__ import annotations
@@ -157,7 +164,7 @@ MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
 MAX_Q_LENGTH = 100
 
-ViewName = Literal["local", "remote", "all"]
+ViewName = Literal["local", "remote", "all", "combined"]
 AvailabilityMode = Literal["discoverable", "inspect"]
 OrderName = Literal["newest", "relevance"]
 PresentationName = Literal["list", "inspect"]
@@ -520,7 +527,13 @@ def create_app(
                 "out and are distinguishable in the summary and the workplace verdict); "
                 "'remote' = remote work mode AND not classified ineligible for Denmark "
                 "(explicitly excluded remote roles stay inspectable in the all view); "
-                "'all' = no restriction. Combines with work_mode (both must hold)"
+                "'all' = no restriction; 'combined' (M05B) = the UNION of the local and "
+                "remote predicates — onsite/hybrid/unknown-mode with a supported in-area "
+                "workplace OR remote with confirmed-or-unknown Denmark eligibility — one "
+                "entry per canonical vacancy (unique IDs before count/order/pagination, "
+                "like every view). Explicit remote incompatibility and out-of-area or "
+                "unresolved workplaces stay out of combined and remain accessible in "
+                "'all'. Combines with work_mode (both must hold)"
             ),
         ),
         availability: AvailabilityMode = Query(
@@ -588,26 +601,36 @@ def create_app(
                     continue
                 if eligibility is not None and projection.denmark_eligibility != eligibility:
                     continue
-                if view == "local":
-                    # M06A.1: the local view admits onsite, hybrid AND
-                    # unknown-mode vacancies when a SUPPORTED workplace
-                    # matches the configured area (one shared workplace
-                    # assessment with relevance and the summary). Explicit
-                    # remote rows stay in the remote path; the explicit
-                    # work_mode filter still narrows exactly.
-                    if projection.work_mode not in (
+                # M06A.1/M05B: the geographic membership predicates. 'local'
+                # admits onsite, hybrid AND unknown-mode vacancies when a
+                # SUPPORTED workplace matches the configured area (one shared
+                # workplace assessment with relevance and the summary);
+                # explicit remote rows stay in the remote path. 'remote'
+                # admits remote work mode unless explicitly classified
+                # ineligible for Denmark (unknown eligibility stays in).
+                # 'combined' is the UNION of the two predicates.
+                is_local = (
+                    projection.work_mode
+                    in (
                         WorkMode.ONSITE,
                         WorkMode.HYBRID,
                         WorkMode.UNKNOWN,
-                    ):
-                        continue
-                    if workplace_of(projection).verdict != "in_area":
-                        continue
-                elif view == "remote":
-                    if projection.work_mode != WorkMode.REMOTE:
-                        continue
-                    if projection.denmark_eligibility == DenmarkEligibility.INELIGIBLE:
-                        continue
+                    )
+                    and workplace_of(projection).verdict == "in_area"
+                )
+                is_remote = (
+                    projection.work_mode == WorkMode.REMOTE
+                    and projection.denmark_eligibility != DenmarkEligibility.INELIGIBLE
+                )
+                if view == "local" and not is_local:
+                    continue
+                if view == "remote" and not is_remote:
+                    continue
+                if view == "combined" and not (is_local or is_remote):
+                    # Explicit remote incompatibility and out-of-area or
+                    # unresolved workplaces stay out of combined; they remain
+                    # accessible in the all view.
+                    continue
                 matched.append((vacancy, presented, vac_avail, projection))
             # M06A: relevance is computed over the qualifying candidate set
             # AFTER all filters and BEFORE pagination, at this one clock.
