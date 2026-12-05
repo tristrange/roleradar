@@ -52,7 +52,8 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from roleradar.config import SourceConfig
@@ -62,6 +63,7 @@ __all__ = [
     "WORKPLACE_GEOGRAPHY_KINDS",
     "WORKPLACE_LOCATION_KINDS",
     "PlaceVerdict",
+    "Verdict",
     "WorkplaceAssessment",
     "assess_workplace",
     "explicit_non_denmark_geography",
@@ -353,6 +355,10 @@ def explicit_non_denmark_geography(text: str | None) -> bool:
     return _NON_DENMARK_RE.search(_fold(text)) is not None
 
 
+# The three possible workplace/area verdicts.
+Verdict = Literal["in_area", "outside_area", "unresolved"]
+
+
 @dataclass(frozen=True)
 class PlaceVerdict:
     """The area verdict for ONE workplace text: "in_area" (a place component
@@ -361,13 +367,14 @@ class PlaceVerdict:
     the configured area) or "unresolved" (no supported place evidence, or only
     broad/near/ambiguous wording)."""
 
-    verdict: str
+    verdict: Verdict
     municipality: str | None = None
     detail: str = ""
 
 
-def _municipality_patterns(
-    municipalities: Sequence[str],
+@lru_cache(maxsize=16)
+def _municipality_patterns_cached(
+    municipalities: tuple[str, ...],
 ) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
     """Precompiled (municipality, folded form, pattern) triples for one verdict
     computation, ordered so the municipalities' own folded forms match first
@@ -387,6 +394,14 @@ def _municipality_patterns(
                     (municipality, form, re.compile(r"(?<![\w-])" + re.escape(form) + r"(?![\w-])"))
                 )
     return tuple(out) + tuple(aliases)
+
+
+def _municipality_patterns(
+    municipalities: Sequence[str],
+) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
+    """Cached precompiled patterns for one verdict computation (the area list
+    is small and changes rarely, so the cache is bounded and keyed by it)."""
+    return _municipality_patterns_cached(tuple(municipalities))
 
 
 # Danish district suffixes that may follow a municipality name as a separate
@@ -507,7 +522,7 @@ class WorkplaceAssessment:
     matched workplace field and its source.
     """
 
-    verdict: str
+    verdict: Verdict
     municipality: str | None = None
     field: str | None = None
     source_key: str | None = None
@@ -583,8 +598,10 @@ def assess_workplace(
     # first in-area candidate wins, then the first outside-area candidate,
     # otherwise the workplace stays unresolved.
     outside: tuple[str, str, str | None, PlaceVerdict] | None = None
+    verdicts: list[tuple[str, str, PlaceVerdict]] = []
     for field, text, src in workplace_texts:
         verdict = place_verdict(text, municipalities)
+        verdicts.append((field, text, verdict))
         if verdict.verdict == "in_area":
             src_note = f", source {src}" if src else ""
             return WorkplaceAssessment(
@@ -613,10 +630,7 @@ def assess_workplace(
                 + f') establishes no configured area entry ({verdict.detail}; text "{text}")'
             ),
         )
-    details = "; ".join(
-        f"{field}: {place_verdict(text, municipalities).detail}"
-        for field, text, _ in workplace_texts
-    )
+    details = "; ".join(f"{field}: {verdict.detail}" for field, _text, verdict in verdicts)
     return WorkplaceAssessment(
         "unresolved", evidence=f"workplace unresolved — no qualifying place component ({details})"
     )

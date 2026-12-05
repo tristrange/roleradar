@@ -433,6 +433,80 @@ def test_alias_and_content_free_handles_stay_resolvable_with_presentation(
     assert body["workplace"]["verdict"] == "in_area"
 
 
+def test_content_free_and_retention_suppressed_handles_with_presentation(
+    client, seeded, session_factory
+) -> None:
+    # Retention-suppressed evidence (expired restricted-source occurrence)
+    # leaves a content-free handle: it stays resolvable in every presentation,
+    # carries no invented title and no workplace verdict, and is never 409.
+    from roleradar.config import RetentionPolicy
+
+    him_cfg = SourceConfig(
+        source_key="himalayas",
+        kind="himalayas",
+        enabled=True,
+        base_url="https://himalayas.app/jobs/api/search",
+        page_size=20,
+        display_name="Himalayas",
+        site_url="https://himalayas.app",
+        auto_match=False,
+        retention=RetentionPolicy(remove_expired=True),
+    )
+    app = create_app(
+        session_factory,
+        {**SOURCES, "himalayas": him_cfg},
+        now=lambda: NOW,
+        area_municipalities=AREA,
+        profile=PROFILE,
+    )
+    c = TestClient(app)
+    with session_factory() as session:
+        apply_page(
+            session,
+            "himalayas",
+            ObservationPage(
+                observations=[
+                    obs(
+                        "https://himalayas.app/job/expired-1",
+                        "Expired Restricted Role",
+                        work_mode=WorkMode.REMOTE,
+                        candidate_locations=["Worldwide"],
+                        expires_at=NOW - timedelta(hours=1),
+                        expires_at_precision="second",
+                    )
+                ]
+            ),
+            NOW,
+            matching=MC,
+        )
+        session.commit()
+        vid = (
+            session.execute(select(Vacancy).where(Vacancy.title == "Expired Restricted Role"))
+            .scalar_one()
+            .id
+        )
+    # Not in any list (retention-suppressed in both modes).
+    for params in ({"limit": 100}, {"availability": "inspect", "limit": 100}):
+        assert "Expired Restricted Role" not in titles(c.get("/jobs", params=params).json())
+    # presentation=list on the content-free handle: a resolvable explicit
+    # unavailable result (200, not 409), no title, no workplace verdict.
+    resp = c.get(f"/jobs/{vid}", params={"presentation": "list"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["state"] == "content_free"
+    assert body["title"] is None
+    assert body["workplace"] is None
+    # Same for the explicit inspection presentation and the legacy contract.
+    for params in (
+        {"presentation": "inspect"},
+        {"presentation": "list", "availability": "inspect"},
+        {},
+    ):
+        r = c.get(f"/jobs/{vid}", params=params)
+        assert r.status_code == 200
+        assert r.json()["state"] == "content_free"
+
+
 def test_legacy_detail_contract_unchanged(client, seeded) -> None:
     body = client.get("/jobs", params={"limit": 100}).json()
     # A single-occurrence row: legacy detail and list agree completely.

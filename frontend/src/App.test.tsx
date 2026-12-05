@@ -306,6 +306,9 @@ describe("App", () => {
     expect(screen.getByText(/25 source occurrences/)).toBeInTheDocument();
     // Summary chip and the source filter option both carry the source count.
     expect(screen.getAllByText("Freehire (25)").length).toBeGreaterThan(0);
+    // M05A: the summary chips are visibly labelled as catalog-wide unfiltered
+    // inventory with their availability scope — never as filtered-list counts.
+    expect(screen.getByText(/Catalog-wide inventory — unfiltered/)).toBeInTheDocument();
     // First page shows PAGE_SIZE rows with the newest id first.
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
     expect(screen.queryByText("Backend Engineer")).not.toBeInTheDocument(); // id 1 is on page 2

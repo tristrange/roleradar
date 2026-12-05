@@ -48,6 +48,7 @@ import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from roleradar.catalog.workplace import WorkplaceAssessment, assess_workplace
 from roleradar.domain import DenmarkEligibility, WorkMode
@@ -471,12 +472,19 @@ def classify_seniority(title: str) -> tuple[SenioritySignal, tuple[str, ...]]:
     return SenioritySignal.UNKNOWN, ()
 
 
+# Where an employment signal came from: an explicit provider claim on the
+# structured `employment_type` field, or a title-only wording signal.
+EmploymentBasis = Literal["claim", "title", "unknown"]
+
+
 def classify_employment(
     employment_type: str | None, title: str, provenance: dict[str, object] | None
-) -> tuple[EmploymentSignal, tuple[str, ...]]:
+) -> tuple[EmploymentSignal, tuple[str, ...], EmploymentBasis]:
     """Classify employment compatibility from explicit structured evidence
     first, title wording second (labelled). Absent/conflicting/uninterpretable
-    evidence is UNKNOWN — unknowns stay browsable, never excluded."""
+    evidence is UNKNOWN — unknowns stay browsable, never excluded. The third
+    return value is the structured evidence basis ("claim" | "title" |
+    "unknown"), so callers never parse the human-readable evidence strings."""
     # Title-derived signals scan the title with smart-contract domain wording
     # masked, so "Smart Contract Developer" is not read as contract employment.
     title_scan = _SMART_CONTRACT.sub(" ", title)
@@ -501,9 +509,13 @@ def classify_employment(
         full = _FULLTIME.search(normalized)
         other = _OTHER_TYPE.search(normalized)
         if full and other:
-            return EmploymentSignal.UNKNOWN, (
-                f'employment_type "{value}" mixes full-time and other wording (conflict, '
-                f"provider claim, {_provenance_label(provenance, 'employment_type')})",
+            return (
+                EmploymentSignal.UNKNOWN,
+                (
+                    f'employment_type "{value}" mixes full-time and other wording (conflict, '
+                    f"provider claim, {_provenance_label(provenance, 'employment_type')})",
+                ),
+                "claim",
             )
         if full:
             signal = EmploymentSignal.FULL_TIME
@@ -512,23 +524,33 @@ def classify_employment(
         else:
             # Explicit but uninterpretable value: abstain, but say the
             # evidence exists so it is not mistaken for "missing".
-            return EmploymentSignal.UNKNOWN, (
-                f'employment_type "{value}" present but not recognized as full-time or a known '
-                f"other type (provider claim, {_provenance_label(provenance, 'employment_type')})",
+            note = (
+                f'employment_type "{value}" present but not recognized as full-time or a '
+                "known other type (provider claim, "
+                f"{_provenance_label(provenance, 'employment_type')})"
             )
+            return EmploymentSignal.UNKNOWN, (note,), "claim"
         if title_signal is not None and title_signal != signal:
-            return EmploymentSignal.UNKNOWN, (
-                f'conflicting employment evidence: employment_type "{value}" (provider claim, '
-                f'{_provenance_label(provenance, "employment_type")}) vs title "{title_match}" '
-                "(title signal)",
+            return (
+                EmploymentSignal.UNKNOWN,
+                (
+                    f'conflicting employment evidence: employment_type "{value}" (provider claim, '
+                    f'{_provenance_label(provenance, "employment_type")}) vs title "{title_match}" '
+                    "(title signal)",
+                ),
+                "claim",
             )
-        return signal, (
-            f'employment_type "{value}" (provider claim, '
-            f"{_provenance_label(provenance, 'employment_type')})",
+        return (
+            signal,
+            (
+                f'employment_type "{value}" (provider claim, '
+                f"{_provenance_label(provenance, 'employment_type')})",
+            ),
+            "claim",
         )
     if title_signal is not None:
-        return title_signal, (f'title "{title_match}" (title signal — field title)',)
-    return EmploymentSignal.UNKNOWN, ()
+        return title_signal, (f'title "{title_match}" (title signal — field title)',), "title"
+    return EmploymentSignal.UNKNOWN, (), "unknown"
 
 
 def classify_geography(
@@ -675,7 +697,9 @@ def assess_vacancy(
     title_src = _provenance_label(provenance, "title")
     family, occ_terms = classify_occupation(item.title)
     seniority, sen_terms = classify_seniority(item.title)
-    employment, emp_evidence = classify_employment(item.employment_type, item.title, provenance)
+    employment, emp_evidence, emp_basis = classify_employment(
+        item.employment_type, item.title, provenance
+    )
     workplace = assess_workplace(
         item.location_text,
         item.geography_text,
@@ -824,22 +848,21 @@ def assess_vacancy(
     uncertainty = "low" if n_unknown <= 1 else ("medium" if n_unknown <= 3 else "high")
 
     # M05A: explicit provider claims (structured `employment_type`) are
-    # explained separately from title-derived signals.
-    emp_from_claim = any("provider claim" in e for e in emp_evidence)
-    emp_from_title = any("title signal" in e for e in emp_evidence)
+    # explained separately from title-derived signals, using the structured
+    # evidence basis (not by parsing the evidence strings).
     if employment == EmploymentSignal.FULL_TIME:
-        if emp_from_claim:
+        if emp_basis == "claim":
             reasons_emp = "full-time (explicit employment_type provider claim)"
-        elif emp_from_title:
+        elif emp_basis == "title":
             reasons_emp = "full-time (title wording only, no provider claim)"
         else:
             reasons_emp = "full-time"
     elif employment == EmploymentSignal.OTHER_KNOWN:
-        if emp_from_claim:
+        if emp_basis == "claim":
             reasons_emp = (
                 "employment type other than full-time (explicit employment_type provider claim)"
             )
-        elif emp_from_title:
+        elif emp_basis == "title":
             reasons_emp = "employment type other than full-time (title wording only)"
         else:
             reasons_emp = "employment type other than full-time"

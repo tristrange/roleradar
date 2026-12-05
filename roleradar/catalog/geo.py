@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from roleradar.catalog.workplace import place_verdict
 from roleradar.domain import DenmarkEligibility
 
 if TYPE_CHECKING:
@@ -84,8 +85,6 @@ def area_match_hit(
     filter, the M06A geography classification and the live read-side check
     all agree on what counts as "in area" and on which entry matched.
     """
-    from roleradar.catalog.workplace import place_verdict
-
     for text in (location_text, geography_text):
         if not text:
             continue

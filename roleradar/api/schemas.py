@@ -72,7 +72,7 @@ class WorkplaceVerdictOut(BaseModel):
     source when supported: `verdict` is "in_area" | "outside_area" |
     "unresolved". The frontend uses this instead of guessing from raw text."""
 
-    verdict: str
+    verdict: Literal["in_area", "outside_area", "unresolved"]
     municipality: str | None = None
     field: str | None = None
     source_key: str | None = None
