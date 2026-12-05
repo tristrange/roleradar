@@ -294,7 +294,7 @@ def test_literal_technical_terms_and_abstentions_preserved() -> None:
 
 
 def test_rules_and_profile_versions() -> None:
-    assert RULES_VERSION == "m06a.6-2026-12-05"
+    assert RULES_VERSION == "m06a.7-2026-12-05"
     assert PROFILE_VERSION == 1
     a = assess_vacancy(item(1, "Backend Developer", "Full-time"), OWNER_LIKE_PROFILE, AREA)
     assert a.rules_version == RULES_VERSION and a.profile_version == 1

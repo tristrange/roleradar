@@ -54,6 +54,13 @@ export function SummaryBar({ summary }: { summary: CatalogSummary }) {
           ),
         )}
       </div>
+      {/* M05A: the chips above are catalog-wide inventory, not counts of the
+          currently filtered list — say so visibly, with the availability scope
+          and its clock. */}
+      <div className="summary-scope">
+        Catalog-wide inventory — unfiltered (all retained rows; not the filtered list above). Availability
+        counts as of {summary.availability_now ? new Date(summary.availability_now).toISOString() : "unknown"}.
+      </div>
     </section>
   );
 }

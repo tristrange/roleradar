@@ -82,6 +82,11 @@ body {
   gap: 6px;
 }
 
+.summary-scope {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .chip {
   background: var(--unknown-bg);
   border-radius: 999px;

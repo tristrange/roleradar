@@ -49,6 +49,16 @@ carry no explanation). The mode-C live lookup/search responses additionally
 carry a transient, session-local ranking of their accepted rows (ordinal row
 keys + read-time assessment, scope "live") computed at this presentation
 boundary — still no persistence and zero extra provider requests.
+
+M05A corrects the shared place matcher (conservative whole-place-component
+matching — street names, substrings in other localities, near/exclusion
+phrasing and contradictory localities never qualify) and shares it with the
+live read-side check; every list/detail row carries the typed `workplace`
+verdict, and `GET /jobs/{id}` gains an opt-in `presentation` (`list` scopes
+the detail to the same projection selection as the list row and answers 409
+with an explicit retained-inspection path when the row no longer qualifies;
+`inspect` keeps all retention-visible evidence labelled; omitted keeps the
+legacy detail contract).
 """
 
 from __future__ import annotations
@@ -92,6 +102,7 @@ from roleradar.api.schemas import (
     SourceHealth,
     SourceHealthList,
     SourceRetention,
+    WorkplaceVerdictOut,
 )
 from roleradar.catalog.availability import (
     OccurrenceAvailability,
@@ -149,6 +160,7 @@ MAX_Q_LENGTH = 100
 ViewName = Literal["local", "remote", "all"]
 AvailabilityMode = Literal["discoverable", "inspect"]
 OrderName = Literal["newest", "relevance"]
+PresentationName = Literal["list", "inspect"]
 
 
 def create_app(
@@ -230,7 +242,8 @@ def create_app(
 
     def workplace_of(projection: Projection) -> WorkplaceAssessment:
         """The shared workplace verdict for one projection (local feed,
-        relevance geography and summary all use this)."""
+        relevance geography, summary, list/detail rows and live display all
+        use this)."""
         return assess_workplace(
             projection.location_text,
             projection.geography_text,
@@ -238,6 +251,15 @@ def create_app(
             provenance=projection.field_provenance,
             location_workplace_sources=location_workplace_sources,
             geography_workplace_sources=geography_workplace_sources,
+        )
+
+    def to_workplace_out(a: WorkplaceAssessment) -> WorkplaceVerdictOut:
+        return WorkplaceVerdictOut(
+            verdict=a.verdict,
+            municipality=a.municipality,
+            field=a.field,
+            source_key=a.source_key,
+            evidence=a.evidence,
         )
 
     def _require_local_origin(request: Request) -> None:
@@ -387,6 +409,10 @@ def create_app(
             eligibility_evidence=None if content_free else projection.eligibility_evidence,
             field_provenance=None if content_free else projection.field_provenance,
             geography_text=None if content_free else projection.geography_text,
+            # M05A: the typed workplace verdict of the SAME presented
+            # projection the headline fields resolve from, so list and detail
+            # always agree on the workplace evidence.
+            workplace=None if content_free else to_workplace_out(workplace_of(projection)),
             published_at=published_at,
             published_at_precision=published_precision,  # type: ignore[arg-type]
             expires_at=expires_at,
@@ -486,11 +512,15 @@ def create_app(
         view: ViewName | None = Query(
             default=None,
             description=(
-                "Browsing view: 'local' = onsite/hybrid with location evidence in the "
-                "configured area; 'remote' = remote work mode AND not classified "
-                "ineligible for Denmark (explicitly excluded remote roles stay "
-                "inspectable in the all view); 'all' = no restriction. "
-                "Combines with work_mode (both must hold)"
+                "Browsing view: 'local' = onsite/hybrid/unknown-mode with a SUPPORTED "
+                "workplace matching a configured area entry (shared conservative place "
+                "matcher, roleradar.catalog.workplace: whole place components, so street "
+                "names like 'Lyngbyvej 20, Aarhus' or 'New Copenhagen, Alaska' never "
+                "qualify; supported outside-area workplaces and unresolved locations stay "
+                "out and are distinguishable in the summary and the workplace verdict); "
+                "'remote' = remote work mode AND not classified ineligible for Denmark "
+                "(explicitly excluded remote roles stay inspectable in the all view); "
+                "'all' = no restriction. Combines with work_mode (both must hold)"
             ),
         ),
         availability: AvailabilityMode = Query(
@@ -749,7 +779,26 @@ def create_app(
                 "occurrences (labelled scope 'inspect')"
             ),
         ),
+        presentation: PresentationName | None = Query(
+            default=None,
+            description=(
+                "M05A opt-in detail presentation. Omitted keeps the legacy detail "
+                "inspection contract (all retention-visible occurrences, headline "
+                "resolved from them). 'list' reproduces the LIST row at this clock: "
+                "the headline, dates, source actions, geography, workplace verdict "
+                "and ranking all use the same qualifying projection as the list "
+                "('discoverable') or the full retention-visible projection when "
+                "availability=inspect; a row that no longer qualifies for the "
+                "discovery feed answers 409 with an explicit retained-inspection "
+                "path. 'inspect' is the explicit inspection presentation: all "
+                "retention-visible evidence, labelled with its scope and "
+                "availability. Aliases and content-free handles stay resolvable "
+                "in every presentation."
+            ),
+        ),
     ) -> Job:
+        from roleradar.catalog.service import resolve_projection
+
         current = now()
         with snapshot() as session:
             vacancy = session.get(Vacancy, job_id, options=[selectinload(Vacancy.occurrences)])
@@ -789,42 +838,73 @@ def create_app(
                 now=current,
                 closure_facts=list(closure_rows),
             )
+            content_free = vacancy.state == VacancyState.CONTENT_FREE or not pairs
+            # M05A: presentation selection. The default (None) keeps the legacy
+            # inspection contract: the response is built from every
+            # retention-visible occurrence. 'list' scopes the response to the
+            # SAME projection selection the list used; 'inspect' is the explicit
+            # inspection presentation (all retention-visible evidence).
+            presented = pairs
+            if presentation == "list" and not content_free and availability == "discoverable":
+                qualifying = qualifying_pairs(pairs)
+                if not qualifying or not vac_avail.discoverable:
+                    # A list row that no longer qualifies: clear
+                    # unavailable-to-discovery state with an explicit
+                    # retained-inspection path (the evidence stays lawful and
+                    # inspectable).
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": "not_in_discovery_feed",
+                            "message": (
+                                "This vacancy is not in the current discovery feed at "
+                                "this clock (no qualifying occurrence). Retained "
+                                "evidence may still be inspectable."
+                            ),
+                            "inspect_path": f"/jobs/{job_id}?availability=inspect",
+                            "inspect_note": (
+                                "Open with availability=inspect (presentation=inspect) "
+                                "to see the retained evidence labelled with its scope "
+                                "and availability."
+                            ),
+                        },
+                    )
+                presented = qualifying
             relevance: RelevanceOut | None = None
             if order == "relevance":
-                from roleradar.catalog.service import resolve_projection
-
-                # M06A.1: at the same snapshot the list and this detail
+                # M06A.1/M05A: at the same snapshot the list and this detail
                 # explanation must agree, even when a stale higher-authority
                 # occurrence is visible in inspection. The caller carries the
-                # list's availability scope: 'inspect' assesses the full
-                # retention-visible projection (matching an inspection list);
-                # 'discoverable' (default) assesses the QUALIFYING projection
-                # whenever the vacancy qualifies for the feed, so opening a
-                # discovery row never changes its explanation. Content-free
-                # handles carry no ranking explanation at all. Detail still
-                # SHOWS every retention-visible occurrence for inspection.
+                # list's availability scope and presentation: 'inspect' (or an
+                # inspection list with availability=inspect) assesses the full
+                # retention-visible projection — the SAME projection the
+                # headline and workplace resolve from — also when availability
+                # is omitted; 'discoverable' with presentation=list assesses
+                # the QUALIFYING projection, so opening a discovery row never
+                # changes its explanation. Content-free handles carry no
+                # ranking explanation at all.
                 qualifying = qualifying_pairs(pairs)
-                if availability == "inspect":
-                    if vacancy.state == VacancyState.CONTENT_FREE or not pairs:
-                        relevance = None
-                    else:
-                        projection = resolve_projection([o for o, _ in pairs])
-                        relevance = to_relevance_out(
-                            assess(vacancy.id, projection), scope="inspect"
-                        )
+                if content_free:
+                    relevance = None
+                elif presentation == "inspect" or availability == "inspect":
+                    projection = resolve_projection([o for o, _ in pairs])
+                    relevance = to_relevance_out(assess(vacancy.id, projection), scope="inspect")
+                elif presentation == "list" and availability == "discoverable":
+                    projection = resolve_projection([o for o, _ in presented])
+                    relevance = to_relevance_out(
+                        assess(vacancy.id, projection), scope="discoverable"
+                    )
                 elif qualifying and vac_avail.discoverable:
                     projection = resolve_projection([o for o, _ in qualifying])
                     relevance = to_relevance_out(
                         assess(vacancy.id, projection), scope="discoverable"
                     )
-                elif vacancy.state == VacancyState.CONTENT_FREE or not pairs:
-                    relevance = None
                 else:
                     projection = resolve_projection([o for o, _ in pairs])
                     relevance = to_relevance_out(assess(vacancy.id, projection), scope="inspect")
             return to_job(
                 vacancy,
-                pairs,
+                presented,
                 vac_avail,
                 current=current,
                 resolved_from=resolved_from,

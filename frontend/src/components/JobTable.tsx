@@ -6,22 +6,20 @@ import {
   firstDiscoveredAt,
   formatDateTime,
   formatPublished,
-  locationMatchesArea,
   relevanceTooltip,
   roleMatchClass,
   roleMatchLabel,
   workModeLabel,
+  workplaceBadge,
 } from "../format";
 import type { Job } from "../types";
 
 export function JobTable({
   jobs,
   onSelect,
-  areaMunicipalities = [],
 }: {
   jobs: Job[];
   onSelect: (id: number) => void;
-  areaMunicipalities?: readonly string[];
 }) {
   return (
     <table className="jobs">
@@ -37,7 +35,9 @@ export function JobTable({
         </tr>
       </thead>
       <tbody>
-        {jobs.map((job) => (
+        {jobs.map((job) => {
+          const areaBadge = workplaceBadge(job);
+          return (
           <tr key={job.id}>
             <td data-label="Title">
               <button type="button" className="job-title" onClick={() => onSelect(job.id)}>
@@ -82,14 +82,13 @@ export function JobTable({
             <td data-label="Employer">{job.employer_label ?? "—"}</td>
             <td data-label="Location">
               {job.location_text ?? "unresolved"}
-              {job.location_text != null &&
-                (job.work_mode === "onsite" || job.work_mode === "hybrid") &&
-                areaMunicipalities.length > 0 &&
-                !locationMatchesArea(job, areaMunicipalities) && (
-                  <span className="badge badge-unknown" title="Location evidence does not match the configured Copenhagen area">
-                    outside area
-                  </span>
-                )}
+              {/* M05A: the area badge uses the backend's typed workplace
+                  verdict (shared place matcher) — no raw-text guess here. */}
+              {areaBadge && (
+                <span className="badge badge-unknown" title={areaBadge.title}>
+                  {areaBadge.label}
+                </span>
+              )}
             </td>
             <td data-label="Mode">
               <span className={`badge badge-mode-${job.work_mode}`}>{workModeLabel(job.work_mode)}</span>
@@ -100,7 +99,8 @@ export function JobTable({
             <td data-label="Published">{formatPublished(job.published_at, job.published_at_precision)}</td>
             <td data-label="Discovered">{formatDateTime(firstDiscoveredAt(job))}</td>
           </tr>
-        ))}
+          );
+        })}
       </tbody>
     </table>
   );

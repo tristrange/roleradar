@@ -10,6 +10,7 @@ import {
   safeUrl,
   suitabilityClass,
   workModeLabel,
+  workplaceLabel,
 } from "../format";
 import type { Job, Occurrence } from "../types";
 import { ErrorBox, Loading } from "./Status";
@@ -109,12 +110,17 @@ export function JobDetail({
   jobId,
   state,
   onClose,
+  onInspect,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
   onClose: () => void;
+  // M05A: shown when a list-presentation detail answers 409
+  // (not in the current discovery feed) — opens the retained inspection.
+  onInspect?: () => void;
 }) {
   const { data: job, error, loading, reload } = state;
+  const notInFeed = error !== null && error.includes("not in the current discovery feed");
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label="Vacancy detail">
       <div className="detail">
@@ -136,7 +142,18 @@ export function JobDetail({
           </button>
         </header>
         {loading && <Loading label="Loading vacancy…" />}
-        {error && <ErrorBox message={error} onRetry={reload} />}
+        {error && (
+          <>
+            <ErrorBox message={error} onRetry={reload} />
+            {notInFeed && onInspect && (
+              <p>
+                <button type="button" onClick={onInspect}>
+                  Open retained inspection (availability=inspect)
+                </button>
+              </p>
+            )}
+          </>
+        )}
         {job && (
           <div className="detail-body">
             <dl className="kv">
@@ -148,6 +165,13 @@ export function JobDetail({
               </dd>
               <dt>Geography evidence (raw)</dt>
               <dd className="raw">{job.geography_text ?? "none recorded"}</dd>
+              <dt>Workplace (shared verdict)</dt>
+              <dd title={job.workplace?.evidence ?? ""}>
+                {workplaceLabel(job.workplace)}
+                {job.workplace?.field && job.workplace?.source_key
+                  ? ` — via ${job.workplace.field}, source ${job.workplace.source_key}`
+                  : ""}
+              </dd>
               <dt>Eligibility evidence</dt>
               <dd className="raw">
                 {job.eligibility_evidence

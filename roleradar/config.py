@@ -49,8 +49,11 @@ class ApiSettings(BaseModel):
 
 # Initial Copenhagen-area workplace definition for the read-side local feed
 # (PRODUCT.md: editable municipality list, independent of acquisition filters).
-# Matching is a case-insensitive substring over the raw location/geography
-# evidence, so both English and Danish spellings are listed. "Denmark" is
+# Matching (M05A, roleradar.catalog.workplace.place_verdict) compares whole
+# place components against a configured entry or an explicitly supported
+# spelling on token edges after case/Unicode/delimiter normalization — never a
+# raw substring, so "Lyngbyvej 20, Aarhus" or "New Copenhagen, Alaska" do not
+# match. Both English and Danish spellings are listed. "Denmark" is
 # deliberately NOT an area entry: the local view is the Copenhagen area, not
 # the whole country.
 DEFAULT_AREA_MUNICIPALITIES: tuple[str, ...] = (

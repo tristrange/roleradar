@@ -275,7 +275,7 @@ def test_seniority_markers(title: str, signal: SenioritySignal) -> None:
 def test_employment_classification(
     employment_type: str | None, title: str, signal: EmploymentSignal
 ) -> None:
-    got, evidence = classify_employment(employment_type, title, None)
+    got, evidence, _basis = classify_employment(employment_type, title, None)
     assert got == signal, (employment_type, title, got, evidence)
     if employment_type is not None and employment_type.strip():
         assert any("employment_type" in e for e in evidence)

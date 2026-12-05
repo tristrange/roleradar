@@ -1,6 +1,8 @@
-"""Shared workplace assessment (M06A.1) — one workplace verdict used by the
-local feed, the relevance geography dimension and the discovery summary, so
-all three always agree at one clock.
+"""Shared workplace assessment (M06A.1, matcher corrected in M05A) — one
+workplace verdict used by the local feed, the relevance geography dimension,
+the discovery summary, the detail projection and the Careers Denmark read-side
+check (``roleradar.live.geo`` reuses the same matcher), so all of them always
+agree at one clock.
 
 Field semantics are traced to the CONTRIBUTING occurrence (its source key via
 the projection's per-field provenance), not guessed from the raw text:
@@ -22,6 +24,22 @@ the projection's per-field provenance), not guessed from the raw text:
   a workplace: such texts leave the workplace unresolved rather than
   "outside area".
 
+M05A place matcher (``place_verdict``): a supported workplace text is split
+into alternative place components (``/`` ``;`` ``+`` newlines and the words
+"or"/"eller"; commas stay inside a component because they carry address
+hierarchy). Each component is normalized (case, Unicode folding, whitespace,
+common dash delimiters) and a configured municipality — or an explicitly
+supported spelling of it — must match as a whole phrase on token edges, so a
+street name ("Lyngbyvej"), a hyphenated compound ("Lyngby-vej"), a substring
+in a different locality or a near/exclusion/broad qualifier ("near
+Copenhagen", "Copenhagen area") cannot qualify. A component that also names
+an explicit non-Denmark geography ("New Copenhagen, Alaska") cannot qualify
+either. Danish district suffixes ("København K") and multi-location
+alternatives ("Copenhagen / Stockholm") are preserved. Without a qualifying
+component, supported place evidence that establishes a locality outside the
+configured area is "outside_area"; broad regions, bare remote wording,
+near/exclusion-only and otherwise ambiguous text stay "unresolved".
+
 Workplace geography, work mode and remote (Denmark) eligibility stay separate
 facts: a Danish workplace is never read as remote eligibility, and remote
 eligibility is classified only from explicit restriction evidence
@@ -31,18 +49,25 @@ eligibility is classified only from explicit restriction evidence
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from roleradar.config import SourceConfig
 
 __all__ = [
+    "NON_DENMARK_TOKENS",
     "WORKPLACE_GEOGRAPHY_KINDS",
     "WORKPLACE_LOCATION_KINDS",
+    "PlaceVerdict",
+    "Verdict",
     "WorkplaceAssessment",
     "assess_workplace",
+    "explicit_non_denmark_geography",
+    "place_verdict",
     "workplace_sources_from_config",
 ]
 
@@ -59,10 +84,454 @@ WORKPLACE_LOCATION_KINDS = frozenset(
 WORKPLACE_GEOGRAPHY_KINDS = frozenset({"lever", "ashby"})
 
 # Wording that names no workplace at all (bare remote / broad region tokens).
+# Matched on the folded text, so the tokens are folded the same way.
+_NON_WORKPLACE_TOKENS = (
+    "remote",
+    "worldwide",
+    "anywhere",
+    "global",
+    "work from home",
+    "wfh",
+    "europe",
+    "emea",
+    "eea",
+    "eu",
+    "hovedstaden",
+    "sjælland",
+    "zealand",
+    "scandinavia",
+    "nordics",
+    "fyn",
+    "jylland",
+    "jutland",
+)
+# Explicit non-Denmark geography tokens (English + Danish names, major cities
+# outside Denmark and the US states), matched on word boundaries so e.g.
+# "Polen" inside a longer Danish word or "uk" inside "Duke" never matches.
+# Deliberately conservative: anything not listed here is unresolved, not a
+# mismatch. Shared with the live read-side check (roleradar.live.geo).
+NON_DENMARK_TOKENS = (
+    "sweden",
+    "sverige",
+    "norway",
+    "norge",
+    "finland",
+    "germany",
+    "tyskland",
+    "poland",
+    "polen",
+    "france",
+    "frankrig",
+    "spain",
+    "spanien",
+    "italy",
+    "italien",
+    "netherlands",
+    "holland",
+    "belgium",
+    "belgien",
+    "austria",
+    "østrig",
+    "switzerland",
+    "schweiz",
+    "united kingdom",
+    "great britain",
+    "england",
+    "scotland",
+    "wales",
+    "ireland",
+    "estonia",
+    "estland",
+    "latvia",
+    "lettland",
+    "lithuania",
+    "litauen",
+    "czech republic",
+    "tjekkiet",
+    "hungary",
+    "ungarn",
+    "romania",
+    "rumænien",
+    "bulgaria",
+    "bulgarien",
+    "greece",
+    "grækenland",
+    "portugal",
+    "croatia",
+    "kroatien",
+    "serbia",
+    "ukraine",
+    "usa",
+    "u.s.",
+    "united states",
+    "canada",
+    "australia",
+    "new zealand",
+    "india",
+    "china",
+    "japan",
+    "singapore",
+    "uk",
+    "stockholm",
+    "oslo",
+    "helsinki",
+    "berlin",
+    "hamburg",
+    "münchen",
+    "warsaw",
+    "warszawa",
+    "krakow",
+    "prague",
+    "praha",
+    "vienna",
+    "wien",
+    "amsterdam",
+    "rotterdam",
+    "brussels",
+    "bruxelles",
+    "zurich",
+    "zürich",
+    "geneva",
+    "london",
+    "paris",
+    "madrid",
+    "barcelona",
+    "milan",
+    "rome",
+    "dublin",
+    "lisbon",
+    "athens",
+    "athen",
+    "zagreb",
+    "belgrade",
+    "bucharest",
+    "sofia",
+    "toronto",
+    "vancouver",
+    "new york",
+    "san francisco",
+    "boston",
+    "seattle",
+    "austin",
+    # US states (word-boundary matched, so "New Copenhagen, Alaska" is an
+    # explicit non-Denmark locality).
+    "alabama",
+    "alaska",
+    "arizona",
+    "arkansas",
+    "california",
+    "colorado",
+    "connecticut",
+    "delaware",
+    "florida",
+    "georgia",
+    "hawaii",
+    "idaho",
+    "illinois",
+    "indiana",
+    "iowa",
+    "kansas",
+    "kentucky",
+    "louisiana",
+    "maine",
+    "maryland",
+    "massachusetts",
+    "michigan",
+    "minnesota",
+    "mississippi",
+    "missouri",
+    "montana",
+    "nebraska",
+    "nevada",
+    "new hampshire",
+    "new jersey",
+    "new mexico",
+    "north carolina",
+    "north dakota",
+    "ohio",
+    "oklahoma",
+    "oregon",
+    "pennsylvania",
+    "rhode island",
+    "south carolina",
+    "south dakota",
+    "tennessee",
+    "texas",
+    "utah",
+    "vermont",
+    "virginia",
+    "washington",
+    "west virginia",
+    "wisconsin",
+    "wyoming",
+    "district of columbia",
+)
+
+
+def _fold_token(text: str) -> str:
+    """Normalize one token/phrase for matching: NFKD, strip combining marks
+    (å→a; æ/ø have no decomposition and fold to themselves), casefold,
+    collapse whitespace. Hyphens are preserved — they are word-continuation
+    characters, not separators."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", stripped).strip().casefold()
+
+
+def _fold(text: str) -> str:
+    """Normalize a place text for matching (see `_fold_token`); en/em dashes
+    become plain hyphens first so they behave as word-continuation too."""
+    return _fold_token(re.sub(r"[\u2013\u2014]", "-", text))
+
+
 _NON_WORKPLACE_TOKEN = re.compile(
-    r"\b(?:remote|worldwide|anywhere|global|work\s+from\s+home|wfh|europe|emea|eea|eu)\b",
+    r"(?<![\w-])(?:"
+    + "|".join(re.escape(_fold_token(t)) for t in _NON_WORKPLACE_TOKENS)
+    + r")(?![\w-])"
+)
+# The lookarounds wrap the WHOLE grouped alternation so short tokens ("uk",
+# "usa", "oslo", ...) never match inside unrelated words ("Duke", "Medusa").
+_NON_DENMARK_RE = re.compile(
+    r"(?<![\w-])(?:"
+    + "|".join(re.escape(_fold_token(t)) for t in NON_DENMARK_TOKENS)
+    + r")(?![\w-])"
+)
+
+# Near/exclusion phrasing: a component containing any of these cannot qualify
+# a municipality match ("near Copenhagen", "bortset fra København").
+_QUALIFIER_PHRASE = re.compile(
+    r"(?<![\w-])(?:near|nær|omkring|around|outside|not|excluding|excluded|excludes|"
+    r"undtagen|ekskl\w*|bortset\s+fra|ikke|except|apart\s+from)(?![\w-])",
     re.IGNORECASE,
 )
+# Broad qualifiers directly attached to a municipality match ("Greater
+# Copenhagen", "Copenhagen area") make the component ambiguous, not in-area.
+_PREFIX_QUALIFIER = frozenset(
+    {"greater", "større", "stor", "metro", "metropolitan", "storkøbenhavn", "approx", "ca"}
+)
+_SUFFIX_QUALIFIER = frozenset({"area", "region", "omegn", "surroundings", "metropolitan", "wide"})
+
+# Explicitly supported spellings of a configured municipality (matched both
+# directions, before Unicode folding, so "København" ↔ "Copenhagen").
+_SPELLING_ALIASES: dict[str, tuple[str, ...]] = {
+    "københavn": ("copenhagen",),
+    "copenhagen": ("københavn",),
+    "århus": ("aarhus",),
+    "aarhus": ("århus",),
+    "lyngby-taarbæk": ("kongens lyngby",),
+    "kongens lyngby": ("lyngby-taarbæk",),
+}
+
+# Alternative-place separators: a slash/semicolon/plus/newline or the words
+# "or"/"eller"/"alternative"/"also possible" split one workplace text into
+# independent alternative components ("Copenhagen / Stockholm",
+# "Stockholm (alternative: Lyngby)"). Commas split a component into address
+# segments but carry hierarchy: a segment naming an explicit non-Denmark
+# geography taints the segments before it ("New Copenhagen, Alaska" is one
+# place in Alaska, not "New Copenhagen" plus "Alaska").
+_ALTERNATIVE_SPLIT = re.compile(
+    r"\s*[/;+\n]\s*|\s*\b(?:or|eller|alternative|alternatively|also\s+possible|også(?:\s+mulig)?)\b\s*",
+    re.IGNORECASE,
+)
+
+
+def _municipality_forms(municipality: str) -> tuple[str, ...]:
+    """All normalized spellings accepted for one configured municipality:
+    the folded name, its hyphen-as-space variant, and explicitly supported
+    spellings (aliases)."""
+    folded = _fold(municipality)
+    forms = {folded, _fold(municipality.replace("-", " "))}
+    for alias in _SPELLING_ALIASES.get(municipality.strip().casefold(), ()):
+        forms.add(_fold(alias))
+        forms.add(_fold(alias.replace("-", " ")))
+    return tuple(sorted(forms))
+
+
+def explicit_non_denmark_geography(text: str | None) -> bool:
+    """True only when the text explicitly names a non-Denmark geography
+    (word-bounded). Bare `Remote`/`Worldwide`/`Europe`, regional hits and
+    unrecognized text are NOT mismatches (unknown beats unsupported)."""
+    if not text:
+        return False
+    return _NON_DENMARK_RE.search(_fold(text)) is not None
+
+
+# The three possible workplace/area verdicts.
+Verdict = Literal["in_area", "outside_area", "unresolved"]
+
+
+@dataclass(frozen=True)
+class PlaceVerdict:
+    """The area verdict for ONE workplace text: "in_area" (a place component
+    matches a configured municipality or a supported spelling),
+    "outside_area" (supported place evidence establishes a locality outside
+    the configured area) or "unresolved" (no supported place evidence, or only
+    broad/near/ambiguous wording)."""
+
+    verdict: Verdict
+    municipality: str | None = None
+    detail: str = ""
+
+
+@lru_cache(maxsize=16)
+def _municipality_patterns_cached(
+    municipalities: tuple[str, ...],
+) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
+    """Precompiled (municipality, folded form, pattern) triples for one verdict
+    computation, ordered so the municipalities' own folded forms match first
+    (so "København K" records "København"), then explicitly supported spelling
+    aliases (so "Copenhagen" also matches a "København" entry)."""
+    out: list[tuple[str, str, re.Pattern[str]]] = []
+    aliases: list[tuple[str, str, re.Pattern[str]]] = []
+    for municipality in municipalities:
+        folded = _fold(municipality)
+        for form in (folded, _fold(municipality.replace("-", " "))):
+            out.append(
+                (municipality, form, re.compile(r"(?<![\w-])" + re.escape(form) + r"(?![\w-])"))
+            )
+        for alias in _SPELLING_ALIASES.get(municipality.strip().casefold(), ()):
+            for form in (_fold(alias), _fold(alias.replace("-", " "))):
+                aliases.append(
+                    (municipality, form, re.compile(r"(?<![\w-])" + re.escape(form) + r"(?![\w-])"))
+                )
+    return tuple(out) + tuple(aliases)
+
+
+def _municipality_patterns(
+    municipalities: Sequence[str],
+) -> tuple[tuple[str, str, re.Pattern[str]], ...]:
+    """Cached precompiled patterns for one verdict computation (the area list
+    is small and changes rarely, so the cache is bounded and keyed by it)."""
+    return _municipality_patterns_cached(tuple(municipalities))
+
+
+# Danish district suffixes that may follow a municipality name as a separate
+# token ("København K") without making the match partial. "ø" is the folded
+# Danish Ø suffix (NFKD does not decompose it, so it stays "ø"); "o" accepts
+# the ASCII spelling of the same suffix.
+_DISTRICT_SUFFIX = frozenset({"k", "s", "n", "e", "v", "o", "ø", "c", "nv", "ne", "sv", "se"})
+
+
+def _segment_matches(
+    segment: str, patterns: Sequence[tuple[str, str, re.Pattern[str]]]
+) -> list[tuple[str, str, re.Match[str]]]:
+    """All (municipality, form, match) whose phrase occurs in the segment on
+    token edges, skipping matches with a broad qualifier attached ("Greater
+    Copenhagen", "Copenhagen area"). Near/exclusion phrases and contradictory
+    geography are handled by the caller (they taint, not silently disqualify
+    a full place name like "Berlin, Germany" under a configured "Berlin")."""
+    out: list[tuple[str, str, re.Match[str]]] = []
+    for municipality, form, pattern in patterns:
+        for match in pattern.finditer(segment):
+            before = segment[: match.start()].rstrip(" ,;:-()[]")
+            after = segment[match.end() :].lstrip(" ,;:-()[]")
+            prev_word = re.search(r"([\w-]+)$", before)
+            next_word = re.match(r"([\w-]+)", after)
+            prev = prev_word.group(1).casefold() if prev_word else ""
+            nxt = next_word.group(1).casefold() if next_word else ""
+            if prev in _PREFIX_QUALIFIER or nxt in _SUFFIX_QUALIFIER:
+                continue
+            out.append((municipality, form, match))
+    return out
+
+
+def _match_is_place_name(segment: str, match: re.Match[str]) -> bool:
+    """True when the match IS the segment's whole place name (modulo
+    punctuation and an optional Danish district suffix) — "Berlin" in
+    "berlin" is the place name, while "copenhagen" in "new copenhagen" is only
+    part of a different place name."""
+    remainder = (segment[: match.start()] + " " + segment[match.end() :]).strip(" ,;:-()[]")
+    tokens = [t for t in re.findall(r"[\w-]+", remainder) if t not in _DISTRICT_SUFFIX]
+    return not tokens
+
+
+def _segment_is_bare(segment: str) -> bool:
+    """True when the segment carries only bare remote/broad-region wording."""
+    return not _NON_WORKPLACE_TOKEN.sub(" ", segment).strip(" ,;:-()[]")
+
+
+# Country-level wording: naming only the country supplies no locality, so it
+# can never establish an outside-area workplace ("near Copenhagen, Denmark"
+# stays unresolved — unknown beats unsupported).
+_COUNTRY_ONLY_RE = re.compile(r"(?<![\w-])(?:denmark|danmark|dk)(?![\w-])")
+
+
+def _segment_is_country_only(segment: str) -> bool:
+    """True when the segment carries only country-level wording ("Denmark")."""
+    return bool(_COUNTRY_ONLY_RE.search(segment)) and not _COUNTRY_ONLY_RE.sub(" ", segment).strip(
+        " ,;:-()[]"
+    )
+
+
+def place_verdict(text: str | None, municipalities: Sequence[str]) -> PlaceVerdict:
+    """The shared conservative area verdict for one workplace text (M05A).
+
+    Alternative place components are assessed independently (OR): one
+    qualifying segment makes the text in-area ("Copenhagen / Stockholm",
+    "Stockholm (alternative: Lyngby)"). Within one component, comma-separated
+    segments carry address hierarchy: a segment naming an explicit
+    non-Denmark geography taints partial matches ("New Copenhagen, Alaska"
+    cannot qualify on "Copenhagen"), while a full place-name match still
+    qualifies ("Berlin, Germany" under a configured "Berlin"). When nothing
+    qualifies, supported place evidence that establishes a locality outside
+    the configured area is "outside_area"; bare remote/broad-region wording,
+    near/exclusion-only and broad-qualified segments stay "unresolved", as
+    does a remaining address hierarchy that supplies only a country
+    ("near Copenhagen, Denmark" names no locality).
+    """
+    if not text or not text.strip():
+        return PlaceVerdict("unresolved", detail="no workplace text")
+    folded = _fold(text)
+    components = [c for c in _ALTERNATIVE_SPLIT.split(folded) if c.strip()]
+    patterns = _municipality_patterns(municipalities)
+    all_patterns = tuple(pattern for _, _, pattern in patterns)
+    outside_detail: str | None = None
+    for component in components:
+        segments = [s for s in component.split(",") if s.strip()]
+        if not segments:
+            continue
+        any_contradictory = any(
+            _NON_DENMARK_RE.search(seg) for seg in segments if not _segment_is_bare(seg)
+        )
+        for segment in segments:
+            if _segment_is_bare(segment):
+                continue
+            if _QUALIFIER_PHRASE.search(segment):
+                continue  # near/exclusion phrasing cannot qualify
+            for municipality, form, match in _segment_matches(segment, patterns):
+                if any_contradictory and not _match_is_place_name(segment, match):
+                    # A different locality carries this token ("New
+                    # Copenhagen, Alaska"): the token alone cannot qualify.
+                    continue
+                return PlaceVerdict(
+                    "in_area",
+                    municipality=municipality,
+                    detail=f'place component match "{form}" (municipality "{municipality}")',
+                )
+        for segment in segments:
+            if _segment_is_bare(segment):
+                continue
+            if _segment_is_country_only(segment):
+                # A country suffix alone names no locality: it neither
+                # qualifies the component nor establishes an outside-area
+                # workplace ("near Copenhagen, Denmark" stays unresolved).
+                continue
+            token = _NON_DENMARK_RE.search(segment)
+            if token:
+                outside_detail = f'explicit non-Denmark geography "{token.group(0)}"'
+                break
+            if _QUALIFIER_PHRASE.search(segment) or any(
+                pattern.search(segment) for pattern in all_patterns
+            ):
+                # A municipality appears only behind a near/exclusion or broad
+                # qualifier: ambiguous, cannot qualify and does not establish
+                # an outside-area workplace either.
+                continue
+            outside_detail = "supported place evidence matches no configured area entry"
+            break
+    if outside_detail is not None:
+        return PlaceVerdict("outside_area", detail=outside_detail)
+    return PlaceVerdict("unresolved", detail="no supported place evidence in the text")
 
 
 @dataclass(frozen=True)
@@ -76,7 +545,7 @@ class WorkplaceAssessment:
     matched workplace field and its source.
     """
 
-    verdict: str
+    verdict: Verdict
     municipality: str | None = None
     field: str | None = None
     source_key: str | None = None
@@ -84,8 +553,9 @@ class WorkplaceAssessment:
 
 
 def _is_workplace_text(text: str) -> bool:
-    """True when the text carries more than bare remote/broad-region wording."""
-    return bool(_NON_WORKPLACE_TOKEN.sub(" ", text).strip(" ,;:-()[]"))
+    """True when the text carries more than bare remote/broad-region wording
+    (checked on the folded text, so Danish broad-region tokens fold too)."""
+    return bool(_NON_WORKPLACE_TOKEN.sub(" ", _fold(text)).strip(" ,;:-()[]"))
 
 
 def _source_of(provenance: dict[str, object] | None, field: str) -> str | None:
@@ -147,32 +617,45 @@ def assess_workplace(
         else:
             detail = "no workplace evidence at all"
         return WorkplaceAssessment("unresolved", evidence=f"workplace unresolved — {detail}")
-    lowered = [(f, t.lower(), s) for f, t, s in workplace_texts]
-    for m in municipalities:
-        for field, text, src in lowered:
-            if m.lower() in text:
-                src_note = f", source {src}" if src else ""
-                matched_text = next(t for f, t, s in workplace_texts if f == field and s == src)
-                return WorkplaceAssessment(
-                    "in_area",
-                    municipality=m,
-                    field=field,
-                    source_key=src,
-                    evidence=(
-                        f'workplace match "{m}" in field {field}{src_note} (text "{matched_text}")'
-                    ),
-                )
-    fields = ", ".join(sorted({f for f, _, _ in workplace_texts}))
-    srcs = ", ".join(sorted({s for _, _, s in workplace_texts if s}))
+    # M05A: one shared conservative place verdict per candidate text; the
+    # first in-area candidate wins, then the first outside-area candidate,
+    # otherwise the workplace stays unresolved.
+    outside: tuple[str, str, str | None, PlaceVerdict] | None = None
+    verdicts: list[tuple[str, str, PlaceVerdict]] = []
+    for field, text, src in workplace_texts:
+        verdict = place_verdict(text, municipalities)
+        verdicts.append((field, text, verdict))
+        if verdict.verdict == "in_area":
+            src_note = f", source {src}" if src else ""
+            return WorkplaceAssessment(
+                "in_area",
+                municipality=verdict.municipality,
+                field=field,
+                source_key=src,
+                evidence=(
+                    f'workplace match "{verdict.municipality}" in field {field}{src_note} '
+                    f'({verdict.detail}; text "{text}")'
+                ),
+            )
+        if verdict.verdict == "outside_area" and outside is None:
+            outside = (field, text, src, verdict)
+    if outside is not None:
+        field, text, src, verdict = outside
+        fields = ", ".join(sorted({f for f, _, _ in workplace_texts}))
+        srcs = ", ".join(sorted({s for _, _, s in workplace_texts if s}))
+        return WorkplaceAssessment(
+            "outside_area",
+            field=field,
+            source_key=src,
+            evidence=(
+                f"supported workplace evidence present (field(s) {fields}"
+                + (f", source(s) {srcs}" if srcs else "")
+                + f') establishes no configured area entry ({verdict.detail}; text "{text}")'
+            ),
+        )
+    details = "; ".join(f"{field}: {verdict.detail}" for field, _text, verdict in verdicts)
     return WorkplaceAssessment(
-        "outside_area",
-        field=workplace_texts[0][0],
-        source_key=workplace_texts[0][2],
-        evidence=(
-            f"supported workplace evidence present (field(s) {fields}"
-            + (f", source(s) {srcs}" if srcs else "")
-            + ") but no configured area entry matches"
-        ),
+        "unresolved", evidence=f"workplace unresolved — no qualifying place component ({details})"
     )
 
 

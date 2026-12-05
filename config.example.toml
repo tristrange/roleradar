@@ -546,11 +546,16 @@ profile_path = "profile.toml"
 
 # ---------------------------------------------------------------------------
 # Read-side Copenhagen-area workplace definition for the local dashboard view
-# (`GET /jobs?view=local`). Matching is a case-insensitive substring over the
-# raw location/geography evidence of a vacancy, so both English and Danish
-# spellings are listed. This list is independent of the acquisition scopes
-# below: provider filters are discovery signals, not eligibility. "Denmark" is
-# deliberately not an entry — the local view is the Copenhagen area. Unresolved
+# (`GET /jobs?view=local`). M05A: matching compares whole place components of
+# the supported workplace evidence against a configured entry (or an
+# explicitly supported spelling) on token edges after case/Unicode/delimiter
+# normalization — never a raw substring, so a street name ("Lyngbyvej 20,
+# Aarhus"), a different locality ("New Copenhagen, Alaska"), near/exclusion
+# phrasing or a broad region never qualify. Both English and Danish spellings
+# are listed. This list is independent of the acquisition scopes below:
+# provider filters are discovery signals, not eligibility. "Denmark" is
+# deliberately not an entry — the local view is the Copenhagen area. Supported
+# outside-area workplaces are reported as outside the area; unresolved
 # locations do not match and stay inspectable in the all view.
 # ---------------------------------------------------------------------------
 [area]

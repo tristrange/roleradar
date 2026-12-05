@@ -1,4 +1,4 @@
-import type { Availability, DenmarkEligibility, Job, Relevance, WorkMode } from "./types";
+import type { Availability, DenmarkEligibility, Job, Relevance, WorkMode, WorkplaceVerdict } from "./types";
 
 /** Format an ISO instant as a compact UTC stamp. */
 export function formatDateTime(iso: string): string {
@@ -64,19 +64,33 @@ export function firstDiscoveredAt(job: Job): string {
 }
 
 /**
- * Mirror of the backend's read-side area match: case-insensitive literal
- * substring of the raw location/geography evidence against any configured
- * area entry. Used only to label rows honestly ("outside area" vs
- * "unresolved"); the backend remains the source of truth for filtering.
+ * M05A: the workplace verdict comes from the backend's shared place matcher
+ * (job.workplace) — there is deliberately no frontend area guess anymore.
+ * Returns a short badge label for rows whose supported workplace evidence is
+ * definitely outside the configured area.
  */
-export function locationMatchesArea(
-  job: Pick<Job, "location_text" | "geography_text">,
-  areaMunicipalities: readonly string[],
-): boolean {
-  const haystacks = [job.location_text ?? "", job.geography_text ?? ""];
-  return areaMunicipalities.some((m) =>
-    haystacks.some((h) => h.toLowerCase().includes(m.toLowerCase())),
-  );
+export function workplaceBadge(
+  job: Pick<Job, "workplace" | "work_mode">,
+): { label: string; title: string } | null {
+  const w = job.workplace;
+  if (!w) return null;
+  if (w.verdict === "outside_area" && job.work_mode !== "remote") {
+    return { label: "outside area", title: w.evidence || "Supported workplace evidence outside the configured area" };
+  }
+  return null;
+}
+
+/** Human-readable one-line workplace verdict for the detail view. */
+export function workplaceLabel(w: WorkplaceVerdict | null): string {
+  if (!w) return "unknown";
+  switch (w.verdict) {
+    case "in_area":
+      return `in area (${w.municipality ?? "configured area"})`;
+    case "outside_area":
+      return "outside area";
+    default:
+      return "unresolved";
+  }
 }
 
 /**

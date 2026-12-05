@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from roleradar.catalog.workplace import place_verdict
 from roleradar.domain import DenmarkEligibility
 
 if TYPE_CHECKING:
@@ -78,18 +79,18 @@ def area_match_hit(
     geography_text: str | None,
     municipalities: list[str] | tuple[str, ...],
 ) -> str | None:
-    """The configured area entry that matches the raw location/geography
-    evidence (case-insensitive literal substring), or None.
-
-    Shared by the API's local-view filter and the M06A geography
-    classification so both always agree on what counts as "in area" and on
-    which entry matched (used in explanations).
+    """The configured area entry that matches the location/geography evidence,
+    or None. Delegates to the shared conservative place matcher in
+    `roleradar.catalog.workplace.place_verdict` (M05A) so the local-view
+    filter, the M06A geography classification and the live read-side check
+    all agree on what counts as "in area" and on which entry matched.
     """
-    haystacks = [location_text or "", geography_text or ""]
-    lowered = [h.lower() for h in haystacks]
-    for m in municipalities:
-        if any(m.lower() in h for h in lowered):
-            return m
+    for text in (location_text, geography_text):
+        if not text:
+            continue
+        verdict = place_verdict(text, municipalities)
+        if verdict.verdict == "in_area":
+            return verdict.municipality
     return None
 
 
