@@ -183,9 +183,15 @@ export function DiscoveryView({
             href="#"
             onClick={(e) => {
               e.preventDefault();
-              // Keep the current geographic scope explicitly; only the
-              // destination and the order default change.
-              update({ dest: null, order: null, view: view === "all" ? null : view });
+              // Keep the current geographic scope explicitly; the order change
+              // alters the result set, so pagination and any selection reset.
+              update({
+                dest: null,
+                order: null,
+                view: view === "all" ? null : view,
+                page: null,
+                job: null,
+              });
             }}
           >
             Browse the same scope newest-first

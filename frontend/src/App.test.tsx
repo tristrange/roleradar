@@ -763,6 +763,22 @@ describe("For You", () => {
     // Newest-first again: id 25 leads.
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
   });
+
+  it("resets page and selection when using the newest-first Browse shortcut from page two", async () => {
+    // Codex review: changing the order alters the result set, so the
+    // shortcut must not carry a stale page into newest-first Browse.
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&page=2");
+    render(<App />);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    await userEvent.click(
+      await screen.findByRole("link", { name: /Browse the same scope newest-first/ }),
+    );
+    await waitFor(() => expect(window.location.search).toBe("?view=combined"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=0"));
+    expect(jobsCalls(calls).at(-1)).not.toContain("order=");
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument(); // page 1, newest
+  });
 });
 
 describe("Detail modal", () => {
