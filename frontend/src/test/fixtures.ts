@@ -10,6 +10,7 @@ import type {
   Relevance,
   SourceHealthList,
   WorkMode,
+  WorkplaceVerdict,
 } from "../types";
 
 export const AREA = ["Copenhagen", "København"];
@@ -48,6 +49,41 @@ function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occ
   };
 }
 
+/**
+ * Synthetic workplace verdict mirroring the backend's shared place matcher
+ * for the fixture locations (the mock API serves these; the real verdict comes
+ * from the server).
+ */
+function workplaceFor(location: string | null, geography: string | null): WorkplaceVerdict {
+  const text = `${location ?? ""} ${geography ?? ""}`.toLowerCase();
+  if (text.includes("berlin")) {
+    return {
+      verdict: "outside_area",
+      municipality: null,
+      field: "location_text",
+      source_key: "freehire",
+      evidence: 'supported workplace evidence present (field(s) location_text) establishes no configured area entry (text "Berlin, Germany")',
+    };
+  }
+  if (text.includes("copenhagen") || text.includes("københavn")) {
+    const municipality = text.includes("københavn") ? "København" : "Copenhagen";
+    return {
+      verdict: "in_area",
+      municipality,
+      field: "location_text",
+      source_key: "freehire",
+      evidence: `workplace match "${municipality}" in field location_text, source freehire`,
+    };
+  }
+  return {
+    verdict: "unresolved",
+    municipality: null,
+    field: null,
+    source_key: null,
+    evidence: "workplace unresolved — no qualifying place component",
+  };
+}
+
 function job(partial: Partial<Job> & { id: number; title: string }): Job {
   const occ = occurrence({ external_id: `fh-${partial.id}` });
   return {
@@ -70,6 +106,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     availability: partial.availability ?? ACTIVE_AVAILABILITY,
     relevance: null,
     ...partial,
+    workplace: partial.workplace ?? workplaceFor(partial.location_text ?? null, partial.geography_text ?? null),
     occurrences: partial.occurrences ?? [occ],
   };
 }
@@ -77,7 +114,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
 // --- M06A synthetic relevance explanations (shapes mirror the API) ----------
 
 export const RELEVANCE_STRONG: Relevance = {
-  rules_version: "m06a.6-2026-12-05",
+  rules_version: "m06a.7-2026-12-05",
   profile_version: 1,
   profile_source: "file",
   order: "relevance",
@@ -341,10 +378,8 @@ export const RUNS: IngestionRunList = {
   total: 1,
 };
 
-function matchesArea(j: Job): boolean {
-  const text = `${j.location_text ?? ""} ${j.geography_text ?? ""}`.toLowerCase();
-  return AREA.some((m) => text.includes(m.toLowerCase()));
-}
+// M05A: the mock local view uses the server-provided workplace verdict, like
+// the real frontend (no raw-text area guess).
 
 /** Miniature of the backend /jobs filter semantics, for the mock API. */
 export const SOURCES: SourceHealthList = {
@@ -436,7 +471,7 @@ export function queryJobs(search: URLSearchParams): JobList {
   const view = search.get("view");
   if (view === "local")
     items = items.filter(
-      (j) => ["onsite", "hybrid", "unknown"].includes(j.work_mode) && matchesArea(j),
+      (j) => ["onsite", "hybrid", "unknown"].includes(j.work_mode) && j.workplace?.verdict === "in_area",
     );
   if (view === "remote")
     items = items.filter(

@@ -70,7 +70,10 @@ export default function App() {
   const runs = useFetch(() => fetchRuns(10), []);
   const sources = useFetch(fetchSources, []);
   const detail = useFetch(
-    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId, order, availability)),
+    // M05A: the detail opened from a list row uses presentation=list, carrying
+    // the originating order and availability so list and detail agree.
+    () =>
+      jobId === null ? Promise.resolve(null) : fetchJob(jobId, order, availability, "list"),
     [jobId, order, availability],
   );
 
@@ -84,25 +87,33 @@ export default function App() {
   // M06A: relevance ordering is opt-in and resets pagination like other filters.
   const setOrder = (o: Order) => update({ order: o === "relevance" ? "relevance" : null, page: null });
 
+  // M05A: the note explains the SCOPE only; the count next to the list is the
+  // active query's /jobs.total ("N in view"). Catalog-wide discovery totals
+  // are shown only explicitly labelled as unfiltered, never as counts of this
+  // filtered list.
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
-        `${summary.data.local_discoverable_in_area + summary.data.local_discoverable_in_area_mode_unknown} in-area roles shown here ` +
-        `(${summary.data.local_discoverable_in_area_mode_unknown} with unknown work mode); ` +
-        `${summary.data.local_discoverable_outside_area} with a supported workplace outside the area and ` +
-        `${summary.data.local_discoverable_unresolved} without workplace evidence — inspect them in the All view.`
+        `the Local view shows only vacancies with a supported in-area workplace ` +
+        `(unknown work mode is labelled “Mode unknown”). Catalog-wide, unfiltered normal-discovery ` +
+        `totals (not this filtered list): ` +
+        `${summary.data.local_discoverable_in_area + summary.data.local_discoverable_in_area_mode_unknown} in-area ` +
+        `(${summary.data.local_discoverable_in_area_mode_unknown} with unknown work mode), ` +
+        `${summary.data.local_discoverable_outside_area} with a supported workplace outside the area, ` +
+        `${summary.data.local_discoverable_unresolved} without workplace evidence — inspect those in the All view.`
       : null;
 
   const inspectNote =
     availability === "inspect" && jobs.data
       ? `Inspection mode: ${jobs.data.total} retained entries shown with availability labels ` +
-        `(the normal discovery feed has ${summary.data?.discoverable_vacancies ?? "?"} discoverable).`
+        `(catalog-wide, unfiltered: the normal discovery feed has ${summary.data?.discoverable_vacancies ?? "?"} discoverable).`
       : null;
 
   const ineligible = summary.data?.by_eligibility.ineligible ?? 0;
   const remoteNote =
     view === "remote" && ineligible > 0
-      ? `${ineligible} vacancies classified not Denmark-eligible (explicit source restrictions) are excluded from this view — inspect them in the All view.`
+      ? `Catalog-wide (unfiltered inventory): ${ineligible} vacancies classified not Denmark-eligible ` +
+        `(explicit source restrictions) are excluded from this view — inspect them in the All view.`
       : null;
 
   return (
@@ -165,7 +176,6 @@ export default function App() {
             <JobTable
               jobs={jobs.data.items}
               onSelect={(id) => update({ job: String(id) })}
-              areaMunicipalities={summary.data?.area_municipalities ?? []}
             />
             <Pagination
               total={jobs.data.total}
@@ -186,7 +196,12 @@ export default function App() {
       </footer>
 
       {jobId !== null && (
-        <JobDetail jobId={jobId} state={detail} onClose={() => update({ job: null })} />
+        <JobDetail
+          jobId={jobId}
+          state={detail}
+          onClose={() => update({ job: null })}
+          onInspect={() => update({ inspect: "1" })}
+        />
       )}
     </div>
   );

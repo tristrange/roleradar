@@ -17,7 +17,14 @@ import type { CatalogSummary } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
 function installMockApi(
-  options: { failJobsOnce?: boolean; summary?: CatalogSummary; liveDisabled?: boolean } = {},
+  options: {
+    failJobsOnce?: boolean;
+    summary?: CatalogSummary;
+    liveDisabled?: boolean;
+    // M05A: answer the list-presentation detail with the 409
+    // not-in-discovery-feed state until availability=inspect is requested.
+    detail409?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
   let jobsFailed = false;
@@ -32,6 +39,25 @@ function installMockApi(
     if (url.startsWith("/sources")) return jsonResponse(SOURCES);
     if (url.startsWith("/jobs/")) {
       const id = Number(url.slice("/jobs/".length).split("?")[0]);
+      if (
+        options.detail409 &&
+        url.includes("presentation=list") &&
+        !url.includes("availability=inspect")
+      ) {
+        return jsonResponse(
+          {
+            detail: {
+              error: "not_in_discovery_feed",
+              message:
+                "This vacancy is not in the current discovery feed at this clock (no qualifying occurrence). Retained evidence may still be inspectable.",
+              inspect_path: `/jobs/${id}?availability=inspect`,
+              inspect_note:
+                "Open with availability=inspect (presentation=inspect) to see the retained evidence labelled with its scope and availability.",
+            },
+          },
+          409,
+        );
+      }
       const found = ALL_JOBS.find((j) => j.id === id);
       const body = found
         ? url.includes("order=relevance")
@@ -92,7 +118,7 @@ let liveSearchScript:
 // M06A.1 synthetic transient assessments attached to live rows (mirror the
 // API shape; never persisted).
 const LIVE_RELEVANCE_LOOKUP = {
-  rules_version: "m06a.6-2026-12-05",
+  rules_version: "m06a.7-2026-12-05",
   profile_version: 1,
   profile_source: "file",
   order: "relevance",
@@ -296,13 +322,16 @@ describe("App", () => {
     expect(screen.getByText("Data Engineer")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
     expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument(); // remote
-    // The honest area note is shown, distinguishing in-area (incl. unknown
-    // mode), supported outside-area and unresolved workplace evidence.
-    // The displayed total sums the onsite/hybrid and unknown-mode in-area
-    // counters (Codex P2): 2 + 1 = 3 in-area roles shown here.
-    expect(screen.getByText(/3 in-area roles shown here/)).toBeInTheDocument();
+    // M05A: the list count comes from the active query's /jobs.total only
+    // ("12 in view"); the area note explains the scope and labels the
+    // catalog-wide totals as unfiltered — never as counts of this list.
+    expect(screen.getByText("12 in view")).toBeInTheDocument();
+    expect(screen.getByText(/Catalog-wide, unfiltered normal-discovery totals/)).toBeInTheDocument();
+    expect(screen.getByText(/3 in-area/)).toBeInTheDocument();
     expect(screen.getByText(/1 with unknown work mode/)).toBeInTheDocument();
+    expect(screen.getByText(/outside the area/)).toBeInTheDocument();
     expect(screen.getByText(/without workplace evidence/)).toBeInTheDocument();
+    expect(screen.queryByText(/in-area roles shown here/)).not.toBeInTheDocument();
   });
 
   it("switches to the Remote view and marks eligibility as unverified", async () => {
@@ -380,7 +409,8 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: /Next/ }));
     const title = await screen.findByRole("button", { name: "Backend Engineer" });
     await userEvent.click(title);
-    await waitFor(() => expect(calls).toContain("/jobs/1"));
+    // M05A: the detail opened from a list row requests presentation=list.
+    await waitFor(() => expect(calls).toContain("/jobs/1?presentation=list"));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Example ApS");
     expect(dialog.textContent).toContain("Hybrid");
@@ -453,6 +483,74 @@ describe("App", () => {
     expect(screen.queryByText("outside area")).not.toBeInTheDocument();
   });
 
+  it("M05A: uses only the active query total for filtered and empty views", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    // Filtered local list: the tab count is the active /jobs.total.
+    await userEvent.click(screen.getByRole("button", { name: "Local" }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
+    expect(await screen.findByText("12 in view")).toBeInTheDocument();
+    // Zero matches: the count is 0 from the same active query, and no global
+    // or previous population count is presented as current.
+    await userEvent.type(screen.getByLabelText("Search text"), "zzz-no-match");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=zzz-no-match"));
+    expect(await screen.findByText("0 in view")).toBeInTheDocument();
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    // The area note still labels its catalog-wide numbers as unfiltered.
+    expect(screen.getByText(/not this filtered list/)).toBeInTheDocument();
+    // Inspection mode counts retained entries from its own /jobs.total (back
+    // in the unfiltered All view: 25 discoverable + 1 retained = 26).
+    await userEvent.clear(screen.getByLabelText("Search text"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=zzz"));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
+    expect(await screen.findByText(/26 retained entries/)).toBeInTheDocument();
+  });
+
+  it("M05A: requests the scoped detail (presentation=list with order) and shows the server workplace verdict", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
+    // The detail carries the originating order AND the list presentation.
+    await waitFor(() =>
+      expect(calls).toContain("/jobs/1?order=relevance&presentation=list"),
+    );
+    const dialog = await screen.findByRole("dialog");
+    // The workplace verdict comes from the backend, not a frontend text guess.
+    expect(within(dialog).getByText(/in area \(Copenhagen\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/via location_text, source freehire/)).toBeInTheDocument();
+  });
+
+  it("M05A: a list row that no longer qualifies shows the 409 state with a retained-inspection action", async () => {
+    const { calls } = installMockApi({ detail409: true });
+    render(<App />);
+    await screen.findByText("25 vacancies");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ })); // id 1 is on page 2
+    await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
+    await waitFor(() => expect(calls).toContain("/jobs/1?presentation=list"));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(/not in the current discovery feed/),
+    ).toBeInTheDocument();
+    const openInspect = within(dialog).getByRole("button", {
+      name: /Open retained inspection/,
+    });
+    await userEvent.click(openInspect);
+    // The originating availability scope is carried through: the UI switches
+    // to inspection and refetches the detail in that scope.
+    await waitFor(() => expect(window.location.search).toContain("inspect=1"));
+    await waitFor(() =>
+      expect(calls).toContain("/jobs/1?availability=inspect&presentation=list"),
+    );
+    const dialogAfter = await screen.findByRole("dialog");
+    expect(await within(dialogAfter).findByText(/Example ApS/)).toBeInTheDocument();
+  });
+
   it("enforces the API search length limit in the input and the pushed q", async () => {
     const { calls } = installMockApi();
     render(<App />);
@@ -477,7 +575,7 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: "Remote" }));
     await waitFor(() => expect(window.location.search).toContain("view=remote"));
     expect(
-      await screen.findByText(/3 vacancies classified not Denmark-eligible .* All view/),
+      await screen.findByText(/Catalog-wide \(unfiltered inventory\): 3 vacancies classified not Denmark-eligible .* All view/),
     ).toBeInTheDocument();
   });
 
@@ -553,7 +651,7 @@ describe("App", () => {
       await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
       await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
       await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
-      await waitFor(() => expect(calls).toContain("/jobs/1?order=relevance"));
+      await waitFor(() => expect(calls).toContain("/jobs/1?order=relevance&presentation=list"));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
       expect(within(dialog).getByText(/software/)).toBeInTheDocument();
@@ -679,7 +777,7 @@ describe("SourcesPanel", () => {
     it("M06A.1: sorts and filters live rows in place (returned/relevance, in-my-area) with zero extra calls", async () => {
       const { calls } = installMockApi();
       const rel = (sortKey: number[], geoValue: string, geoRank: number) => ({
-        rules_version: "m06a.6-2026-12-05",
+        rules_version: "m06a.7-2026-12-05",
         profile_version: 1,
         profile_source: "file",
         order: "relevance",

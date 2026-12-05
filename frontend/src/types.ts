@@ -25,6 +25,19 @@ export interface ProviderCredit {
   url: string;
 }
 
+/**
+ * M05A typed workplace verdict (roleradar.catalog.workplace) attached to every
+ * list and detail row by the backend — the frontend no longer guesses area
+ * membership from raw text.
+ */
+export interface WorkplaceVerdict {
+  verdict: "in_area" | "outside_area" | "unresolved";
+  municipality: string | null;
+  field: string | null;
+  source_key: string | null;
+  evidence: string;
+}
+
 export interface Occurrence {
   source: ProviderCredit;
   external_id: string;
@@ -94,6 +107,9 @@ export interface Job {
   denmark_eligibility: DenmarkEligibility;
   eligibility_evidence: Record<string, unknown> | null;
   geography_text: string | null;
+  // M05A: the typed workplace verdict of the presented projection (null only
+  // on a content-free handle). Shared by list and detail rows.
+  workplace: WorkplaceVerdict | null;
   published_at: string | null;
   // Precision of the canonical publication stamp: "day" means the source gave
   // a date without a time (not a precise midnight UTC instant).

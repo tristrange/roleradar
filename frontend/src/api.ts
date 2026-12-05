@@ -38,7 +38,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       const body: unknown = await resp.json();
       if (body && typeof body === "object" && "detail" in body) {
         const d = (body as { detail: unknown }).detail;
-        detail = typeof d === "string" ? d : JSON.stringify(d);
+        if (typeof d === "string") detail = d;
+        else if (d && typeof d === "object" && "message" in d) {
+          // Structured error (e.g. the 409 not-in-discovery-feed state): show
+          // the message and the retained-inspection note readably.
+          const o = d as { message?: unknown; inspect_note?: unknown };
+          detail = [o.message, o.inspect_note].filter((v) => typeof v === "string").join(" ");
+        } else {
+          detail = JSON.stringify(d);
+        }
       }
     } catch {
       // keep the status-line detail
@@ -83,12 +91,15 @@ export const fetchJob = (
   id: number,
   order: Order = "newest",
   availability: AvailabilityMode = "discoverable",
+  // M05A: "list" scopes the detail to the same projection the list row used.
+  presentation: "list" | "inspect" | null = null,
 ): Promise<Job> => {
-  // M06A.1: carry the list's availability scope so the detail relevance
-  // explanation is computed over the same population as the list.
+  // M06A.1/M05A: carry the list's order, availability scope and presentation
+  // so the detail reproduces the list row at the same clock.
   const p = new URLSearchParams();
   if (order === "relevance") p.set("order", "relevance");
   if (availability === "inspect") p.set("availability", "inspect");
+  if (presentation) p.set("presentation", presentation);
   const qs = p.toString();
   return getJson<Job>(`/jobs/${id}${qs ? `?${qs}` : ""}`);
 };

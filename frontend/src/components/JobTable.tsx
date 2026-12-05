@@ -6,22 +6,20 @@ import {
   firstDiscoveredAt,
   formatDateTime,
   formatPublished,
-  locationMatchesArea,
   relevanceTooltip,
   roleMatchClass,
   roleMatchLabel,
   workModeLabel,
+  workplaceBadge,
 } from "../format";
 import type { Job } from "../types";
 
 export function JobTable({
   jobs,
   onSelect,
-  areaMunicipalities = [],
 }: {
   jobs: Job[];
   onSelect: (id: number) => void;
-  areaMunicipalities?: readonly string[];
 }) {
   return (
     <table className="jobs">
@@ -82,14 +80,16 @@ export function JobTable({
             <td data-label="Employer">{job.employer_label ?? "—"}</td>
             <td data-label="Location">
               {job.location_text ?? "unresolved"}
-              {job.location_text != null &&
-                (job.work_mode === "onsite" || job.work_mode === "hybrid") &&
-                areaMunicipalities.length > 0 &&
-                !locationMatchesArea(job, areaMunicipalities) && (
-                  <span className="badge badge-unknown" title="Location evidence does not match the configured Copenhagen area">
-                    outside area
+              {/* M05A: the area badge uses the backend's typed workplace
+                  verdict (shared place matcher) — no raw-text guess here. */}
+              {(() => {
+                const badge = workplaceBadge(job);
+                return badge ? (
+                  <span className="badge badge-unknown" title={badge.title}>
+                    {badge.label}
                   </span>
-                )}
+                ) : null;
+              })()}
             </td>
             <td data-label="Mode">
               <span className={`badge badge-mode-${job.work_mode}`}>{workModeLabel(job.work_mode)}</span>

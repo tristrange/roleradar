@@ -345,11 +345,24 @@ blocks ALL ingest/scheduler requests):
 (`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and
 geography), `work_mode` (enum), `eligibility` (`eligible`/`ineligible`/
-`unknown`, M02C), `view` (`local` = onsite/hybrid with location evidence in
-the configured `[area]` municipality list, `remote` = remote AND not
+`unknown`, M02C), `view` (`local` = onsite/hybrid/unknown-mode with a SUPPORTED
+workplace matching the configured `[area]` municipality list through the
+shared conservative place matcher (M05A, `roleradar.catalog.workplace`:
+whole place components on token edges, never raw substrings — "Lyngbyvej 20,
+Aarhus" or "New Copenhagen, Alaska" never match; supported outside-area
+workplaces and unresolved locations stay out and are distinguishable via the
+per-row `workplace` verdict), `remote` = remote AND not
 classified ineligible by explicit source restrictions, `all`), plus
 `source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
+Every job row (list and detail) carries the typed `workplace` verdict
+(`in_area`/`outside_area`/`unresolved` with the contributing municipality,
+field and source). `GET /jobs/{id}` accepts an opt-in `presentation`
+(`list` = the same projection selection as the list row at this clock — a row
+that no longer qualifies answers 409 with an explicit retained-inspection
+path; `inspect` = all retention-visible evidence, labelled; omitted = the
+legacy detail inspection contract), carried together with `order` and
+`availability` by the dashboard.
 M03C: the normal discovery feed requires an eligible source link (absolute
 HTTP(S) listing/apply URL) on a qualifying occurrence — linkless vacancies
 leave the default feed and stay inspectable via `availability=inspect` and
