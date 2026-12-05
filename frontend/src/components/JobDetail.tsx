@@ -214,8 +214,10 @@ export function JobDetail({
         'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
       ),
     ).filter((el) => {
+      // A closed <details> hides its contents but NOT its own summary — the
+      // summary stays visible and tabbable and must remain in the cycle.
       const disclosure = el.closest("details");
-      return disclosure === null || disclosure.open;
+      return disclosure === null || disclosure.open || el.tagName === "SUMMARY";
     });
     if (focusable.length === 0) return;
     const first = focusable[0];

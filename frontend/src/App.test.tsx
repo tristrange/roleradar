@@ -812,12 +812,15 @@ describe("Detail modal", () => {
         ),
       ).filter((el) => {
         const disclosure = el.closest("details");
-        return disclosure === null || disclosure.open;
+        return disclosure === null || disclosure.open || el.tagName === "SUMMARY";
       });
     let focusable = focusableOf();
-    // Hidden disclosure contents (occurrence links) are not in the trap.
+    // Hidden disclosure contents (occurrence links) are not in the trap, but
+    // the closed disclosures' summaries stay tabbable.
     const hiddenLink = dialog.querySelector(".occurrence a");
     if (hiddenLink) expect(focusable).not.toContain(hiddenLink);
+    const closedSummary = [...dialog.querySelectorAll("details:not([open]) > summary")][0] as HTMLElement | undefined;
+    if (closedSummary) expect(focusable).toContain(closedSummary);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     act(() => {
