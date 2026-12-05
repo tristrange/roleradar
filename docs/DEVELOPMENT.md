@@ -241,10 +241,26 @@ Jobicy batch status verification runs INSIDE the source's own eligible
 ## Inspection dashboard (M02B)
 
 The `frontend/` directory is a minimal React + TypeScript + Vite app that
-browses the local catalog through the JSON API only (Local / Remote / All
-views, search, source and work-mode filters, pagination, job detail with
-attribution links, catalog/source counts, recent ingestion runs). It has no
-backend of its own and keeps the loopback-only boundary.
+browses the local catalog through the JSON API only. It has no backend of its
+own and keeps the loopback-only boundary.
+
+M05B turns it into a small app shell with four destinations on one root URL
+(the existing query-state model — no router): **Browse** is the bare URL (All
+scope, newest-first), **For You** (`?dest=foryou`) opens the Combined scope in
+relevance order (`order=relevance`), **Live search** (`?dest=live`) mounts the
+transient live lookup/search controls, and **Operations** (`?dest=ops`) shows
+catalog inventory, recent ingestion runs, source health, retention
+diagnostics, the configured area municipalities and the API/health links.
+The geographic scope (`view=all|local|remote|combined`), committed search
+(`q`), filters (`source`, `work_mode`, `inspect`), order, page and the selected
+vacancy (`job`) stay in the URL query, so old links keep working and
+Back/Forward restore the committed URL; a detail dialog is focus-managed
+(Escape/Close, inert background, focus restoration). Operational diagnostics
+(`/ingestion-runs`, `/sources`) are fetched ONLY while Operations is mounted —
+routine Browse/For You navigation requests just `/jobs` and `/catalog/summary`
+and never dispatches a live provider POST. The appearance control (System /
+Light / Dark) stores only the validated enum in `localStorage`
+(`roleradar:appearance`) and applies it as `data-appearance` on `<html>`.
 
 ```sh
 cd frontend
