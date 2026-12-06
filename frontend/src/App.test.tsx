@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { jobsPath } from "./api";
+import { formatDateTime } from "./format";
 import {
   ALL_JOBS,
   LISTING_ONLY_JOB,
@@ -494,7 +495,12 @@ describe("Browse discovery", () => {
     expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
     expect(screen.getByText("1–13 of 13 matching jobs")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
-    expect(screen.getByText(/Catalog-wide, unfiltered normal-discovery totals/)).toBeInTheDocument();
+    // M05D follow-up (M05C finding 3): routine discovery notes carry a concise
+    // scope explanation only — no global population counts (those live in
+    // Operations, asserted in the shell test above).
+    expect(screen.getByText(/this scope shows only vacancies with a supported in-area workplace/)).toBeInTheDocument();
+    expect(screen.queryByText(/Catalog-wide/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/unfiltered normal-discovery totals/)).not.toBeInTheDocument();
     // Remote.
     await userEvent.click(screen.getByRole("button", { name: "Remote" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=remote"));
@@ -627,7 +633,11 @@ describe("Browse discovery", () => {
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
     expect(await screen.findByText("Closed Platform Role")).toBeInTheDocument();
     expect(screen.getByText("listing closed")).toBeInTheDocument();
-    expect(screen.getByText(/Inspection mode: 28 retained entries/)).toBeInTheDocument();
+    // M05D follow-up (M05C finding 3): the inspect note explains the mode
+    // concisely without global population counts; the authoritative count is
+    // the active query's total below.
+    expect(screen.getByText(/Inspection mode: retained entries are shown with their availability labels/)).toBeInTheDocument();
+    expect(screen.queryByText(/catalog-wide, unfiltered/)).not.toBeInTheDocument();
     expect(screen.getByText("1–20 of 28 matching retained entries")).toBeInTheDocument();
     // The Filters control carries the active count.
     expect(screen.getByText("Filters (1)")).toBeInTheDocument();
@@ -755,15 +765,23 @@ describe("For You", () => {
     expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument();
   });
 
-  it("links to Browse in the same scope, newest first", async () => {
+  it("links to Browse in the same scope, newest first (explicit order=newest override)", async () => {
     const { calls } = installMockApi();
     render(<App />);
     await screen.findByText("Engineer Role 25");
     await goTo("For You");
     await screen.findByText(/personalized by your private profile/);
     await userEvent.click(screen.getByRole("link", { name: /Browse the same scope newest-first/ }));
-    await waitFor(() => expect(window.location.search).toBe("?view=combined"));
+    // M05D follow-up (M05C finding 2): the shortcut sets the EXPLICIT
+    // order=newest override — dropping `order` would fall back to the saved
+    // Browse preference, which may be relevance.
+    await waitFor(() => {
+      expect(window.location.search).toContain("view=combined");
+      expect(window.location.search).toContain("order=newest");
+    });
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
+    // The explicit order=newest lives in the URL (overriding any saved
+    // preference); the API request keeps the bare newest default.
     expect(jobsCalls(calls).at(-1)).not.toContain("order=");
     // Newest-first again: id 25 leads.
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
@@ -779,7 +797,10 @@ describe("For You", () => {
     await userEvent.click(
       await screen.findByRole("link", { name: /Browse the same scope newest-first/ }),
     );
-    await waitFor(() => expect(window.location.search).toBe("?view=combined"));
+    await waitFor(() => {
+      expect(window.location.search).toContain("view=combined");
+      expect(window.location.search).toContain("order=newest");
+    });
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=0"));
     expect(jobsCalls(calls).at(-1)).not.toContain("order=");
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument(); // page 1, newest
@@ -1046,9 +1067,9 @@ describe("M04E live lookup (Live search destination)", () => {
     expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
     expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
     expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
-    const liveItem = screen.getByText("Senior Backend Engineer (live)").closest(".live-item") as HTMLElement;
+    const liveItem = screen.getByText("Senior Backend Engineer (live)").closest(".live-row") as HTMLElement;
     expect(within(liveItem).getByText(/Copenhagen/)).toBeInTheDocument();
-    const listing = screen.getByRole("link", { name: "Original listing" });
+    const listing = screen.getByRole("link", { name: "Open original listing" });
     expect(listing).toHaveAttribute(
       "href",
       "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
@@ -1159,7 +1180,7 @@ describe("M04E live lookup (Live search destination)", () => {
     const orderSelect = screen.getByLabelText("Live result order");
     expect(orderSelect).toHaveValue("returned");
     const titles = () =>
-      screen.getAllByRole("listitem").map((li) => li.querySelector(".live-title")?.textContent);
+      screen.getAllByRole("listitem").map((li) => li.querySelector(".job-title")?.textContent);
     expect(titles()).toEqual([
       "Backend Developer (live, Berlin)",
       "Junior AI Engineer (live, Copenhagen)",
@@ -1175,7 +1196,7 @@ describe("M04E live lookup (Live search destination)", () => {
     expect(calls.length).toBe(callsBefore); // zero extra calls of any kind
     await userEvent.click(screen.getByLabelText(/In my area/));
     expect(titles()).toEqual(["Junior AI Engineer (live, Copenhagen)", "Data Entry Clerk (live)"]);
-    expect(screen.getByText(/2 shown of 3 returned/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 2 of 3 returned/)).toBeInTheDocument();
     expect(calls.length).toBe(callsBefore);
     expect(calls.filter((c) => c.startsWith("/live/lookup")).length).toBe(1);
   });
@@ -1215,11 +1236,11 @@ describe("M04E live lookup (Live search destination)", () => {
     expect(await screen.findByText(/Cooling down/)).toBeInTheDocument();
     expect(screen.getByText(/No request was sent/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
-    expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
+    expect(await screen.findByText(/action failed \(throttled/)).toBeInTheDocument();
     expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
     expect(
-      await screen.findByText("The source returned no postings on this page."),
+      await screen.findByText(/no postings on this page/),
     ).toBeInTheDocument();
     expect(liveCalls(calls).length).toBe(4);
   });
@@ -1320,12 +1341,18 @@ describe("M04F Careers Denmark live search (Live search destination)", () => {
     expect(screen.getByText(/via Synthetic ATS/)).toBeInTheDocument();
     const searchItem = screen
       .getByText("Senior Platform Engineer (live search)")
-      .closest(".live-item") as HTMLElement;
+      .closest(".live-row") as HTMLElement;
     expect(within(searchItem).getByText("Copenhagen area")).toBeInTheDocument();
-    expect(screen.getByText(/1 shown of 1 returned of 1 raw/)).toBeInTheDocument();
-    expect(screen.getByText(/3 accounted attempts, 1 tool call, 3 HTTP requests/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1 of 1 returned/)).toBeInTheDocument();
+    const accounting = screen.getByText("Request accounting and response details").closest("details") as HTMLDetailsElement;
+    expect(accounting).not.toBeNull();
+    expect(accounting.open).toBe(false); // behind disclosure until opened
+    await userEvent.click(screen.getByText("Request accounting and response details"));
+    expect(accounting.open).toBe(true);
+    expect(screen.getByText(/3 \(charged to the shared request ledger\)/)).toBeInTheDocument();
+    expect(screen.getByText(/^3$/)).toBeInTheDocument();
     expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Original listing" });
+    const link = screen.getByRole("link", { name: "Open original listing" });
     expect(link).toHaveAttribute("href", "https://employer.example/jobs/1");
     // listing-only live evidence gets no false apply action
     expect(screen.queryByRole("link", { name: "Apply on the source site" })).not.toBeInTheDocument();
@@ -1346,7 +1373,7 @@ describe("M04F Careers Denmark live search (Live search destination)", () => {
     const cases: Array<[Record<string, unknown>, RegExp]> = [
       [{ status: "empty", items: [], raw_rows: 0, rows_returned: 0 }, /zero postings for this search/],
       [{ status: "all_rejected", items: [], raw_rows: 4, rejected_count: 4, rows_returned: 0 }, /every row was rejected/],
-      [{ status: "filtered_empty", items: [], raw_rows: 2, filtered_count: 2, rows_returned: 0 }, /none match the selected area/],
+      [{ status: "filtered_empty", items: [], raw_rows: 2, filtered_count: 2, rows_returned: 0 }, /none has an evidenced in-area workplace/],
       [{ status: "cooldown", items: [], retry_after_seconds: 30, dispatched: false, accounted_attempts: 0 }, /Cooling down/],
     ];
     for (const [patch, expected] of cases) {
@@ -1902,5 +1929,503 @@ describe("M05C Codex review resolutions", () => {
       expect(last).toContain("offset=0");
     });
     expect(await screen.findByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+  });
+});
+
+describe("M05D follow-up 1: direct-URL eligibility narrowing", () => {
+  it("normalizes ?eligibility=unknown visibly to remote mode; mode and eligibility stay separate API params", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?eligibility=unknown");
+    render(<App />);
+    // The URL is normalized (replace, not push) to add the remote work mode.
+    await waitFor(() => expect(window.location.search).toContain("mode=remote"));
+    expect(window.location.search).toContain("eligibility=unknown");
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      // The low-level API distinction is preserved: two separate params.
+      expect(last).toContain("work_mode=remote");
+      expect(last).toContain("eligibility=unknown");
+    });
+    expect(await screen.findByText(/Added work mode “Remote”/)).toBeInTheDocument();
+    // Only remote rows are presented under the remote-eligibility narrowing.
+    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
+    expect(screen.queryByText("Backend Engineer")).not.toBeInTheDocument();
+  });
+
+  it("replaces an explicit non-remote mode when a direct URL also sets eligibility (combined scope)", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?view=combined&eligibility=eligible&mode=onsite");
+    render(<App />);
+    await waitFor(() => expect(window.location.search).toContain("mode=remote"));
+    expect(window.location.search).not.toContain("mode=onsite");
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).toContain("work_mode=remote");
+      expect(last).toContain("eligibility=eligible");
+    });
+    expect(await screen.findByText(/Set work mode to “Remote” \(replacing “Onsite”\)/)).toBeInTheDocument();
+    expect(await screen.findByText("Junior Vintage Backend Engineer")).toBeInTheDocument();
+    expect(screen.queryByText("Backend Engineer")).not.toBeInTheDocument();
+  });
+});
+
+describe("M05D follow-up 2: For You newest-first shortcut overrides a saved relevance preference", () => {
+  it("sets an explicit order=newest URL override and leads with the newest row", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Save relevance as the private Browse default.
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+    await userEvent.click(
+      screen.getByRole("button", { name: /Use current order as my Browse default/ }),
+    );
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBe("relevance");
+    await goTo("For You");
+    await screen.findByText(/personalized by your private profile/);
+    await userEvent.click(
+      screen.getByRole("link", { name: /Browse the same scope newest-first/ }),
+    );
+    // Explicit order=newest in the URL (the override) beats the saved pref.
+    await waitFor(() => expect(window.location.search).toContain("order=newest"));
+    await waitFor(() => expect(window.location.search).toContain("view=combined"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("order="));
+    const firstRow = (await screen.findAllByRole("listitem"))[0];
+    expect(firstRow.textContent).toContain("Junior Vintage Backend Engineer"); // id 27 leads newest-first, not relevance
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBe("relevance");
+  });
+});
+
+describe("M05D follow-up 3: routine discovery notes carry no global population counts", () => {
+  it("keeps concise scope explanations plus the active-query count; catalog-wide counts stay in Operations", async () => {
+    installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Copenhagen area: concise scope explanation, no population counts.
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    expect(
+      await screen.findByText(/this scope shows only vacancies with a supported in-area workplace/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/normal-discovery totals/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/in-area \(/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/without workplace evidence — \d/)).not.toBeInTheDocument();
+    expect(screen.getByText("1–13 of 13 matching jobs")).toBeInTheDocument(); // active query count stays
+    // Remote: concise exclusion explanation without inventory numbers.
+    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
+    expect(
+      await screen.findByText(/explicitly classified not Denmark-eligible/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/unfiltered inventory/)).not.toBeInTheDocument();
+    expect(screen.getByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+    // Catalog-wide inventory counts remain in Operations, labelled unfiltered.
+    await goTo("Operations");
+    expect(await screen.findByText(/Catalog-wide inventory — unfiltered/)).toBeInTheDocument();
+    expect(screen.getByText(/27 retained vacancies/)).toBeInTheDocument();
+  });
+});
+
+describe("M05D live workspace presentation", () => {
+  function liveCalls(calls: string[]): string[] {
+    return calls.filter((c) => c.startsWith("/live/lookup"));
+  }
+  function searchCalls(calls: string[]): string[] {
+    return calls.filter((c) => c === "/live/search");
+  }
+
+  async function renderOnLive() {
+    const mock = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/boards"));
+    return mock;
+  }
+
+  it("renders one labelled workspace with board actions and keyword search as distinct sections", async () => {
+    await renderOnLive();
+    expect(screen.getByRole("heading", { name: "Live search" })).toBeInTheDocument();
+    expect(screen.getByText(/Explicit, transient provider lookups/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Employer board lookup" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /Keyword search — Careers Denmark \(MCP\)/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Nothing fetched yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing searched yet/)).toBeInTheDocument();
+    // The Copenhagen scope explanation is shown BEFORE submit.
+    expect(screen.getByText(/requires a supported in-area workplace/)).toBeInTheDocument();
+    expect(screen.getByText(/never implies\s+remote Denmark eligibility/)).toBeInTheDocument();
+  });
+
+  it("shows attribution, lookup time, expiry label and returned-vs-shown counts; accounting stays behind disclosure", async () => {
+    const { calls } = await renderOnLive();
+    const t0 = 1_800_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0);
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /Live results —/ })).toBeInTheDocument();
+      expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
+      // Absolute expiry label, armed at action initiation (t0 + 15 min).
+      expect(
+        screen.getByText(`expires ${formatDateTime(new Date(t0 + 15 * 60 * 1000).toISOString())}`),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 of 1 returned/)).toBeInTheDocument();
+      expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
+      expect(screen.getByText(/one page only — not a complete traversal/)).toBeInTheDocument();
+      // Detailed request accounting is behind a CLOSED disclosure.
+      const summary = screen.getByText("Request accounting and response details");
+      const details = summary.closest("details") as HTMLDetailsElement;
+      expect(details.open).toBe(false);
+      await userEvent.click(summary);
+      expect(details.open).toBe(true);
+      expect(screen.getByText(/charged to the shared request ledger/)).toBeInTheDocument();
+      // The row reuses the retained catalog's row primitives.
+      const row = screen.getByText("Senior Backend Engineer (live)").closest(".live-row") as HTMLElement;
+      expect(row.className).toContain("job-row");
+      expect(within(row).getByText("Veo")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open original listing" })).toHaveAttribute(
+        "href",
+        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+      );
+      expect(screen.getByRole("link", { name: "Apply on the source site" })).toHaveAttribute(
+        "href",
+        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(liveCalls(calls).length).toBe(1);
+  });
+
+  it("expands a row inline by its result-set ordinal with zero provider requests; clear removes row and evidence together", async () => {
+    const { calls } = await renderOnLive();
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    const titleBtn = await screen.findByRole("button", { name: "Senior Backend Engineer (live)" });
+    expect(titleBtn).toHaveAttribute("aria-expanded", "false");
+    const callsBefore = calls.length;
+    // keyboard expansion works too
+    titleBtn.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(titleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Transient live row #0/)).toBeInTheDocument();
+    expect(screen.getByText("Why ranked here (transient assessment)")).toBeInTheDocument();
+    expect(screen.getAllByText(/Relevance · geography/).length).toBe(1);
+    expect(screen.getAllByText(/local_area/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Denmark eligibility/).length).toBeGreaterThan(0);
+    // No route change, no catalog detail request, no provider POST on expand.
+    expect(calls.length).toBe(callsBefore);
+    expect(calls.some((c) => c.startsWith("/jobs/"))).toBe(false);
+    expect(liveCalls(calls).length).toBe(1);
+    expect(window.location.search).toContain("dest=live");
+    expect(window.location.search).not.toContain("job=");
+    // Collapse, re-expand, then clear: row and derived evidence disappear together.
+    await userEvent.click(titleBtn);
+    expect(screen.queryByText(/Transient live row #0/)).not.toBeInTheDocument();
+    await userEvent.click(titleBtn);
+    expect(screen.getByText(/Transient live row #0/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Transient live row #0/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Live results cleared — nothing is kept/)).toBeInTheDocument();
+    expect(liveCalls(calls).length).toBe(1);
+  });
+
+  it("expires at exactly the absolute deadline and never renders a late response past it", async () => {
+    await renderOnLive();
+    const t0 = Date.now();
+    let releaseHold: (() => void) | null = null;
+    liveLookupScript = () => ({
+      body: { ...LIVE_LOOKUP_OK, items: [{ ...LIVE_LOOKUP_OK.items[0], title: "Late live result" }] },
+      hold: new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      }),
+    });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0);
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+      // The response is held; advance the clock past the armed deadline.
+      nowSpy.mockReturnValue(t0 + 15 * 60 * 1000 + 1);
+      releaseHold!();
+      // The late response is never rendered (deadline armed at initiation).
+      await waitFor(() => expect(screen.queryByText("Late live result")).not.toBeInTheDocument());
+      expect(await screen.findByText(/expired after the 15-minute lifetime/)).toBeInTheDocument();
+      // Exactly at the deadline on wake, visible results are cleared too.
+      liveLookupScript = () => ({ body: LIVE_LOOKUP_OK });
+      nowSpy.mockReturnValue(t0 + 1000);
+      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+      nowSpy.mockReturnValue(t0 + 1000 + 15 * 60 * 1000); // exactly the deadline
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      expect(await screen.findByText(/expired after the 15-minute lifetime/)).toBeInTheDocument();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("offers broader Denmark on scoped empty results — prepares the form only, never auto-submits", async () => {
+    const { calls, bodies } = await renderOnLive();
+    liveSearchScript = () => ({
+      body: {
+        ...LIVE_SEARCH_OK,
+        status: "filtered_empty",
+        items: [],
+        raw_rows: 2,
+        filtered_count: 2,
+        rows_returned: 0,
+      },
+    });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "designer");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    expect(await screen.findByText(/none has an evidenced in-area workplace/)).toBeInTheDocument();
+    // The scope copy covers unresolved locations and the aggregate filtered count.
+    expect(screen.getAllByText(/unresolved locations/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/does not prove/).length).toBeGreaterThan(0);
+    expect(searchCalls(calls).length).toBe(1);
+    const prepare = screen.getByRole("button", { name: "Prepare a broader Denmark search" });
+    await userEvent.click(prepare);
+    // The form is prepared (area = broader Denmark) with NO new request.
+    expect((screen.getByLabelText("Area") as HTMLSelectElement).value).toBe("denmark");
+    expect(searchCalls(calls).length).toBe(1);
+    expect(await screen.findByText(/Broader Denmark selected in the form/)).toBeInTheDocument();
+    expect(window.location.search).not.toContain("designer");
+    // An explicit submit dispatches exactly one more bounded search.
+    liveSearchScript = () => ({ body: LIVE_SEARCH_OK });
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    await waitFor(() => expect(searchCalls(calls).length).toBe(2));
+    expect(JSON.parse(bodies.at(-1) ?? "{}")).toEqual({
+      source: "careersdenmark",
+      query: "designer",
+      area: "denmark",
+      pages: 1,
+    });
+    expect(await screen.findByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+  });
+
+  it("keeps partial/capped rows visible and says more may exist", async () => {
+    const { calls } = await renderOnLive();
+    liveSearchScript = () => ({
+      body: {
+        ...LIVE_SEARCH_OK,
+        status: "partial",
+        capped: true,
+        later_page_failed: true,
+        stop_reason: "page_failed",
+        raw_rows: 5,
+        rows_returned: 1,
+        rejected_count: 2,
+        duplicate_count: 1,
+        filtered_count: 1,
+      },
+    });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "engineer");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    expect(await screen.findByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+    expect(screen.getByText(/Partial results:/)).toBeInTheDocument();
+    expect(screen.getByText(/more may exist/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1 of 1 returned/)).toBeInTheDocument();
+    // Scoped partial also offers the broader Denmark preparation.
+    expect(
+      screen.getByRole("button", { name: "Prepare a broader Denmark search" }),
+    ).toBeInTheDocument();
+    expect(searchCalls(calls).length).toBe(1);
+  });
+
+  it("distinguishes locally filtered rows from returned rows with zero extra requests", async () => {
+    const { calls } = await renderOnLive();
+    const rel = (ordinal: number) => ({
+      rules_version: "m06a.7-2026-12-05",
+      profile_version: 1,
+      profile_source: "file",
+      order: "relevance",
+      scope: "live",
+      sort_key: [0, 1, 0, 2, 0, 0, -ordinal],
+      role_match: "core_family",
+      suitability: "plausible",
+      uncertainty: "medium",
+      reasons: ["role core (title)"],
+      unknowns: [],
+      dimensions: [
+        { dimension: "occupation", value: "software", rank: 0, evidence: [], unknown: false },
+        { dimension: "geography", value: "local_outside", rank: 2, evidence: ["Berlin"], unknown: false },
+      ],
+    });
+    liveLookupScript = () => ({
+      body: {
+        ...LIVE_LOOKUP_OK,
+        rows_returned: 2,
+        items: [
+          {
+            title: "Backend Developer (live, Berlin)",
+            employer_label: "Veo",
+            location_text: "Berlin",
+            geography_text: "Berlin, DE",
+            work_mode: "onsite",
+            employment_type: "Full Time",
+            listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+            apply_url: null,
+            ordinal: 0,
+            relevance: rel(0),
+          },
+          {
+            title: "Platform Engineer (live, Hamburg)",
+            employer_label: "Veo",
+            location_text: "Hamburg",
+            geography_text: "Hamburg, DE",
+            work_mode: "onsite",
+            employment_type: null,
+            listing_url: null,
+            apply_url: null,
+            ordinal: 1,
+            relevance: rel(1),
+          },
+        ],
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Backend Developer (live, Berlin)")).toBeInTheDocument();
+    expect(screen.getByText(/Showing 2 of 2 returned/)).toBeInTheDocument();
+    // Missing links render as plain text, not anchors.
+    expect(screen.getAllByText(/Original listing: none recorded/).length).toBe(1);
+    expect(screen.getAllByText(/Apply: no supported application link recorded/).length).toBe(2);
+    const callsBefore = calls.length;
+    await userEvent.click(screen.getByLabelText(/In my area/));
+    // Both rows are outside the area: locally filtered-empty, distinct from a
+    // server-side filtered_empty, and no request was sent.
+    expect(
+      screen.getByText(/Showing 0 of 2 returned \(2 hidden by the local area filter — no new request\)/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/All 2 returned rows are hidden by the local “In my area” filter/),
+    ).toBeInTheDocument();
+    expect(calls.length).toBe(callsBefore);
+    expect(liveCalls(calls).length).toBe(1);
+  });
+
+  it("sends zero provider POSTs for typing, area/page changes, sorting, filtering, expanding, clearing and navigation", async () => {
+    const { calls, bodies } = await renderOnLive();
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "python");
+    await userEvent.selectOptions(screen.getByLabelText("Area"), "denmark");
+    await userEvent.selectOptions(screen.getByLabelText("Area"), "copenhagen");
+    await userEvent.selectOptions(screen.getByLabelText("Pages"), "2");
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    const titleBtn = screen.getByRole("button", { name: "Senior Backend Engineer (live)" });
+    await userEvent.click(titleBtn); // expand
+    await userEvent.selectOptions(screen.getByLabelText("Live result order"), "relevance"); // sort
+    await userEvent.click(screen.getByLabelText(/In my area/)); // filter
+    await userEvent.click(titleBtn); // collapse
+    await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+    await goTo("Browse");
+    await goTo("Live search");
+    await waitFor(() => expect(calls).toContain("/live/boards"));
+    // Exactly one provider POST overall (the explicit lookup); no search POST.
+    expect(searchCalls(calls).length).toBe(0);
+    expect(liveCalls(calls).length).toBe(1);
+    expect(bodies.length).toBe(1);
+    expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
+  });
+
+  it("keeps live queries, rows and assessments out of storage, the URL and history", async () => {
+    const { calls } = await renderOnLive();
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "hemmelig søgeterm");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    const titleBtn = await screen.findByRole("button", { name: "Senior Platform Engineer (live search)" });
+    await userEvent.click(titleBtn);
+    expect(screen.getByText(/Transient live row #0/)).toBeInTheDocument();
+    expect(window.location.search).not.toContain("hemmelig");
+    await goTo("Browse");
+    await goTo("Live search");
+    await waitFor(() =>
+      expect(screen.queryByText("Senior Platform Engineer (live search)")).not.toBeInTheDocument(),
+    );
+    const lsKeys = Object.keys(window.localStorage);
+    expect(lsKeys.every((k) => k === "roleradar:appearance" || k === "roleradar:browse-order")).toBe(true);
+    expect(Object.keys(window.sessionStorage)).toEqual([]);
+    expect(window.location.search).not.toContain("hemmelig");
+    expect(searchCalls(calls).length).toBe(1);
+  });
+});
+
+describe("M05D Codex review resolutions (PR #23)", () => {
+  function searchCalls(calls: string[]): string[] {
+    return calls.filter((c) => c === "/live/search");
+  }
+
+  async function renderOnLive() {
+    const mock = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/boards"));
+    return mock;
+  }
+
+  it("shows a visible notice for rejection-only partial search outcomes; counters stay behind disclosure", async () => {
+    const { calls } = await renderOnLive();
+    // partial caused ONLY by rejected rows: no cap, no failed later page
+    liveSearchScript = () => ({
+      body: {
+        ...LIVE_SEARCH_OK,
+        status: "partial",
+        capped: false,
+        later_page_failed: false,
+        stop_reason: "exhausted",
+        raw_rows: 4,
+        rows_returned: 1,
+        rejected_count: 3,
+        duplicate_count: 0,
+        filtered_count: 0,
+        items: LIVE_SEARCH_OK.items,
+      },
+    });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "engineer");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    // The partial outcome is visible WITHOUT opening the disclosure…
+    expect(
+      await screen.findByText(/Partial results: some raw rows were rejected or filtered out during validation/),
+    ).toBeInTheDocument();
+    // …the valid rows are still shown, and "more may exist" is NOT claimed
+    // (that wording is reserved for capped/incomplete responses).
+    expect(screen.getByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+    expect(screen.queryByText(/more may exist/)).not.toBeInTheDocument();
+    // …and the detailed counters remain behind the closed disclosure.
+    const details = screen
+      .getByText("Request accounting and response details")
+      .closest("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(searchCalls(calls).length).toBe(1);
+  });
+
+  it("namespaces evidence panel IDs per result set so aria-controls stays unambiguous", async () => {
+    await renderOnLive();
+    // Both result sets visible at once: board lookup + keyword search.
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    const lookupBtn = await screen.findByRole("button", { name: "Senior Backend Engineer (live)" });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    const searchBtn = await screen.findByRole("button", { name: "Senior Platform Engineer (live search)" });
+    // Expand ordinal 0 in BOTH result sets.
+    await userEvent.click(lookupBtn);
+    await userEvent.click(searchBtn);
+    const panels = [...document.querySelectorAll('[id^="live-evidence-"]')];
+    expect(panels.length).toBe(2);
+    const ids = panels.map((el) => el.id);
+    expect(new Set(ids).size).toBe(2); // unique across both result sets
+    // Each row's aria-controls resolves to the panel inside ITS OWN result set.
+    for (const btn of [lookupBtn, searchBtn]) {
+      const controls = btn.getAttribute("aria-controls");
+      expect(controls).toBeTruthy();
+      const panel = document.getElementById(controls ?? "");
+      expect(panel).not.toBeNull();
+      expect(btn.closest(".live-results")?.contains(panel)).toBe(true);
+    }
+    expect(lookupBtn.getAttribute("aria-controls")).not.toBe(searchBtn.getAttribute("aria-controls"));
   });
 });

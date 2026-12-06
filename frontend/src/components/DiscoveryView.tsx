@@ -293,6 +293,28 @@ export function DiscoveryView({
     setClearedNote(null);
     resetResult(conflictUpdates);
   };
+  // M05D follow-up (M05C review finding 1): a direct URL carrying an explicit
+  // Denmark eligibility filter without the remote work mode would otherwise
+  // present non-remote vacancies under a remote-eligibility narrowing — the
+  // low-level API deliberately keeps `work_mode` and `eligibility` as separate
+  // filters. The approved filter contract narrows an explicit eligibility
+  // choice to remote roles with that evidence (exactly what choosing the
+  // filter in the UI does via setEligibility), so normalize the URL visibly
+  // with the same precedence instead of showing a misleading mix.
+  const eligibilityNeedsRemote =
+    eligibility !== "" && mode !== "remote" && (view === "all" || view === "combined");
+  useEffect(() => {
+    if (!eligibilityNeedsRemote) return;
+    setClearedNote(
+      mode
+        ? `Set work mode to “Remote” (replacing “${labelOf(MODE_OPTIONS, mode)}”): an explicit Denmark eligibility filter narrows to remote roles with that evidence.`
+        : 'Added work mode “Remote”: an explicit Denmark eligibility filter narrows to remote roles with that evidence.',
+    );
+    // URL replacement (not a push): the normalization is idempotent, so a
+    // history entry would only make Back bounce onto the un-normalized URL.
+    // The result query changes, so pagination and selection reset as usual.
+    replace({ mode: "remote", page: null, job: null });
+  }, [eligibilityNeedsRemote, mode, replace]);
   const setPage = (p: number) => {
     update({ page: p <= 1 ? null : String(p) });
     // Move focus to the results heading after an explicit page change —
@@ -316,19 +338,16 @@ export function DiscoveryView({
     if (page > lastPage) replace({ page: lastPage === 1 ? null : String(lastPage) });
   }, [jobs.loading, jobs.data, page, replace]);
 
-  // M05A: the notes explain the SCOPE only; the count next to the list is the
-  // active query's /jobs.total only. Catalog-wide discovery totals are shown
-  // only explicitly labelled as unfiltered, never as counts of this list.
+  // M05A + M05D follow-up (M05C review finding 3): the notes explain the SCOPE
+  // only, concisely; the count next to the list is the active query's
+  // /jobs.total only. Global population/inventory counts live in Operations
+  // (labelled unfiltered there), never in these routine discovery notes.
   const areaNote =
     view === "local" && summary.data
       ? `Copenhagen area (${summary.data.area_municipalities.slice(0, 6).join(", ")}…): ` +
         `this scope shows only vacancies with a supported in-area workplace ` +
-        `(unknown work mode is labelled “Mode unknown”). Catalog-wide, unfiltered normal-discovery ` +
-        `totals (not this filtered list): ` +
-        `${summary.data.local_discoverable_in_area + summary.data.local_discoverable_in_area_mode_unknown} in-area ` +
-        `(${summary.data.local_discoverable_in_area_mode_unknown} with unknown work mode), ` +
-        `${summary.data.local_discoverable_outside_area} with a supported workplace outside the area, ` +
-        `${summary.data.local_discoverable_unresolved} without workplace evidence — inspect those in the All scope.`
+        `(unknown work mode is labelled “Mode unknown”). Workplaces outside the area or without ` +
+        `workplace evidence stay in the All scope; catalog-wide counts are in Operations.`
       : null;
 
   const combinedNote =
@@ -338,16 +357,16 @@ export function DiscoveryView({
       : null;
 
   const inspectNote =
-    availability === "inspect" && jobs.data
-      ? `Inspection mode: ${jobs.data.total} retained entries shown with availability labels ` +
-        `(catalog-wide, unfiltered: the normal discovery feed has ${summary.data?.discoverable_vacancies ?? "?"} discoverable).`
+    availability === "inspect"
+      ? `Inspection mode: retained entries are shown with their availability labels, not just the ` +
+        `normal discovery feed. The count below is this inspection query's total.`
       : null;
 
-  const ineligible = summary.data?.by_eligibility.ineligible ?? 0;
   const remoteNote =
-    view === "remote" && ineligible > 0
-      ? `Catalog-wide (unfiltered inventory): ${ineligible} vacancies classified not Denmark-eligible ` +
-        `(explicit source restrictions) are excluded from this scope — inspect them in the All scope.`
+    view === "remote"
+      ? `Remote scope: remote work mode with confirmed or unknown Denmark eligibility. Roles ` +
+        `explicitly classified not Denmark-eligible (source restrictions) are excluded from this ` +
+        `scope and remain inspectable in the All scope.`
       : null;
 
   // For You copy reflects the ACTUAL selected geographic scope and ordering
@@ -421,9 +440,12 @@ export function DiscoveryView({
               e.preventDefault();
               // Keep the current geographic scope explicitly; the order change
               // alters the result set, so pagination and any selection reset.
+              // M05D follow-up (M05C review finding 2): set the EXPLICIT
+              // newest-first override — dropping `order` would fall back to
+              // the saved private Browse preference, which may be relevance.
               update({
                 dest: null,
-                order: null,
+                order: "newest",
                 view: view === "all" ? null : view,
                 page: null,
                 job: null,

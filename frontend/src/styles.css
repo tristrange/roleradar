@@ -907,24 +907,34 @@ table.sources-table tbody tr:hover {
   background: var(--unknown-bg);
 }
 
-/* --- Live search destination --------------------------------------------- */
+/* --- Live search destination (M05D workspace) ----------------------------- */
 
-.live-panel {
-  background: var(--bg);
-  border: 1px dashed var(--accent);
-  border-radius: 8px;
-  padding: 10px 12px;
+.live-intro {
+  margin: 4px 0 12px;
+  color: var(--muted);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
 
-.live-head h2 {
-  margin: 0;
-  font-size: 16px;
+.live-section {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.live-section-title {
+  margin: 0 0 4px;
+  font-size: 15px;
 }
 
 .live-note {
   margin: 2px 0 8px;
   color: var(--muted);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .live-controls {
@@ -939,10 +949,65 @@ table.sources-table tbody tr:hover {
   cursor: default;
 }
 
+.live-form {
+  display: flex;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.live-form-label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.live-form-hint {
+  font-size: 11.5px;
+}
+
+.live-form-area-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.live-form-input {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-height: 42px;
+  font-size: 13px;
+  max-width: 220px;
+}
+
+.live-form-input-wide {
+  flex: 1 1 220px;
+  max-width: none;
+}
+
 .live-results {
   margin-top: 10px;
   border-top: 1px solid var(--border);
   padding-top: 8px;
+}
+
+.live-result-head {
+  margin-bottom: 6px;
+}
+
+.live-result-head .tab {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  margin-top: 4px;
+}
+
+.live-results-title {
+  margin: 4px 0 2px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
 }
 
 .live-meta {
@@ -952,78 +1017,48 @@ table.sources-table tbody tr:hover {
   overflow-wrap: anywhere;
 }
 
-.live-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/* Live rows reuse the catalog row classes (job-list/job-row/job-title/
+   job-sub/job-meta + badges); only the expansion panel is live-specific. */
+.live-expand {
+  width: 100%;
 }
 
-.live-item {
+.live-evidence {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--panel);
 }
 
-.live-title {
-  font-weight: 600;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-
-.live-detail {
-  font-size: 13px;
-  color: var(--muted);
-  margin-top: 2px;
-  overflow-wrap: anywhere;
+.live-evidence-title {
+  margin: 8px 0 2px;
+  font-size: 13.5px;
 }
 
 .live-links {
-  margin-top: 4px;
+  margin-top: 6px;
   display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 13px;
-}
-
-.live-search {
-  margin-top: 8px;
-  border-top: 1px dashed var(--border);
-  padding-top: 8px;
-}
-
-.live-search-form {
-  display: flex;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   align-items: center;
-}
-
-.live-search-label {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.live-search-hint {
-  font-size: 11.5px;
-}
-
-.live-search-input {
-  background: var(--panel);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  min-height: 42px;
   font-size: 13px;
-  max-width: 260px;
 }
 
-select.live-search-input {
-  max-width: 150px;
+.live-links .action-link {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* The generic `.live-links a` accent color must not override the apply
+   pill's contrast color (higher specificity wins). */
+.live-links .action-apply {
+  color: var(--accent-contrast);
+}
+
+.live-accounting {
+  margin-top: 10px;
 }
 
 .live-sort-label {
@@ -1110,6 +1145,15 @@ select.live-search-input {
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.03em;
+  }
+
+  .live-form-input {
+    max-width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .live-form-input-wide {
+    flex: 1 1 100%;
   }
 
   .kv {
