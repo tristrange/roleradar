@@ -14,7 +14,7 @@ import type {
 /** Mirrors the API's bounded q parameter (1-100 chars, 422 outside). */
 export const MAX_Q_LENGTH = 100;
 
-const MODES: { id: WorkMode | ""; label: string }[] = [
+export const MODE_OPTIONS: { id: WorkMode | ""; label: string }[] = [
   { id: "", label: "All modes" },
   { id: "remote", label: "Remote" },
   { id: "hybrid", label: "Hybrid" },
@@ -29,7 +29,7 @@ const ORDERS: { id: Order; label: string }[] = [
 
 // M05C: readable labels for the shared evidence categories (the same values
 // the backend's classifiers produce), each with an explicit Unknown choice.
-const FAMILIES: { id: RoleFamily | ""; label: string }[] = [
+export const FAMILY_OPTIONS: { id: RoleFamily | ""; label: string }[] = [
   { id: "", label: "All role families" },
   { id: "software", label: "Software" },
   { id: "ai_ml", label: "AI / ML" },
@@ -39,27 +39,27 @@ const FAMILIES: { id: RoleFamily | ""; label: string }[] = [
   { id: "unknown", label: "Role unknown" },
 ];
 
-const SENIORITIES: { id: SenioritySignal | ""; label: string }[] = [
+export const SENIORITY_OPTIONS: { id: SenioritySignal | ""; label: string }[] = [
   { id: "", label: "Any seniority signal" },
   { id: "early", label: "Early-career title signal" },
   { id: "senior", label: "Senior title signal" },
   { id: "unknown", label: "Seniority unknown" },
 ];
 
-const EMPLOYMENTS: { id: EmploymentSignal | ""; label: string }[] = [
+export const EMPLOYMENT_OPTIONS: { id: EmploymentSignal | ""; label: string }[] = [
   { id: "", label: "Any employment type" },
   { id: "full_time", label: "Full-time" },
   { id: "other_known", label: "Other known type" },
   { id: "unknown", label: "Employment unknown" },
 ];
 
-const AGES: { id: DiscoveryAge | ""; label: string }[] = [
+export const AGE_OPTIONS: { id: DiscoveryAge | ""; label: string }[] = [
   { id: "", label: "Any discovery age" },
   { id: "7", label: "Discovered in the last 7 days" },
   { id: "30", label: "Discovered in the last 30 days" },
 ];
 
-const ELIGIBILITIES: { id: DenmarkEligibility | ""; label: string }[] = [
+export const ELIGIBILITY_OPTIONS_ALL: { id: DenmarkEligibility | ""; label: string }[] = [
   { id: "", label: "Any Denmark eligibility" },
   { id: "eligible", label: "Denmark-eligible" },
   { id: "ineligible", label: "Not Denmark-eligible" },
@@ -70,16 +70,25 @@ const ELIGIBILITIES: { id: DenmarkEligibility | ""; label: string }[] = [
  * offered — the Copenhagen area scope admits onsite/hybrid/unknown modes
  * (no remote, no eligibility narrowing), the Remote scope only remote. */
 export function modeOptionsFor(view: View): { id: WorkMode | ""; label: string }[] {
-  if (view === "local") return MODES.filter((m) => m.id !== "remote");
-  if (view === "remote") return MODES.filter((m) => m.id === "" || m.id === "remote");
-  return MODES;
+  if (view === "local") return MODE_OPTIONS.filter((m) => m.id !== "remote");
+  if (view === "remote") return MODE_OPTIONS.filter((m) => m.id === "" || m.id === "remote");
+  return MODE_OPTIONS;
 }
 
 /** The Denmark eligibility narrowing is a remote-scope concept (an explicit
  * choice narrows to remote roles with that evidence), so it is not offered
- * in the Copenhagen area scope. */
+ * in the Copenhagen area scope. Confirmed-ineligible is selectable only in
+ * the All scope: the Remote scope excludes explicitly ineligible roles and
+ * Combined narrows an eligibility choice to remote mode, so "Not
+ * Denmark-eligible" could never match there (the design offers Remote /
+ * Combined only confirmed or unknown). */
 export function eligibilityOfferedFor(view: View): boolean {
   return view !== "local";
+}
+
+export function eligibilityOptionsFor(view: View): { id: DenmarkEligibility | ""; label: string }[] {
+  if (view === "all") return ELIGIBILITY_OPTIONS_ALL;
+  return ELIGIBILITY_OPTIONS_ALL.filter((el) => el.id !== "ineligible");
 }
 
 /**
@@ -155,6 +164,7 @@ export function FilterBar({
 }) {
   const modeOptions = modeOptionsFor(view);
   const showEligibility = eligibilityOfferedFor(view);
+  const eligibilityOptions = eligibilityOptionsFor(view);
   return (
     <form className="filters" onSubmit={(e) => e.preventDefault()} aria-label="Search and filters">
       <input
@@ -204,9 +214,9 @@ export function FilterBar({
               value={eligibility}
               onChange={(e) => onEligibility(e.target.value as DenmarkEligibility | "")}
               aria-label="Denmark eligibility"
-              title="Denmark eligibility of remote roles, from explicit source restrictions. An explicit choice narrows to remote roles with that evidence. Unknown means unverified — unset keeps unknowns visible."
+              title="Denmark eligibility of remote roles, from explicit source restrictions. An explicit choice narrows to remote roles with that evidence. Unknown means unverified — unset keeps unknowns visible. Confirmed ineligible is selectable only in the All scope (Remote/Combined exclude explicitly ineligible roles)."
             >
-              {ELIGIBILITIES.map((el) => (
+              {eligibilityOptions.map((el) => (
                 <option key={el.id} value={el.id}>
                   {el.label}
                 </option>
@@ -220,7 +230,7 @@ export function FilterBar({
             aria-label="Role family"
             title="Title-derived occupational family (the same classifier the relevance ranking uses). Unset keeps unknown roles visible; 'Role unknown' is an explicit narrowing."
           >
-            {FAMILIES.map((f) => (
+            {FAMILY_OPTIONS.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.label}
               </option>
@@ -233,7 +243,7 @@ export function FilterBar({
             aria-label="Seniority signal"
             title="Title-derived seniority signal. A missing marker is unknown, never junior evidence. Unset keeps unknowns visible."
           >
-            {SENIORITIES.map((s) => (
+            {SENIORITY_OPTIONS.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.label}
               </option>
@@ -246,7 +256,7 @@ export function FilterBar({
             aria-label="Employment signal"
             title="Employment type evidence: explicit provider claims take precedence over title wording; absent or conflicting evidence is unknown. Unset keeps unknowns visible."
           >
-            {EMPLOYMENTS.map((em) => (
+            {EMPLOYMENT_OPTIONS.map((em) => (
               <option key={em.id} value={em.id}>
                 {em.label}
               </option>
@@ -259,7 +269,7 @@ export function FilterBar({
             aria-label="Discovery age"
             title="Filter by first RoleRadar discovery (not the provider publication date): the last 7 or 30 days, inclusive, up to now."
           >
-            {AGES.map((a) => (
+            {AGE_OPTIONS.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.label}
               </option>

@@ -727,20 +727,15 @@ def create_app(
             # assessment at all. The dimension VALUES (not the
             # profile-dependent ranks) are used, so filtering is independent
             # of the profile preference and identical under either order.
-            needs_assessment = (
-                order == "relevance"
-                or role_family is not None
-                or seniority_signal is not None
-                or employment_signal is not None
-            )
-            if needs_assessment:
-                for vacancy, _presented, _vac_avail, matched_projection in matched:
-                    assessments[vacancy.id] = assess(vacancy.id, matched_projection)
-            if (
+            needs_evidence = (
                 role_family is not None
                 or seniority_signal is not None
                 or employment_signal is not None
-            ):
+            )
+            if order == "relevance" or needs_evidence:
+                for vacancy, _presented, _vac_avail, matched_projection in matched:
+                    assessments[vacancy.id] = assess(vacancy.id, matched_projection)
+            if needs_evidence:
 
                 def _dimension_value(assessment: RelevanceAssessment, name: str) -> str:
                     return next(d.value for d in assessment.dimensions if d.name == name)

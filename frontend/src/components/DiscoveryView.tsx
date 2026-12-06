@@ -14,7 +14,16 @@ import type {
   WorkMode,
 } from "../types";
 import { ActiveFilters, type ActiveFilter } from "./ActiveFilters";
-import { FilterBar, MAX_Q_LENGTH } from "./FilterBar";
+import {
+  AGE_OPTIONS,
+  ELIGIBILITY_OPTIONS_ALL,
+  EMPLOYMENT_OPTIONS,
+  FAMILY_OPTIONS,
+  FilterBar,
+  MAX_Q_LENGTH,
+  MODE_OPTIONS,
+  SENIORITY_OPTIONS,
+} from "./FilterBar";
 import { JobList } from "./JobList";
 import { Pagination } from "./Pagination";
 import { EmptyState, ErrorBox, Loading } from "./Status";
@@ -29,39 +38,53 @@ const VIEW_LABEL: Record<View, string> = {
   combined: "Combined",
 };
 
-const MODE_LABEL: Record<WorkMode, string> = {
-  remote: "Remote",
-  hybrid: "Hybrid",
-  onsite: "Onsite",
-  unknown: "Unknown",
-};
+/** One label lookup over the shared filter option lists (single source of
+ * the human-readable labels, used for the active-filter chips). */
+function labelOf(options: { id: string; label: string }[], id: string): string {
+  return options.find((o) => o.id === id)?.label ?? id;
+}
 
-const FAMILY_LABEL: Record<RoleFamily, string> = {
-  software: "Software",
-  ai_ml: "AI / ML",
-  data_engineering: "Data engineering",
-  adjacent: "Adjacent",
-  not_engineering: "Not engineering",
-  unknown: "Role unknown",
-};
-
-const SENIORITY_LABEL: Record<SenioritySignal, string> = {
-  early: "Early-career title signal",
-  senior: "Senior title signal",
-  unknown: "Seniority unknown",
-};
-
-const EMPLOYMENT_LABEL: Record<EmploymentSignal, string> = {
-  full_time: "Full-time",
-  other_known: "Other known type",
-  unknown: "Employment unknown",
-};
-
-const ELIGIBILITY_LABEL: Record<DenmarkEligibility, string> = {
-  eligible: "Denmark-eligible",
-  ineligible: "Not Denmark-eligible",
-  unknown: "Eligibility unknown",
-};
+/**
+ * M05C scope coherence, in ONE place so navigation, conflicting direct
+ * URLs and the removal action can never drift apart. Returns the URL
+ * updates that clear the constraints incompatible with the given scope
+ * (and their human-readable labels for the visible note): the Copenhagen
+ * area scope admits no remote mode and no eligibility narrowing; the
+ * Remote scope admits only remote mode and never "Not Denmark-eligible"
+ * (it excludes explicitly ineligible roles); Combined cannot combine
+ * remote mode with "Not Denmark-eligible" (that matches nothing).
+ */
+function incompatibleConstraints(
+  view: View,
+  mode: WorkMode | "",
+  eligibility: DenmarkEligibility | "",
+): { updates: Record<string, string | null>; labels: string[] } {
+  const updates: Record<string, string | null> = {};
+  const labels: string[] = [];
+  if (view === "local") {
+    if (mode === "remote") {
+      updates.mode = null;
+      labels.push('work mode “Remote”');
+    }
+    if (eligibility) {
+      updates.eligibility = null;
+      labels.push("the Denmark eligibility filter");
+    }
+  } else if (view === "remote") {
+    if (mode && mode !== "remote") {
+      updates.mode = null;
+      labels.push(`work mode “${labelOf(MODE_OPTIONS, mode)}”`);
+    }
+    if (eligibility === "ineligible") {
+      updates.eligibility = null;
+      labels.push('eligibility “Not Denmark-eligible”');
+    }
+  } else if (view === "combined" && mode === "remote" && eligibility === "ineligible") {
+    updates.eligibility = null;
+    labels.push('eligibility “Not Denmark-eligible” with work mode “Remote”');
+  }
+  return { updates, labels };
+}
 
 /**
  * M05B/M05C Browse / For You discovery screen (shared by both destinations;
@@ -182,28 +205,13 @@ export function DiscoveryView({
   // geographic scope are cleared visibly when navigating; a conflicting
   // direct URL is explained below with the exact constraint removable.
   const setView = (v: View) => {
-    const updates: Record<string, string | null> = { view: v === defaultView ? null : v };
-    const cleared: string[] = [];
-    if (v === "local") {
-      if (mode === "remote") {
-        updates.mode = null;
-        cleared.push("work mode “Remote”");
-      }
-      if (eligibility) {
-        updates.eligibility = null;
-        cleared.push("the Denmark eligibility filter");
-      }
-    }
-    if (v === "remote" && mode && mode !== "remote") {
-      updates.mode = null;
-      cleared.push(`work mode “${MODE_LABEL[mode]}”`);
-    }
+    const { updates: clearUpdates, labels: cleared } = incompatibleConstraints(v, mode, eligibility);
     if (cleared.length > 0) {
       setClearedNote(
         `Cleared for the ${VIEW_LABEL[v]} scope: ${cleared.join(", ")} (incompatible constraints). Compatible filters were kept.`,
       );
     }
-    resetResult(updates);
+    resetResult({ view: v === defaultView ? null : v, ...clearUpdates });
   };
   const setSource = (s: string) => resetResult({ source: s || null });
   const setMode = (m: WorkMode | "") => {
@@ -213,7 +221,7 @@ export function DiscoveryView({
       // a non-remote mode makes it impossible: clear it visibly.
       updates.eligibility = null;
       setClearedNote(
-        `Cleared the Denmark eligibility filter: an explicit eligibility choice narrows to remote roles, so it cannot combine with work mode “${MODE_LABEL[m]}”.`,
+        `Cleared the Denmark eligibility filter: an explicit eligibility choice narrows to remote roles, so it cannot combine with work mode “${labelOf(MODE_OPTIONS, m)}”.`,
       );
     }
     resetResult(updates);
@@ -265,23 +273,14 @@ export function DiscoveryView({
   // M05C: a conflicting direct URL (e.g. view=local&mode=remote) — the API
   // answers zero because both constraints must hold; explain it and offer
   // removal of exactly the incompatible constraints.
-  const urlConflicts: string[] = [];
-  if (view === "local") {
-    if (mode === "remote") urlConflicts.push("work mode “Remote”");
-    if (eligibility) urlConflicts.push("the Denmark eligibility filter");
-  }
-  if (view === "remote" && mode && mode !== "remote") {
-    urlConflicts.push(`work mode “${MODE_LABEL[mode]}”`);
-  }
+  const { updates: conflictUpdates, labels: urlConflicts } = incompatibleConstraints(
+    view,
+    mode,
+    eligibility,
+  );
   const removeIncompatible = () => {
-    const updates: Record<string, string | null> = {};
-    if (view === "local") {
-      if (mode === "remote") updates.mode = null;
-      if (eligibility) updates.eligibility = null;
-    }
-    if (view === "remote" && mode && mode !== "remote") updates.mode = null;
     setClearedNote(null);
-    resetResult(updates);
+    resetResult(conflictUpdates);
   };
   const setPage = (p: number) => {
     update({ page: p <= 1 ? null : String(p) });
@@ -380,12 +379,18 @@ export function DiscoveryView({
     summary.data?.by_source.find((s) => s.key === key)?.name ?? key;
   const activeFilters: ActiveFilter[] = [
     ...(source ? [{ key: "source", label: `Source: ${sourceName(source)}` }] : []),
-    ...(mode ? [{ key: "mode", label: `Mode: ${MODE_LABEL[mode]}` }] : []),
-    ...(eligibility ? [{ key: "eligibility", label: `Eligibility: ${ELIGIBILITY_LABEL[eligibility]}` }] : []),
-    ...(family ? [{ key: "family", label: `Role family: ${FAMILY_LABEL[family]}` }] : []),
-    ...(seniority ? [{ key: "seniority", label: `Seniority: ${SENIORITY_LABEL[seniority]}` }] : []),
-    ...(employment ? [{ key: "employment", label: `Employment: ${EMPLOYMENT_LABEL[employment]}` }] : []),
-    ...(age ? [{ key: "age", label: `Discovered in the last ${age} days` }] : []),
+    ...(mode ? [{ key: "mode", label: `Mode: ${labelOf(MODE_OPTIONS, mode)}` }] : []),
+    ...(eligibility
+      ? [{ key: "eligibility", label: `Eligibility: ${labelOf(ELIGIBILITY_OPTIONS_ALL, eligibility)}` }]
+      : []),
+    ...(family ? [{ key: "family", label: `Role family: ${labelOf(FAMILY_OPTIONS, family)}` }] : []),
+    ...(seniority
+      ? [{ key: "seniority", label: `Seniority: ${labelOf(SENIORITY_OPTIONS, seniority)}` }]
+      : []),
+    ...(employment
+      ? [{ key: "employment", label: `Employment: ${labelOf(EMPLOYMENT_OPTIONS, employment)}` }]
+      : []),
+    ...(age ? [{ key: "age", label: labelOf(AGE_OPTIONS, age) }] : []),
     ...(availability === "inspect" ? [{ key: "inspect", label: "Inspect retained" }] : []),
   ];
   const activeCount = activeFilters.length;

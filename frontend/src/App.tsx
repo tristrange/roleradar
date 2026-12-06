@@ -7,18 +7,7 @@ import { JobDetail } from "./components/JobDetail";
 import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
 import { useFetch, useQueryState } from "./hooks";
-import type {
-  AvailabilityMode,
-  DenmarkEligibility,
-  Destination,
-  DiscoveryAge,
-  EmploymentSignal,
-  Order,
-  RoleFamily,
-  SenioritySignal,
-  View,
-  WorkMode,
-} from "./types";
+import type { AvailabilityMode, Destination, DiscoveryAge, Order, View, WorkMode } from "./types";
 
 const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
   { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
@@ -46,17 +35,19 @@ function parseView(raw: string | null, dest: Destination): View {
   return dest === "foryou" ? "combined" : "all";
 }
 
-const FAMILY_VALUES: readonly RoleFamily[] = [
+// `as const` so the literal unions are the single source of truth for the
+// URL parser (the types.ts unions stay the contract via the prop types).
+const FAMILY_VALUES = [
   "software",
   "ai_ml",
   "data_engineering",
   "adjacent",
   "not_engineering",
   "unknown",
-];
-const SENIORITY_VALUES: readonly SenioritySignal[] = ["early", "senior", "unknown"];
-const EMPLOYMENT_VALUES: readonly EmploymentSignal[] = ["full_time", "other_known", "unknown"];
-const ELIGIBILITY_VALUES: readonly DenmarkEligibility[] = ["eligible", "ineligible", "unknown"];
+] as const;
+const SENIORITY_VALUES = ["early", "senior", "unknown"] as const;
+const EMPLOYMENT_VALUES = ["full_time", "other_known", "unknown"] as const;
+const ELIGIBILITY_VALUES = ["eligible", "ineligible", "unknown"] as const;
 
 function parseEnum<T extends string>(raw: string | null, valid: readonly T[]): T | "" {
   return raw !== null && (valid as readonly string[]).includes(raw) ? (raw as T) : "";
@@ -88,10 +79,10 @@ export default function App() {
   const mode: WorkMode | "" = ["remote", "hybrid", "onsite", "unknown"].includes(modeParam)
     ? (modeParam as WorkMode)
     : "";
-  const eligibility = parseEnum<DenmarkEligibility>(params.get("eligibility"), ELIGIBILITY_VALUES);
-  const family = parseEnum<RoleFamily>(params.get("family"), FAMILY_VALUES);
-  const seniority = parseEnum<SenioritySignal>(params.get("seniority"), SENIORITY_VALUES);
-  const employment = parseEnum<EmploymentSignal>(params.get("employment"), EMPLOYMENT_VALUES);
+  const eligibility = parseEnum(params.get("eligibility"), ELIGIBILITY_VALUES);
+  const family = parseEnum(params.get("family"), FAMILY_VALUES);
+  const seniority = parseEnum(params.get("seniority"), SENIORITY_VALUES);
+  const employment = parseEnum(params.get("employment"), EMPLOYMENT_VALUES);
   const ageParam = params.get("age") ?? "";
   const age: DiscoveryAge | "" = ageParam === "7" || ageParam === "30" ? ageParam : "";
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);

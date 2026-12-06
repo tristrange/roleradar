@@ -127,8 +127,8 @@ dependencies):
   inspect mode with the age filter; 422 on invalid enums/ages; bare-request
   defaults unchanged; assessment-reuse counts; detail scoping under
   filtered navigation.
-- Frontend (from `frontend/`): `npm test` — **63 passed** (46 pre-existing +
-  17 new M05C cases: query construction, every filter select → URL + API
+- Frontend (from `frontend/`): `npm test` — **65 passed** (46 pre-existing +
+  19 new M05C cases: query construction, every filter select → URL + API
   params, chips and individual removal, Clear all, Unknown narrowing with
   default preservation, counts agreeing with shown rows, eligibility→remote
   narrowing and its visible clearing, scope-switch visible clearing,
@@ -137,7 +137,9 @@ dependencies):
   isolation with filters, preference save/persist/reset/invalid/
   unavailable-storage/explicit-override/For-You+Live independence/storage
   allowlist, For You copy scope+order, failed-summary empty state, footer
-  wording, source options without counts). `npm run typecheck` — clean on
+  wording, source options without counts, plus review resolutions: filtered
+  detail open with browser Back/Forward and focus restoration, and
+  scope-dependent eligibility choices). `npm run typecheck` — clean on
   tracked files (the only errors are the 4 pre-existing ones in the
   untracked stale `src/App.test 2.tsx`, already broken at `main`).
   `npm run build` — production build succeeds.
@@ -179,6 +181,9 @@ dependencies):
     restored, focus back on the originating row. Empty search
     `q=zzz-no-match` with filters active → "No vacancies match the current
     filters." + "Clear search and filters" + the exact constraint chips.
+  - **768×1024** tablet default list: `scrollWidth == 768`, first title top
+    = 294 px, "1–16 of 16 matching jobs"; filtered `?family=software&age=7`
+    → "1–5 of 5 matching jobs" with both chips, no overflow.
   - **390×844** default list: first title top = **384 px** (inside the
     initial 390×844 viewport, same as M05B), `scrollWidth == 390`; filtered
     `?family=unknown&employment=unknown&seniority=unknown` → "1–1 of 1"
@@ -188,7 +193,8 @@ dependencies):
     default.
   - Synthetic screenshots (all example-domain data) are committed under
     [assets/m05c/](assets/m05c/): desktop 1280 Browse and filtered;
-    phone 390 Browse, filtered-unknowns, detail, For You; phone 320 Browse.
+    tablet 768 Browse; phone 390 Browse, filtered-unknowns, detail,
+    For You; phone 320 Browse.
 - CLI form used throughout: `uv run python -m roleradar ...`.
 
 ## 3. Preserved behavior (explicitly checked)
@@ -203,13 +209,43 @@ stable distinct-ID pagination and all pre-existing suites remain green
 (covered by the M03/M04/M05A/M05B/M06A suites above). No database migration,
 no new integration, no provider request, no scheduler start.
 
-## 4. Remaining limitations
+## 4. Self-review resolutions
+
+A two-axis review (standards + spec) was run against `2aeb8c8...HEAD` before
+handing back; all substantive findings were resolved with regression tests:
+
+1. **Spec C1 — "Not Denmark-eligible" was offered in Remote/Combined, where
+   it can never match** (the Remote scope excludes explicitly ineligible
+   roles; Combined narrows an eligibility choice to remote mode). The
+   eligibility select is now scope-dependent: All offers all three values,
+   Remote/Combined offer only confirmed or unknown (per the M05 design),
+   Copenhagen area offers none; a conflicting direct URL
+   (`view=remote&eligibility=ineligible`, or Combined + remote +
+   ineligible) gets the standard explanation with the exact constraint
+   removable. The scope-coherence rule is now ONE helper
+   (`incompatibleConstraints`) shared by navigation clearing, the conflict
+   explanation and the removal action, so the three paths cannot drift.
+2. **Standards — duplicated label maps and enum arrays**: the human-readable
+   filter labels now live once (the exported option lists in `FilterBar`)
+   and the chips derive from them; the URL parser arrays are `as const` so
+   the `types.ts` unions remain the contract; the backend computes one
+   `needs_evidence` flag instead of repeating the disjunction.
+3. **Spec A2 — scoped detail under filtered navigation** now has an
+   automated frontend test (filters kept in the URL through detail open,
+   Back and Forward, presentation=list request, inert background, focus
+   restoration to the originating row).
+4. **Spec A1 — tablet width**: 768×1024 was measured in the rendered build
+   after the fixes (no overflow, first title at 294 px, filters + chips
+   working); see §2.
+
+## 5. Remaining limitations
 
 - jsdom cannot verify real layout, so responsive/overflow claims rest on the
-  rendered preview-browser checks above (1280, 390, 320). The preview desktop
-  in this environment stopped re-drawing larger window sizes after the
-  first pass (as 1440 px in M05B), so the 768×1024 tablet width was not
-  re-measured in this slice; 1280×800 was measured exactly.
+  rendered preview-browser checks above (1280, 768, 390, 320). The preview
+  desktop in this environment stopped re-drawing window sizes larger than
+  the current one after the first pass (as 1440 px in M05B), so widths were
+  measured one fresh tab per size; 1280×800, 768×1024, 390×844 and 320×700
+  were each measured exactly.
 - Live provider actions were not exercised (no provider requests by design);
   the Live search destination keeps its existing verified behavior and is
   unaffected by the Browse preference (unit-tested).
@@ -223,7 +259,7 @@ no new integration, no provider request, no scheduler start.
   re-sighted vacancies (first discovery old, last observation fresh) or in
   `availability=inspect` — both covered by tests.
 
-## 5. Remaining gates
+## 6. Remaining gates
 
 Codex review of the PR; owner authorization for merge (not requested, not
 taken). M05D is not started. Independent owner ranking review and the

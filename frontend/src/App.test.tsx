@@ -1784,3 +1784,72 @@ describe("M05B follow-ups", () => {
     expect(screen.getByText(/only an explicit Live search sends the necessary request parameters/)).toBeInTheDocument();
   });
 });
+
+describe("M05C review resolutions", () => {
+  it("keeps filters, order and page through detail open and browser Back, with focus restoration", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?family=software&age=7");
+    const { container } = render(<App />);
+    await screen.findByText("1–20 of 22 matching jobs");
+    const rowButton = await screen.findByRole("button", { name: "Engineer Role 25" });
+    await userEvent.click(rowButton);
+    // The detail request is scoped to the list (presentation=list) and the
+    // URL keeps the filters plus the selection.
+    await waitFor(() => expect(calls).toContain("/jobs/25?presentation=list"));
+    expect(window.location.search).toBe("?family=software&age=7&job=25");
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveFocus();
+    expect(container.querySelector(".app")).toHaveAttribute("inert");
+    // Browser Back closes the detail and keeps the committed filter query.
+    window.history.back();
+    await waitFor(() => expect(window.location.search).toBe("?family=software&age=7"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=software"));
+    expect(jobsCalls(calls).at(-1)).toContain("discovered_within_days=7");
+    expect(await screen.findByText("1–20 of 22 matching jobs")).toBeInTheDocument();
+    expect(rowButton).toHaveFocus();
+    // Forward reopens the detail.
+    window.history.forward();
+    await waitFor(() => expect(window.location.search).toContain("job=25"));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("offers eligibility choices per scope: ineligible only in All; remote+ineligible direct URL is explained and removable", async () => {
+    const { calls } = installMockApi();
+    const view = render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // All scope: all three eligibility choices are offered.
+    await openFilters();
+    let options = within(screen.getByLabelText("Denmark eligibility"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(options).toEqual([
+      "Any Denmark eligibility",
+      "Denmark-eligible",
+      "Not Denmark-eligible",
+      "Eligibility unknown",
+    ]);
+    // Remote scope: confirmed-ineligible can never match there (the scope
+    // excludes explicitly ineligible roles), so it is not offered.
+    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
+    await openFilters();
+    options = within(screen.getByLabelText("Denmark eligibility"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(options).toEqual(["Any Denmark eligibility", "Denmark-eligible", "Eligibility unknown"]);
+    // A conflicting direct URL gets the explanation and a removable constraint.
+    view.unmount();
+    window.history.replaceState(null, "", "/?view=remote&eligibility=ineligible");
+    render(<App />);
+    expect(
+      await screen.findByText(/eligibility “Not Denmark-eligible” cannot apply in the Remote scope/),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(jobsCalls(calls).at(-1)).toContain("view=remote");
+    expect(jobsCalls(calls).at(-1)).toContain("eligibility=ineligible");
+    await userEvent.click(screen.getByRole("button", { name: /Remove incompatible filters/ }));
+    await waitFor(() => expect(window.location.search).toBe("?view=remote"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("eligibility="));
+    expect(await screen.findByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+  });
+});
