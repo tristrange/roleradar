@@ -163,6 +163,25 @@ typing or navigation.
   newest-first shortcut; tablet 768 live; phone 390 Browse, live expanded
   (light + dark), live search; phone 320 live.
 
+## 2a. Codex review of PR #23 (2026-12-06)
+
+Two P2 findings on `frontend/src/components/LiveResults.tsx`, both resolved
+with regression tests (82 frontend tests now pass):
+
+1. **Rejection-only partial outcomes were invisible.** A Careers Denmark
+   `status="partial"` caused only by rejected/filtered rows (no cap, no failed
+   later page) showed no notice. Every partial outcome now gets a visible
+   "Partial results" notice; "more may exist" is claimed only for
+   capped/incomplete responses, and the detailed counters stay behind the
+   closed accounting disclosure.
+2. **Duplicate evidence-panel DOM IDs across result sets.** The board lookup
+   and keyword search can be visible at once and both assigned ordinals from
+   zero, so `live-evidence-0` could exist twice and make `aria-controls`
+   ambiguous. Evidence panel IDs are now namespaced by a globally unique
+   result-set id (`nextLiveResultSetId()` shared across both panels), and the
+   test expands ordinal 0 in both result sets and asserts unique IDs with
+   each `aria-controls` resolving inside its own result set.
+
 ## 3. Preserved behavior (explicitly checked)
 
 All M04E/M04F/M06A.1/M05A–M05C backend contracts and tests are unchanged and

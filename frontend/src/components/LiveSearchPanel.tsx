@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, searchLive } from "../api";
 import { Loading } from "./Status";
-import { LiveResultSet, type LiveResultState } from "./LiveResults";
+import { LiveResultSet, nextLiveResultSetId, type LiveResultState } from "./LiveResults";
 import type { LiveSearchArea, LiveSearchSource } from "../types";
 
 /** Maximum UI lifetime of one live search result set (M04F brief), as an
@@ -130,7 +130,7 @@ export function LiveSearchPanel({
     try {
       const result = await searchLive({ source: sourceKey, query: term, area, pages });
       if (my !== seq.current) return; // cleared or superseded meanwhile
-      setSearch({ id: my, kind: "search", sourceKey, area, result, expiresAt });
+      setSearch({ id: nextLiveResultSetId(), kind: "search", sourceKey, area, result, expiresAt });
     } catch (err) {
       if (my !== seq.current) return;
       const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);

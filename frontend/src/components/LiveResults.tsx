@@ -28,6 +28,20 @@ import type {
  * no canonical ID, no catalog detail route, no provider request on expand.
  */
 
+let nextResultSetId = 0;
+
+/**
+ * Globally unique id for a new transient live result set. The board-lookup
+ * and keyword-search panels each keep their own sequence guard, so their
+ * local counters can coincide — a shared counter guarantees the DOM IDs
+ * derived from `state.id` never collide across simultaneously visible
+ * result sets (Codex review, PR #23).
+ */
+export function nextLiveResultSetId(): number {
+  nextResultSetId += 1;
+  return nextResultSetId;
+}
+
 /** One transient live result set with its ABSOLUTE expiry deadline. */
 export interface LiveResultState {
   /** Monotonic result-set id — used as the React key of the result set, so
@@ -209,13 +223,27 @@ export function LiveResultSet({
         </button>
       </div>
 
-      {(capped || incomplete) && hasRows && (
+      {/* Codex review: EVERY partial outcome gets a visible notice — also
+          rejection-only partials (no cap, no failed page), which would
+          otherwise look like an ordinary successful response. Detailed
+          counters stay behind the accounting disclosure. */}
+      {r.status === "partial" && hasRows && (
         <p className="state state-empty" role="status">
-          Partial results:{" "}
-          {capped ? "the response hit its row/page cap" : "a later page failed"}
-          {search?.stop_reason && !incomplete ? ` (stopped: ${search.stop_reason})` : ""}
-          {incomplete && search?.stop_reason ? ` (${search.stop_reason})` : ""} — more may exist.
-          The rows below are kept and shown.
+          {capped || incomplete ? (
+            <>
+              Partial results:{" "}
+              {capped ? "the response hit its row/page cap" : "a later page failed"}
+              {search?.stop_reason && !incomplete ? ` (stopped: ${search.stop_reason})` : ""}
+              {incomplete && search?.stop_reason ? ` (${search.stop_reason})` : ""} — more may exist.
+              The rows below are kept and shown.
+            </>
+          ) : (
+            <>
+              Partial results: some raw rows were rejected or filtered out during validation — the{" "}
+              {r.rows_returned} returned row{r.rows_returned === 1 ? "" : "s"} below are the valid
+              ones. The detailed counters are behind the accounting disclosure below.
+            </>
+          )}
         </p>
       )}
 
@@ -280,6 +308,12 @@ export function LiveResultSet({
               key={row.ordinal}
               row={row}
               sourceName={r.source.name}
+              // Codex review: namespace the evidence-panel DOM ID by the
+              // unique result-set id — both result sets (board lookup and
+              // keyword search) can be visible at once and both assign
+              // ordinals from zero, so the bare ordinal would duplicate IDs
+              // and make aria-controls ambiguous.
+              idPrefix={`live-evidence-${state.id}`}
               open={openOrdinal === row.ordinal}
               onToggle={() => setOpenOrdinal(openOrdinal === row.ordinal ? null : row.ordinal)}
             />
@@ -437,17 +471,20 @@ function LiveStatusMessage({ state }: { state: LiveResultState }) {
 function LiveRow({
   row,
   sourceName,
+  idPrefix,
   open,
   onToggle,
 }: {
   row: LiveRowModel;
   sourceName: string;
+  /** Unique-per-result-set prefix for the evidence panel's DOM ID. */
+  idPrefix: string;
   open: boolean;
   onToggle: () => void;
 }) {
   const listing = safeUrl(row.listingUrl);
   const apply = safeUrl(row.applyUrl);
-  const evidenceId = `live-evidence-${row.ordinal}`;
+  const evidenceId = `${idPrefix}-${row.ordinal}`;
   return (
     <li className="job-row live-row">
       <button

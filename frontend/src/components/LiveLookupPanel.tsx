@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchLiveBoards, fetchLiveSearchSources, lookupLive } from "../api";
 import { Loading } from "./Status";
-import { LiveResultSet, type LiveResultState } from "./LiveResults";
+import { LiveResultSet, nextLiveResultSetId, type LiveResultState } from "./LiveResults";
 import { LiveSearchPanel } from "./LiveSearchPanel";
 import type { LiveBoard, LiveSearchSource } from "../types";
 
@@ -151,7 +151,7 @@ export function LiveLookupPanel({ params }: { params: URLSearchParams }) {
     try {
       const result = await lookupLive(key);
       if (my !== seq.current) return; // cleared or superseded meanwhile
-      setLive({ id: my, kind: "lookup", sourceKey: key, result, expiresAt });
+      setLive({ id: nextLiveResultSetId(), kind: "lookup", sourceKey: key, result, expiresAt });
     } catch (err) {
       if (my !== seq.current) return;
       const detail = err instanceof ApiError ? `${err.status} ${err.message}` : String(err);

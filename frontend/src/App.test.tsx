@@ -2352,3 +2352,80 @@ describe("M05D live workspace presentation", () => {
     expect(searchCalls(calls).length).toBe(1);
   });
 });
+
+describe("M05D Codex review resolutions (PR #23)", () => {
+  function searchCalls(calls: string[]): string[] {
+    return calls.filter((c) => c === "/live/search");
+  }
+
+  async function renderOnLive() {
+    const mock = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/boards"));
+    return mock;
+  }
+
+  it("shows a visible notice for rejection-only partial search outcomes; counters stay behind disclosure", async () => {
+    const { calls } = await renderOnLive();
+    // partial caused ONLY by rejected rows: no cap, no failed later page
+    liveSearchScript = () => ({
+      body: {
+        ...LIVE_SEARCH_OK,
+        status: "partial",
+        capped: false,
+        later_page_failed: false,
+        stop_reason: "exhausted",
+        raw_rows: 4,
+        rows_returned: 1,
+        rejected_count: 3,
+        duplicate_count: 0,
+        filtered_count: 0,
+        items: LIVE_SEARCH_OK.items,
+      },
+    });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "engineer");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    // The partial outcome is visible WITHOUT opening the disclosure…
+    expect(
+      await screen.findByText(/Partial results: some raw rows were rejected or filtered out during validation/),
+    ).toBeInTheDocument();
+    // …the valid rows are still shown, and "more may exist" is NOT claimed
+    // (that wording is reserved for capped/incomplete responses).
+    expect(screen.getByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+    expect(screen.queryByText(/more may exist/)).not.toBeInTheDocument();
+    // …and the detailed counters remain behind the closed disclosure.
+    const details = screen
+      .getByText("Request accounting and response details")
+      .closest("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(searchCalls(calls).length).toBe(1);
+  });
+
+  it("namespaces evidence panel IDs per result set so aria-controls stays unambiguous", async () => {
+    await renderOnLive();
+    // Both result sets visible at once: board lookup + keyword search.
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    const lookupBtn = await screen.findByRole("button", { name: "Senior Backend Engineer (live)" });
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    const searchBtn = await screen.findByRole("button", { name: "Senior Platform Engineer (live search)" });
+    // Expand ordinal 0 in BOTH result sets.
+    await userEvent.click(lookupBtn);
+    await userEvent.click(searchBtn);
+    const panels = [...document.querySelectorAll('[id^="live-evidence-"]')];
+    expect(panels.length).toBe(2);
+    const ids = panels.map((el) => el.id);
+    expect(new Set(ids).size).toBe(2); // unique across both result sets
+    // Each row's aria-controls resolves to the panel inside ITS OWN result set.
+    for (const btn of [lookupBtn, searchBtn]) {
+      const controls = btn.getAttribute("aria-controls");
+      expect(controls).toBeTruthy();
+      const panel = document.getElementById(controls ?? "");
+      expect(panel).not.toBeNull();
+      expect(btn.closest(".live-results")?.contains(panel)).toBe(true);
+    }
+    expect(lookupBtn.getAttribute("aria-controls")).not.toBe(searchBtn.getAttribute("aria-controls"));
+  });
+});
