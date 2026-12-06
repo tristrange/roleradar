@@ -114,7 +114,7 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
 // --- M06A synthetic relevance explanations (shapes mirror the API) ----------
 
 export const RELEVANCE_STRONG: Relevance = {
-  rules_version: "m06a.7-2026-12-05",
+  rules_version: "m06a.8-2026-12-06",
   profile_version: 1,
   profile_source: "file",
   order: "relevance",

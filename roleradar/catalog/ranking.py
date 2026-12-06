@@ -16,7 +16,13 @@ Design (approved M06A brief):
   eligibility stay independent facts (same separation as catalog.geo).
 - A small VERSIONED bilingual (English/Danish) rule set over the title with
   word boundaries and explicit negative cases (technical sales, recruiting,
-  data entry, open applications, business operations labelled AI). Explicit
+  data entry, open applications, business operations labelled AI). m06a.8:
+  a PREFERRED family (software, ai_ml, data_engineering) is only assigned on
+  meaningful POSITIVE occupational evidence — a bare or ambiguously qualified
+  "engineer/developer/udvikler/ingeniør" word abstains (UNKNOWN, still
+  browsable) unless the title also carries supported technical context
+  (software-specific wording, a programming language/stack, or a
+  platform/security/QA context that makes the role adjacent). Explicit
   structured evidence (the ``employment_type`` field) is kept separate from
   title-derived signals; every surfaced reason names the contributing field
   and its source when provenance is available.
@@ -53,7 +59,7 @@ from typing import Literal
 from roleradar.catalog.workplace import WorkplaceAssessment, assess_workplace
 from roleradar.domain import DenmarkEligibility, WorkMode
 
-RULES_VERSION = "m06a.7-2026-12-05"
+RULES_VERSION = "m06a.8-2026-12-06"
 PROFILE_VERSION = 1
 
 
@@ -107,7 +113,9 @@ _ALL_GEOGRAPHY = tuple(g.value for g in GeographySignal)
 # Versioned bilingual rule set (English + Danish), all with word boundaries.
 # Order matters: explicit negative cases first, then the more specific
 # families, then broader software wording, then adjacent, then bare role
-# words. The literal matched term is recorded as explanation evidence.
+# words GATED on supported technical context (m06a.8), then graduate
+# programmes, then abstention. The literal matched term is recorded as
+# explanation evidence.
 # ---------------------------------------------------------------------------
 
 # Negative cases: a hit here classifies NOT_ENGINEERING even when a positive
@@ -125,10 +133,13 @@ _NEGATIVE = re.compile(
 )
 # AI/ML tokens: require an engineering word too, so "AI Product Manager"
 # abstains (unknown) instead of being labelled an engineering role. Danish
-# compounds ("maskinlæringsingeniør") are matched suffix-tolerantly.
+# compounds ("maskinlæringsingeniør") are matched suffix-tolerantly. m06a.8
+# adds the recognizable ML specializations deep learning / computer vision /
+# reinforcement learning (EN + DA).
 _AI_TOKEN = re.compile(
     r"\b(?:ai|ml|llm|genai|gen\s?ai|generative\s+ai|generativ\s+ai|machine\s+learning"
-    r"|maskinlæring\w*|kunstig\s+intelligens)\b",
+    r"|maskinlæring\w*|kunstig\s+intelligens"
+    r"|deep\s+learning|dyb\s+læring|computer\s+vision|reinforcement\s+learning)\b",
     re.IGNORECASE,
 )
 # Engineering role words: English with word boundaries, Danish role words as
@@ -137,8 +148,12 @@ _ENG_WORD = re.compile(
     r"\b(?:engineer|developer|developler|scientist|forsker)\b|\b\w*(?:udvikler|ingeniør|programmør)\b",
     re.IGNORECASE,
 )
+# Data engineering: the "data engineer" / "data platform" specializations,
+# plus the analytics-engineer specialization (m06a.8, a recognized data
+# engineering title previously claimed by the bare "engineer" word).
 _DATA_ENGINEERING = re.compile(
-    r"\bdata\s+(?:engineer|ingeniør)\b|\b\w*data(?:ingeniør|engineer)\b|\bdata\s+platform\b",
+    r"\bdata\s+(?:engineer|ingeniør)\b|\b\w*data(?:ingeniør|engineer)\b|\bdata\s+platform\b"
+    r"|\banalytics\s+(?:engineer|ingeniør)\b",
     re.IGNORECASE,
 )
 _SOFTWARE_PREFIX = re.compile(
@@ -147,22 +162,17 @@ _SOFTWARE_PREFIX = re.compile(
     r"|\b(?:software|backend|back[\s-]?end)\s+engineering\b",
     re.IGNORECASE,
 )
-# Qualified non-software engineering titles: abstain (UNKNOWN) instead of
-# letting a bare "engineer" word claim the software family — a hardware,
-# network, mechanical or similar engineer is not a software role. Up to two
-# qualifier words may sit between the discipline and the role word, so
-# "Mechanical Design Engineer" abstains too (M06A.1 reviewed trade-off).
-_NON_SOFTWARE_ENGINEERING = re.compile(
-    r"\b(?:hardware|network|mechanical|civil|electrical|cryogenic|firmware|rf|analog|optical)"
-    r"\s+(?:\w+\s+){0,2}?(?:engineer|ingeniør)\b",
-    re.IGNORECASE,
-)
-# Danish non-software engineering compounds ("kvalitetsingeniør" = quality
-# engineer, ...) abstain instead of being claimed by the bare
-# udvikler/ingeniør suffix rule.
-_NON_SOFTWARE_ENGINEERING_DK = re.compile(
-    r"\b\w*(?:kvalitetsingeniør|maskiningeniør|bygningsingeniør|elektroingeniør|"
-    r"produktionsingeniør|anlægsingeniør|kemiingeniør|miljøingeniør)\b",
+# Customer-facing / support wording (m06a.8): an engineer title carried only
+# by this wording is NOT positive engineering evidence — solutions, forward
+# deployed, support, field-application, customer-success, presales, helpdesk
+# and service-desk "engineers" abstain instead of claiming a preferred family
+# ("AI Solution Engineer" must not become ai_ml, "PNT Solutions Engineer"
+# must not become software).
+_CUSTOMER_FACING = re.compile(
+    r"\b(?:solutions?\s+engineer|forward\s+deployed|"
+    r"support\s+engineer|technical\s+support|field\s+(?:application\s+)?engineer|"
+    r"customer\s+success\s+engineer|presales|pre[\s-]?sales|help\s?desk|service\s+desk|"
+    r"anvendelsesingeniør|løsningsingeniør|supportingeniør)\b",
     re.IGNORECASE,
 )
 _ADJACENT = [
@@ -183,13 +193,74 @@ _ADJACENT = [
     # "Business Analyst" / "Analytiker" abstains (UNKNOWN).
     re.compile(r"\bdata\s+analyst\b|\bdataanalytiker\b", re.IGNORECASE),
 ]
-_SOFTWARE_BARE = re.compile(
-    r"\b(?:softwareudvikler|softwareingeniør|backendudvikler|backendingeniør|webudvikler|"
-    r"appudvikler|programmør|programmer|developer|engineer)\b|\b\w*(?:udvikler|ingeniør)\b",
+# Qualified non-software engineering titles: abstain (UNKNOWN) instead of
+# letting a bare "engineer" word claim the software family — a hardware,
+# network, mechanical or similar engineer is not a software role. Up to two
+# qualifier words may sit between the discipline and the role word, so
+# "Mechanical Design Engineer" abstains too (M06A.1 reviewed trade-off).
+# m06a.8 adds electronics and firewall engineering.
+_NON_SOFTWARE_ENGINEERING = re.compile(
+    r"\b(?:hardware|network|mechanical|civil|electrical|cryogenic|firmware|rf|analog|optical"
+    r"|electronics|firewall)"
+    r"\s+(?:\w+\s+){0,2}?(?:engineer|ingeniør)\b",
     re.IGNORECASE,
 )
-# Graduate programmes are adjacent ONLY when no role word matched (a
-# "Graduate Software Engineer" is a software role with an early marker).
+# Danish non-software engineering compounds ("kvalitetsingeniør" = quality
+# engineer, ...) abstain instead of being claimed by the bare
+# udvikler/ingeniør suffix rule.
+_NON_SOFTWARE_ENGINEERING_DK = re.compile(
+    r"\b\w*(?:kvalitetsingeniør|maskiningeniør|bygningsingeniør|elektroingeniør|"
+    r"produktionsingeniør|anlægsingeniør|kemiingeniør|miljøingeniør|elektronikingeniør)\b",
+    re.IGNORECASE,
+)
+# m06a.8 positive-evidence gate for BARE role words. A bare
+# "engineer/developer/udvikler/ingeniør" only claims a family when the title
+# also carries supported technical context:
+# - _SOFTWARE_CONTEXT: software-specific evidence (software/web/app/mobile
+#   wording, a programming language or stack, low-code, a Danish
+#   qualifier+role compound like "softwareudvikler") -> SOFTWARE.
+# - _ADJACENT_CONTEXT: platform/cloud/infrastructure/security/QA/storage
+#   context -> ADJACENT (technical adjacent role, browsable, not preferred).
+# Punctuation-bearing terms (c++, c#, .net) use token-edge lookarounds like
+# classify_technical, because \b does not fire next to "." or "#".
+_SOFTWARE_CONTEXT = re.compile(
+    r"\b(?:software|websites?|apps?|applications?|mobile|mobil|ios|android|frontend|front[\s-]?end|"
+    r"saas|games?|spil|"
+    r"blockchain|smart\s+contracts?|programming|low[\s-]?code|it[\s-]?(?:udvikler|ingeniør)|"
+    r"programmering|udvikling|java|javascript|typescript|python|golang|rust|ruby|php|kotlin|"
+    r"swift|scala|perl|haskell|elixir|clojure|react|angular|vue|node\.?js|django|flask|"
+    r"html|css|sql|wordpress|salesforce|abap|flutter|dart)\b"
+    r"|(?<!\w)(?:c\+\+|c#|\.net)(?!\w)"
+    r"|\b(?:software|backend|frontend|web|app|mobil)"
+    r"\w*(?:udvikler|ingeniør|programmør|engineer|developer)\b",
+    re.IGNORECASE,
+)
+_ADJACENT_CONTEXT = re.compile(
+    r"\b(?:cloud|sky|platform|infrastruktur|infrastructure|devops|devsecops|sre|"
+    r"site\s+reliability|qa|test|testing|security|sikkerhed|cyber|storage|lagring|"
+    r"container|virtualis\w*|kubernetes|k8s|docker|openshift|ui|ux|database|mysql|"
+    r"postgresql|postgres|mongodb|redis|elasticsearch)\b"
+    r"|\b(?:cloud|sky|platform|sikkerhed|infrastruktur)\w*(?:udvikler|ingeniør|engineer)\b",
+    re.IGNORECASE,
+)
+# Self-qualifying Danish compounds: the qualifier is part of the role word
+# itself ("softwareudvikler", "backendingeniør", "programmør"), so they claim
+# SOFTWARE directly. A BARE role word ("engineer", "developer", "udvikler",
+# "ingeniør" suffix with no qualifier) no longer does (m06a.8) — that is what
+# let "Finance Systems Engineer" claim the software family.
+_SOFTWARE_SELF_QUALIFIED = re.compile(
+    r"\b(?:softwareudvikler|softwareingeniør|backendudvikler|backendingeniør|webudvikler|"
+    r"appudvikler|programmør|programmer)\b",
+    re.IGNORECASE,
+)
+_SOFTWARE_BARE = re.compile(
+    r"\b(?:developer|developler|engineer)\b|\b\w*(?:udvikler|ingeniør)\b",
+    re.IGNORECASE,
+)
+# Graduate programmes are adjacent ONLY when no positive role evidence claimed
+# a family (a "Graduate Software Engineer" is a software role with an early
+# marker; a "Graduate Geotechnical Engineer" abstains on the bare word and
+# falls through to the graduate marker -> adjacent, never preferred).
 _GRADUATE = re.compile(r"\b(?:graduate|nyuddannet)\b", re.IGNORECASE)
 
 # Seniority markers (title-derived; the catalog has no structured seniority
@@ -428,19 +499,31 @@ def classify_occupation(title: str) -> tuple[RoleFamily, tuple[str, ...]]:
 
     Returns the family and the literal matched terms (explanation evidence).
     Negative cases win over positive ones; absent signals abstain to UNKNOWN.
+    m06a.8: a preferred family (software / ai_ml / data_engineering) requires
+    meaningful POSITIVE occupational evidence — a bare or ambiguously
+    qualified engineer/developer word only claims a family when supported
+    technical context is also present (software-specific wording or a
+    language/stack -> SOFTWARE; platform/security/QA context -> ADJACENT);
+    otherwise it abstains to UNKNOWN and stays browsable. Customer-facing
+    wording (solutions/forward-deployed/support/field-application engineer)
+    blocks the positive claims entirely.
     """
     neg = _NEGATIVE.search(title)
     if neg:
         return RoleFamily.NOT_ENGINEERING, (neg.group(0),)
+    weak = _CUSTOMER_FACING.search(title)
     ai = _AI_TOKEN.search(title)
     eng = _ENG_WORD.search(title)
-    if ai and eng:
+    if ai and eng and not weak:
         return RoleFamily.AI_ML, (ai.group(0), eng.group(0))
     data = _DATA_ENGINEERING.search(title)
     if data:
         return RoleFamily.DATA_ENGINEERING, (data.group(0),)
     sw = _SOFTWARE_PREFIX.search(title)
-    if sw:
+    # Customer-facing wording demotes an "Application Engineer" prefix match
+    # ("Field Application Engineer"), while an explicit "Software Engineer" /
+    # "Backend Developer" literal still claims software.
+    if sw and not (weak and re.match(r"applications?\s", sw.group(0), re.IGNORECASE)):
         return RoleFamily.SOFTWARE, (sw.group(0),)
     for pattern in _ADJACENT:
         m = pattern.search(title)
@@ -449,9 +532,26 @@ def classify_occupation(title: str) -> tuple[RoleFamily, tuple[str, ...]]:
     non_sw = _NON_SOFTWARE_ENGINEERING.search(title) or _NON_SOFTWARE_ENGINEERING_DK.search(title)
     if non_sw:
         return RoleFamily.UNKNOWN, (non_sw.group(0),)
+    selfq = _SOFTWARE_SELF_QUALIFIED.search(title)
+    if selfq and not weak:
+        return RoleFamily.SOFTWARE, (selfq.group(0),)
     bare = _SOFTWARE_BARE.search(title)
-    if bare:
-        return RoleFamily.SOFTWARE, (bare.group(0),)
+    if bare and not weak:
+        ctx = _SOFTWARE_CONTEXT.search(title)
+        if ctx:
+            return RoleFamily.SOFTWARE, (bare.group(0), ctx.group(0))
+        adj = _ADJACENT_CONTEXT.search(title)
+        if adj:
+            return RoleFamily.ADJACENT, (bare.group(0), adj.group(0))
+    refused = weak or bare
+    if refused is not None:
+        # A bare role word (or customer-facing wording) without supported
+        # technical context abstains; the matched term is still recorded so
+        # the explanation shows WHICH word was insufficient.
+        grad = _GRADUATE.search(title)
+        if grad:
+            return RoleFamily.ADJACENT, (grad.group(0),)
+        return RoleFamily.UNKNOWN, (refused.group(0),)
     grad = _GRADUATE.search(title)
     if grad:
         return RoleFamily.ADJACENT, (grad.group(0),)

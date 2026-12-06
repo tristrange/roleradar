@@ -437,9 +437,7 @@ def test_role_family_filter_including_unknown(client, seeded) -> None:
         "Backend Engineer",
         "Part-time Backend Developer",
         "Graduate Software Developer",
-        "Københavns Finest Udvikler",
         "Employer's % Backend Engineer",
-        "Merged Board Engineer",
     }
     assert titles(body(client, role_family="ai_ml", limit=100)) == {"Senior AI Engineer"}
     # The retention-suppressed expired "Expired AI Engineer" never matches.
@@ -447,9 +445,13 @@ def test_role_family_filter_including_unknown(client, seeded) -> None:
     assert titles(body(client, role_family="adjacent", limit=100)) == {"Junior Platform Engineer"}
     assert titles(body(client, role_family="not_engineering", limit=100)) == {"Data Entry Clerk"}
     # Explicit Unknown is a selectable narrowing (abstention), and the default
-    # (unset) preserves unknown rows instead of dropping them.
+    # (unset) preserves unknown rows instead of dropping them. m06a.8: bare
+    # "engineer"/"udvikler" wording without supported technical context
+    # ("Merged Board Engineer", "Københavns Finest Udvikler") abstains here too.
     assert titles(body(client, role_family="unknown", limit=100)) == {
-        "Part-time Mechanical Engineer"
+        "Part-time Mechanical Engineer",
+        "Københavns Finest Udvikler",
+        "Merged Board Engineer",
     }
     assert "Part-time Mechanical Engineer" in titles(body(client, limit=100))
 
@@ -531,9 +533,7 @@ def test_combined_filters_narrow_together(client, seeded) -> None:
     )
     assert titles(resp) == {
         "Backend Engineer",
-        "Københavns Finest Udvikler",
         "Employer's % Backend Engineer",
-        "Merged Board Engineer",
     }
     # Combined with view + work_mode. The merged vacancy's canonical work
     # mode resolves from its tier-0 board occurrence (onsite), so it is not
@@ -547,7 +547,6 @@ def test_combined_filters_narrow_together(client, seeded) -> None:
     )
     assert titles(resp2) == {
         "Backend Engineer",
-        "Københavns Finest Udvikler",
         "Graduate Software Developer",
         "Part-time Backend Developer",
     }

@@ -202,7 +202,7 @@ def test_uncertainty_levels_follow_consistent_unknowns() -> None:
     assert none_unknown.unknowns == ()
     assert none_unknown.uncertainty == "low"
     one_unknown = assess(
-        item(11, "Junior Developer", "Full-time", WorkMode.HYBRID, "Copenhagen"), PROFILE
+        item(11, "Junior Backend Developer", "Full-time", WorkMode.HYBRID, "Copenhagen"), PROFILE
     )
     assert one_unknown.unknowns == ("technical",)
     assert one_unknown.uncertainty == "low"
@@ -239,7 +239,7 @@ def test_title_only_employment_signal_is_labelled_as_title() -> None:
 
 
 def test_rules_version_is_bumped_and_sort_key_structure_unchanged() -> None:
-    assert RULES_VERSION == "m06a.7-2026-12-05"
+    assert RULES_VERSION == "m06a.8-2026-12-06"
     a = assess(item(14, "Backend Developer", "Full-time"), PROFILE)
     assert (
         len(a.sort_key) == 7
