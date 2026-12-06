@@ -1853,3 +1853,54 @@ describe("M05C review resolutions", () => {
     expect(await screen.findByText("1–12 of 12 matching jobs")).toBeInTheDocument();
   });
 });
+
+describe("M05C Codex review resolutions", () => {
+  it("removing the Mode chip while an eligibility filter is active clears the eligibility narrowing visibly", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Denmark eligibility"), "eligible");
+    await waitFor(() => expect(window.location.search).toContain("eligibility=eligible"));
+    expect(window.location.search).toContain("mode=remote");
+    expect(jobsCalls(calls).at(-1)).toContain("work_mode=remote");
+    // Removing the Mode chip must not leave a remote-less eligibility filter.
+    await userEvent.click(screen.getByRole("button", { name: /Remove filter Mode: Remote/ }));
+    await waitFor(() => expect(window.location.search).not.toContain("mode="));
+    expect(window.location.search).not.toContain("eligibility=");
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).not.toContain("work_mode=");
+      expect(last).not.toContain("eligibility=");
+    });
+    expect(await screen.findByText(/Cleared the Denmark eligibility filter together with the work-mode constraint/)).toBeInTheDocument();
+    // "All modes" through the select does the same.
+    await userEvent.selectOptions(screen.getByLabelText("Denmark eligibility"), "unknown");
+    await waitFor(() => expect(window.location.search).toContain("eligibility=unknown"));
+    await userEvent.selectOptions(screen.getByLabelText("Work mode"), "");
+    await waitFor(() => expect(window.location.search).not.toContain("eligibility="));
+    expect(window.location.search).not.toContain("mode=");
+    expect(await screen.findByText(/Cleared the Denmark eligibility filter/)).toBeInTheDocument();
+  });
+
+  it("resetting the saved Browse default resets pagination when it changes the effective order", async () => {
+    const { calls } = installMockApi();
+    window.localStorage.setItem("roleradar:browse-order", "relevance");
+    window.history.replaceState(null, "", "/?page=2");
+    render(<App />);
+    // Saved relevance applies at the bare URL; page 2 is requested.
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    await openFilters();
+    await userEvent.click(screen.getByRole("button", { name: /Reset saved Browse default/ }));
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBeNull();
+    // The effective order changed to newest: page reset, offset back to 0.
+    await waitFor(() => expect(window.location.search).not.toContain("page="));
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).not.toContain("order=");
+      expect(last).toContain("offset=0");
+    });
+    expect(await screen.findByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+  });
+});

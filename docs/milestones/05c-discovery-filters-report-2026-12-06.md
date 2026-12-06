@@ -127,8 +127,8 @@ dependencies):
   inspect mode with the age filter; 422 on invalid enums/ages; bare-request
   defaults unchanged; assessment-reuse counts; detail scoping under
   filtered navigation.
-- Frontend (from `frontend/`): `npm test` — **65 passed** (46 pre-existing +
-  19 new M05C cases: query construction, every filter select → URL + API
+- Frontend (from `frontend/`): `npm test` — **67 passed** (46 pre-existing +
+  21 new M05C cases: query construction, every filter select → URL + API
   params, chips and individual removal, Clear all, Unknown narrowing with
   default preservation, counts agreeing with shown rows, eligibility→remote
   narrowing and its visible clearing, scope-switch visible clearing,
@@ -237,6 +237,21 @@ handing back; all substantive findings were resolved with regression tests:
 4. **Spec A1 — tablet width**: 768×1024 was measured in the rendered build
    after the fixes (no overflow, first title at 294 px, filters + chips
    working); see §2.
+
+## 4a. Codex review of PR #22
+
+Two P2 findings, both resolved with regression tests:
+
+1. **Removing the Mode chip while an eligibility filter is active left the
+   eligibility narrowing without its remote constraint.** Any UI path that
+   removes work mode away from `remote` while an eligibility filter is set
+   (the Mode chip, or "All modes" in the select) now clears the eligibility
+   filter visibly with a note, so the request never carries an eligibility
+   value without `work_mode=remote`.
+2. **Resetting the saved Browse preference changed the effective order
+   without resetting pagination.** The set/reset preference actions now
+   reset `page` and `job` exactly like the Order control whenever the
+   effective Browse order changes (no explicit `order` in the URL).
 
 ## 5. Remaining limitations
 

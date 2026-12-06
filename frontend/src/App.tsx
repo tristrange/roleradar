@@ -117,6 +117,21 @@ export default function App() {
     update(updates);
   };
 
+  // M05C: changing the saved Browse preference can change the EFFECTIVE order
+  // (when the URL has no explicit `order`), so pagination and selection reset
+  // exactly like the Order control does. The preference controls only render
+  // in Browse, and For You / Live never read the preference.
+  const handleSetBrowsePref = (o: Order) => {
+    setBrowsePref(o);
+    if (dest === "browse" && !params.has("order") && o !== order) update({ page: null, job: null });
+  };
+  const handleResetBrowsePref = () => {
+    const orderCameFromPref =
+      dest === "browse" && !params.has("order") && browsePref !== null && order === browsePref;
+    resetBrowsePref();
+    if (orderCameFromPref) update({ page: null, job: null });
+  };
+
   const discoveryOpen = dest === "browse" || dest === "foryou";
 
   return (
@@ -176,8 +191,8 @@ export default function App() {
           availability={availability}
           order={order}
           browsePref={browsePref}
-          onSetBrowsePref={setBrowsePref}
-          onResetBrowsePref={resetBrowsePref}
+          onSetBrowsePref={handleSetBrowsePref}
+          onResetBrowsePref={handleResetBrowsePref}
           update={update}
           replace={replace}
           navNonce={navNonce}

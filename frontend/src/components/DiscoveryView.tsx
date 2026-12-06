@@ -216,12 +216,13 @@ export function DiscoveryView({
   const setSource = (s: string) => resetResult({ source: s || null });
   const setMode = (m: WorkMode | "") => {
     const updates: Record<string, string | null> = { mode: m || null };
-    if (m && m !== "remote" && eligibility) {
+    if (m !== "remote" && eligibility) {
       // An explicit Denmark eligibility choice narrows to remote roles, so
-      // a non-remote mode makes it impossible: clear it visibly.
+      // any non-remote mode (incl. "All modes") makes it impossible: clear
+      // it visibly.
       updates.eligibility = null;
       setClearedNote(
-        `Cleared the Denmark eligibility filter: an explicit eligibility choice narrows to remote roles, so it cannot combine with work mode “${labelOf(MODE_OPTIONS, m)}”.`,
+        `Cleared the Denmark eligibility filter: an explicit eligibility choice narrows to remote roles, so it cannot combine with ${m ? `work mode “${labelOf(MODE_OPTIONS, m)}”` : "“All modes”"}`,
       );
     }
     resetResult(updates);
@@ -267,6 +268,16 @@ export function DiscoveryView({
       q: null,
     });
   const removeFilter = (key: string) => {
+    // Codex review: removing the work-mode constraint that an eligibility
+    // selection depends on must clear the eligibility narrowing visibly too
+    // (an explicit eligibility choice narrows to remote roles).
+    if (key === "mode" && eligibility) {
+      setClearedNote(
+        "Cleared the Denmark eligibility filter together with the work-mode constraint: an explicit eligibility choice narrows to remote roles.",
+      );
+      resetResult({ mode: null, eligibility: null });
+      return;
+    }
     setClearedNote(null);
     resetResult({ [key]: null });
   };
