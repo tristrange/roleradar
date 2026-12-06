@@ -241,10 +241,26 @@ Jobicy batch status verification runs INSIDE the source's own eligible
 ## Inspection dashboard (M02B)
 
 The `frontend/` directory is a minimal React + TypeScript + Vite app that
-browses the local catalog through the JSON API only (Local / Remote / All
-views, search, source and work-mode filters, pagination, job detail with
-attribution links, catalog/source counts, recent ingestion runs). It has no
-backend of its own and keeps the loopback-only boundary.
+browses the local catalog through the JSON API only. It has no backend of its
+own and keeps the loopback-only boundary.
+
+M05B turns it into a small app shell with four destinations on one root URL
+(the existing query-state model — no router): **Browse** is the bare URL (All
+scope, newest-first), **For You** (`?dest=foryou`) opens the Combined scope in
+relevance order (`order=relevance`), **Live search** (`?dest=live`) mounts the
+transient live lookup/search controls, and **Operations** (`?dest=ops`) shows
+catalog inventory, recent ingestion runs, source health, retention
+diagnostics, the configured area municipalities and the API/health links.
+The geographic scope (`view=all|local|remote|combined`), committed search
+(`q`), filters (`source`, `work_mode`, `inspect`), order, page and the selected
+vacancy (`job`) stay in the URL query, so old links keep working and
+Back/Forward restore the committed URL; a detail dialog is focus-managed
+(Escape/Close, inert background, focus restoration). Operational diagnostics
+(`/ingestion-runs`, `/sources`) are fetched ONLY while Operations is mounted —
+routine Browse/For You navigation requests just `/jobs` and `/catalog/summary`
+and never dispatches a live provider POST. The appearance control (System /
+Light / Dark) stores only the validated enum in `localStorage`
+(`roleradar:appearance`) and applies it as `data-appearance` on `<html>`.
 
 ```sh
 cd frontend
@@ -352,7 +368,17 @@ whole place components on token edges, never raw substrings — "Lyngbyvej 20,
 Aarhus" or "New Copenhagen, Alaska" never match; supported outside-area
 workplaces and unresolved locations stay out and are distinguishable via the
 per-row `workplace` verdict), `remote` = remote AND not
-classified ineligible by explicit source restrictions, `all`), plus
+classified ineligible by explicit source restrictions, `all`, and (M05B)
+`combined` = the UNION of the local and remote predicates (onsite/hybrid/
+unknown-mode with a supported in-area workplace OR remote with confirmed-or-
+unknown Denmark eligibility), one entry per canonical vacancy — explicit
+remote incompatibility and out-of-area or unresolved workplaces stay out of
+`combined` and remain accessible in `all`; the M05A matcher also taints a
+whole place-name match when a later comma segment names a non-Denmark country
+or region ("Copenhagen, Sweden"), while configured foreign municipalities
+("Berlin, Germany" under `area=["Berlin"]`), city alternatives
+("Copenhagen, London, Berlin") and newline-separated alternatives keep
+qualifying), plus
 `source`, `limit` (1-100) and `offset`. Pagination applies to unique vacancy
 ids before limit/offset (multi-occurrence vacancies never duplicate a page).
 Every job row (list and detail) carries the typed `workplace` verdict

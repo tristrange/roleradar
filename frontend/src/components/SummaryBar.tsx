@@ -12,7 +12,7 @@ export function SummaryBar({ summary }: { summary: CatalogSummary }) {
   return (
     <section className="summary" aria-label="Catalog summary">
       <div className="summary-chips">
-        <span className="chip chip-strong">{summary.total_vacancies} vacancies</span>
+        <span className="chip chip-strong">{summary.total_vacancies} retained vacancies</span>
         <span className="chip">{summary.total_occurrences} source occurrences</span>
         <span
           className="chip"
@@ -25,7 +25,7 @@ export function SummaryBar({ summary }: { summary: CatalogSummary }) {
               : "Availability counts unavailable"
           }
         >
-          {summary.discoverable_vacancies} discoverable
+          {summary.discoverable_vacancies} in the normal discovery feed (unfiltered)
         </span>
         {Object.entries(summary.by_availability)
           .filter(([state]) => state !== "active")

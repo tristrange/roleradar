@@ -186,6 +186,18 @@ export const RELEVANCE_PLAUSIBLE: Relevance = {
   ],
 };
 
+/** Neutral-profile variant: the backend reports profile_source "default"
+ * when no private profile file exists (standard relevance ordering). */
+export const RELEVANCE_NEUTRAL: Relevance = {
+  ...RELEVANCE_STRONG,
+  profile_source: "default",
+  sort_key: [0, 1, 0, 1, 1, 0, -3],
+  role_match: "core_family",
+  suitability: "plausible",
+  reasons: ['role core (title "Engineer")', "geography local_area"],
+  unknowns: ["seniority", "employment", "technical"],
+};
+
 export const RELEVANCE_UNCERTAIN: Relevance = {
   ...RELEVANCE_STRONG,
   sort_key: [4, 1, 1, 4, 1, 3, -5],
@@ -289,6 +301,25 @@ for (let i = 6; i <= 25; i++) {
     }),
   );
 }
+
+/** A synthetic job with only a listing URL and NO apply URL: the detail must
+ * not offer a false apply action for listing-only evidence. */
+export const LISTING_ONLY_JOB: Job = job({
+  id: 30,
+  title: "Listing Only Role",
+  location_text: "Copenhagen",
+  work_mode: "onsite",
+  occurrences: [
+    occurrence({
+      external_id: "fh-30",
+      title: "Listing Only Role",
+      location_text: "Copenhagen",
+      work_mode: "onsite",
+      listing_url: "https://ats.example.com/jobs/030",
+      apply_url: null,
+    }),
+  ],
+});
 
 /** One listing-closed synthetic job, only visible in inspection mode. */
 export const CLOSED_JOB: Job = job({
@@ -462,7 +493,10 @@ export const SOURCES: SourceHealthList = {
 
 const SUITABILITY_RANK: Record<string, number> = { strong: 0, plausible: 1, uncertain: 2, low: 3 };
 
-export function queryJobs(search: URLSearchParams): JobList {
+export function queryJobs(
+  search: URLSearchParams,
+  fallbackRelevance: Relevance = RELEVANCE_UNCERTAIN,
+): JobList {
   const availability = search.get("availability") === "inspect" ? "inspect" : "discoverable";
   const order = search.get("order") === "relevance" ? ("relevance" as const) : ("newest" as const);
   let items = [...ALL_JOBS];
@@ -476,6 +510,14 @@ export function queryJobs(search: URLSearchParams): JobList {
   if (view === "remote")
     items = items.filter(
       (j) => j.work_mode === "remote" && j.denmark_eligibility !== "ineligible",
+    );
+  // M05B: combined = union of the local and remote predicates, one entry per
+  // canonical vacancy (fixture jobs are already unique).
+  if (view === "combined")
+    items = items.filter(
+      (j) =>
+        (["onsite", "hybrid", "unknown"].includes(j.work_mode) && j.workplace?.verdict === "in_area") ||
+        (j.work_mode === "remote" && j.denmark_eligibility !== "ineligible"),
     );
   const q = (search.get("q") ?? "").trim().toLowerCase();
   if (q)
@@ -504,7 +546,7 @@ export function queryJobs(search: URLSearchParams): JobList {
   const page = items.slice(offset, offset + limit).map((j) => ({
     ...j,
     // The backend attaches a relevance explanation only for order=relevance.
-    relevance: order === "relevance" ? (j.relevance ?? RELEVANCE_UNCERTAIN) : null,
+    relevance: order === "relevance" ? (j.relevance ?? fallbackRelevance) : null,
   }));
   return { items: page, limit, offset, total, availability, order };
 }

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useState } from "react";
 export function useQueryState(): [
   URLSearchParams,
   (updates: Record<string, string | null>) => void,
+  (updates: Record<string, string | null>) => void,
   number,
 ] {
   const [params, setParams] = useState(() => new URLSearchParams(window.location.search));
@@ -25,7 +26,7 @@ export function useQueryState(): [
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const update = useCallback((updates: Record<string, string | null>) => {
+  const apply = useCallback((updates: Record<string, string | null>, mode: "push" | "replace") => {
     // Compute the next params from the current URL (kept in sync by the
     // popstate handler) and perform the history side effect OUTSIDE the state
     // updater: updaters must stay pure because React may invoke them more than
@@ -37,15 +38,24 @@ export function useQueryState(): [
       else next.set(key, value);
     }
     const qs = next.toString();
-    window.history.pushState(
-      null,
-      "",
-      qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
-    );
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (mode === "push") window.history.pushState(null, "", url);
+    else window.history.replaceState(null, "", url);
     setParams(next);
   }, []);
 
-  return [params, update, navNonce];
+  const update = useCallback(
+    (updates: Record<string, string | null>) => apply(updates, "push"),
+    [apply],
+  );
+  // M05B: URL replacement for programmatic recovery (e.g. a stale
+  // out-of-range page reloads at the last valid page without a history entry).
+  const replace = useCallback(
+    (updates: Record<string, string | null>) => apply(updates, "replace"),
+    [apply],
+  );
+
+  return [params, update, replace, navNonce];
 }
 
 export interface FetchState<T> {
@@ -55,7 +65,12 @@ export interface FetchState<T> {
   reload: () => void;
 }
 
-/** Small data-fetching hook with loading/error/retry states. */
+/** Small data-fetching hook with loading/error/retry states.
+ *
+ * The returned `data` always belongs to the CURRENT deps: when the deps
+ * change, the previous response is dropped during render (not only in the
+ * effect), so consumers can never pair a new query with the previous
+ * query's data (e.g. a stale total) while the new response is in flight. */
 export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]): FetchState<T> {
   const [nonce, setNonce] = useState(0);
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({
@@ -63,6 +78,18 @@ export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]):
     error: null,
     loading: true,
   });
+  const depsKey = [...deps, nonce];
+  const [prevDeps, setPrevDeps] = useState<readonly unknown[]>(depsKey);
+  if (
+    depsKey.length !== prevDeps.length ||
+    depsKey.some((d, i) => !Object.is(d, prevDeps[i]))
+  ) {
+    // Deps changed: reset synchronously during render so no stale data is
+    // ever exposed alongside the new query (React's "adjust state on prop
+    // change" pattern — re-renders before committing).
+    setPrevDeps(depsKey);
+    setState({ data: null, error: null, loading: true });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -79,7 +106,7 @@ export function useFetch<T>(loader: () => Promise<T>, deps: readonly unknown[]):
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, nonce]);
+  }, depsKey);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { ...state, reload };

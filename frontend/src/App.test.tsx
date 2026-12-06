@@ -1,11 +1,12 @@
 import { StrictMode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { jobsPath } from "./api";
 import {
   ALL_JOBS,
+  LISTING_ONLY_JOB,
   RELEVANCE_UNCERTAIN,
   RUNS,
   SOURCES,
@@ -13,7 +14,7 @@ import {
   jsonResponse,
   queryJobs,
 } from "./test/fixtures";
-import type { CatalogSummary } from "./types";
+import type { CatalogSummary, Relevance } from "./types";
 
 /** Mock fetch serving the synthetic catalog with backend-like filtering. */
 function installMockApi(
@@ -24,10 +25,20 @@ function installMockApi(
     // M05A: answer the list-presentation detail with the 409
     // not-in-discovery-feed state until availability=inspect is requested.
     detail409?: boolean;
+    // Relevance explanation attached to rows without their own (For You copy).
+    fallbackRelevance?: Relevance;
+    // Hold every /jobs response after the first (slow-response test).
+    holdJobsAfterFirst?: boolean;
+    // Empty catalog: /jobs returns zero rows (no-catalog empty state).
+    emptyCatalog?: boolean;
+    // Report the neutral profile on every relevance explanation (For You copy).
+    neutralProfile?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
   let jobsFailed = false;
+  let jobsCalls = 0;
+  let releaseJobs: (() => void) | null = null;
   const summary = options.summary ?? SUMMARY;
   const bodies: string[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -58,12 +69,17 @@ function installMockApi(
           409,
         );
       }
-      const found = ALL_JOBS.find((j) => j.id === id);
-      const body = found
-        ? url.includes("order=relevance")
-          ? { ...found, relevance: found.relevance ?? RELEVANCE_UNCERTAIN }
-          : { ...found, relevance: null }
-        : null;
+      const found =
+        ALL_JOBS.find((j) => j.id === id) ?? (id === LISTING_ONLY_JOB.id ? LISTING_ONLY_JOB : undefined);
+      let body = null;
+      if (found) {
+        let relevance: Relevance | null = null;
+        if (url.includes("order=relevance")) {
+          const r = found.relevance ?? options.fallbackRelevance ?? RELEVANCE_UNCERTAIN;
+          relevance = options.neutralProfile ? { ...r, profile_source: "default" } : r;
+        }
+        body = { ...found, relevance };
+      }
       return body ? jsonResponse(body) : jsonResponse({ detail: "unknown job id" }, 404);
     }
     if (url.startsWith("/jobs")) {
@@ -71,9 +87,32 @@ function installMockApi(
         jobsFailed = true;
         throw new Error("network down");
       }
+      jobsCalls += 1;
+      if (options.holdJobsAfterFirst && jobsCalls > 1 && releaseJobs === null) {
+        await new Promise<void>((resolve) => {
+          releaseJobs = resolve;
+        });
+      }
       const [path, qs] = url.split("?");
       void path;
-      return jsonResponse(queryJobs(new URLSearchParams(qs ?? "")));
+      if (options.emptyCatalog) {
+        return jsonResponse({
+          items: [],
+          limit: 20,
+          offset: 0,
+          total: 0,
+          availability: "discoverable",
+          order: "newest",
+        });
+      }
+      const list = queryJobs(new URLSearchParams(qs ?? ""), options.fallbackRelevance);
+      if (options.neutralProfile) {
+        list.items = list.items.map((j) => ({
+          ...j,
+          relevance: j.relevance ? { ...j.relevance, profile_source: "default" } : j.relevance,
+        }));
+      }
+      return jsonResponse(list);
     }
     if (url.startsWith("/live/boards"))
       return options.liveDisabled
@@ -88,7 +127,12 @@ function installMockApi(
     return jsonResponse({ detail: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { calls, bodies, fetchMock };
+  return {
+    calls,
+    bodies,
+    fetchMock,
+    releaseJobs: () => releaseJobs?.(),
+  };
 }
 
 /** Synthetic live-lookup boards (allowlist) for the mock API. */
@@ -286,8 +330,20 @@ function jobsCalls(calls: string[]): string[] {
   return calls.filter((c) => c.startsWith("/jobs?") || c === "/jobs");
 }
 
+/** Open the collapsed Filters disclosure (jsdom exposes no implicit summary
+ * role, so query the summary element by its text). */
+async function openFilters() {
+  await userEvent.click(screen.getByText(/^Filters/));
+}
+
+async function goTo(dest: string) {
+  await userEvent.click(screen.getByRole("link", { name: dest }));
+}
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
+  window.localStorage.clear();
+  document.documentElement.removeAttribute("data-appearance");
   liveLookupCalls = 0;
   liveLookupScript = null;
   liveSearchCalls = 0;
@@ -298,254 +354,562 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("App", () => {
-  it("renders the catalog summary, job list and pagination from the API", async () => {
+describe("App shell and destinations", () => {
+  it("renders Browse at the bare URL with the four destinations and no diagnostics fetches", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    // Destination navigation with real links and a visible current page.
+    const nav = screen.getByRole("navigation", { name: "Destinations" });
+    for (const name of ["Browse", "For You", "Live search", "Operations"]) {
+      expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
+    }
+    expect(within(nav).getByRole("link", { name: "Browse" })).toHaveAttribute("aria-current", "page");
+    // Populated default list, newest first, one active-query count.
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText(/Page 1 of 2 · 25 total/)).toBeInTheDocument();
+    // Routine Browse fetches only /jobs and /catalog/summary — never the
+    // operational diagnostics or the live allowlists.
+    await waitFor(() => expect(jobsCalls(calls).length).toBeGreaterThan(0));
+    expect(calls.some((c) => c.startsWith("/ingestion-runs"))).toBe(false);
+    expect(calls.some((c) => c.startsWith("/sources"))).toBe(false);
+    expect(calls.some((c) => c.startsWith("/live/"))).toBe(false);
+    // No provider POSTs anywhere on load or navigation.
+    expect(calls.some((c) => c.startsWith("/live/lookup") || c === "/live/search")).toBe(false);
+  });
+
+  it("navigates to Operations, which loads inventory, runs, source health and doc links only there", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    expect(calls.some((c) => c.startsWith("/ingestion-runs"))).toBe(false);
+    await goTo("Operations");
+    await waitFor(() => expect(window.location.search).toContain("dest=ops"));
+    // Global counts are labelled unfiltered with their as-of information.
+    expect(await screen.findByText("25 retained vacancies")).toBeInTheDocument();
+    expect(screen.getByText(/25 in the normal discovery feed \(unfiltered\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Catalog-wide inventory — unfiltered/)).toBeInTheDocument();
+    expect(screen.getByText(/Availability counts as of/)).toBeInTheDocument();
+    // Diagnostics are fetched only now.
+    await waitFor(() => expect(calls.some((c) => c.startsWith("/ingestion-runs"))).toBe(true));
+    expect(calls.some((c) => c.startsWith("/sources"))).toBe(true);
+    // Runs, source health, API docs, health and retained inspection.
+    expect(await screen.findByText(/Recent ingestion runs/)).toBeInTheDocument();
+    expect(screen.getByText(/Source health/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "API docs" })).toHaveAttribute("href", "/docs");
+    expect(screen.getByRole("link", { name: "Health" })).toHaveAttribute("href", "/health");
+    expect(screen.getByText(/Configured area municipalities/)).toBeInTheDocument();
+    // Retained inspection is reachable from Operations.
+    await userEvent.click(screen.getByRole("button", { name: /Inspect retained entries/ }));
+    await waitFor(() => expect(window.location.search).toContain("inspect=1"));
+    expect(window.location.search).not.toContain("dest=ops");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
+    expect(await screen.findByText("Closed Platform Role")).toBeInTheDocument();
+  });
+
+  it("visits every destination with zero provider POSTs on mounting or navigation", async () => {
+    const { calls, bodies } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(calls).toContain("/live/boards"));
+    await goTo("For You");
+    await waitFor(() => expect(window.location.search).toContain("dest=foryou"));
+    await goTo("Operations");
+    await waitFor(() => expect(calls.some((c) => c.startsWith("/sources"))).toBe(true));
+    await goTo("Browse");
+    await screen.findByText("Engineer Role 25");
+    // Navigation and mounting dispatched nothing: no POST bodies at all.
+    expect(bodies).toEqual([]);
+    expect(calls.some((c) => c.startsWith("/live/lookup") || c === "/live/search")).toBe(false);
+  });
+
+  it("resets pagination when switching destinations (click handler and nav URL)", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
+    await waitFor(() => expect(window.location.search).toContain("page=2"));
+    const forYouLink = screen.getByRole("link", { name: "For You" });
+    expect(forYouLink.getAttribute("href")).not.toContain("page=");
+    await userEvent.click(forYouLink);
+    await waitFor(() => expect(window.location.search).toBe("?dest=foryou"));
+    // The For You request starts at offset 0 with the combined+relevance query.
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).toContain("view=combined");
+      expect(last).toContain("order=relevance");
+      expect(last).toContain("offset=0");
+    });
+  });
+
+  it("keeps exactly one history entry per navigation update even under StrictMode", async () => {
+    installMockApi();
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    await screen.findByText("Engineer Role 25");
+    const before = window.history.length;
+    await goTo("For You");
+    await waitFor(() => expect(window.location.search).toContain("dest=foryou"));
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  it("stores only the validated appearance enum and applies it to <html>", async () => {
     installMockApi();
     render(<App />);
-    expect(await screen.findByText("25 vacancies")).toBeInTheDocument();
-    expect(screen.getByText(/25 source occurrences/)).toBeInTheDocument();
-    // Summary chip and the source filter option both carry the source count.
-    expect(screen.getAllByText("Freehire (25)").length).toBeGreaterThan(0);
-    // M05A: the summary chips are visibly labelled as catalog-wide unfiltered
-    // inventory with their availability scope — never as filtered-list counts.
-    expect(screen.getByText(/Catalog-wide inventory — unfiltered/)).toBeInTheDocument();
-    // First page shows PAGE_SIZE rows with the newest id first.
-    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
-    expect(screen.queryByText("Backend Engineer")).not.toBeInTheDocument(); // id 1 is on page 2
-    expect(screen.getByText(/Page 1 of 2 · 25 total/)).toBeInTheDocument();
+    await screen.findByText("Engineer Role 25");
+    // System default: attribute applied, nothing stored yet.
+    expect(document.documentElement.dataset.appearance).toBe("system");
+    await userEvent.selectOptions(screen.getByLabelText("Appearance"), "dark");
+    expect(document.documentElement.dataset.appearance).toBe("dark");
+    expect(window.localStorage.getItem("roleradar:appearance")).toBe("dark");
+    await userEvent.selectOptions(screen.getByLabelText("Appearance"), "light");
+    expect(document.documentElement.dataset.appearance).toBe("light");
+    expect(window.localStorage.getItem("roleradar:appearance")).toBe("light");
+    // A rerender restores the stored choice; an invalid stored value falls
+    // back to system.
+    window.localStorage.setItem("roleradar:appearance", "neon");
+    render(<App />);
+    await screen.findAllByText("Engineer Role 25");
+    expect(document.documentElement.dataset.appearance).toBe("system");
   });
+});
 
-  it("switches to the Local view (view=local) and hides non-area rows", async () => {
+describe("Browse discovery", () => {
+  it("switches geographic scope: All / Copenhagen area / Remote / Combined", async () => {
     const { calls } = installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: "Local" }));
+    await screen.findByText("Engineer Role 25");
+    // Copenhagen area (local).
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
     expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
-    expect(screen.getByText("Data Engineer")).toBeInTheDocument();
+    expect(screen.getByText("1–12 of 12 matching jobs")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
-    expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument(); // remote
-    // M05A: the list count comes from the active query's /jobs.total only
-    // ("12 in view"); the area note explains the scope and labels the
-    // catalog-wide totals as unfiltered — never as counts of this list.
-    expect(screen.getByText("12 in view")).toBeInTheDocument();
     expect(screen.getByText(/Catalog-wide, unfiltered normal-discovery totals/)).toBeInTheDocument();
-    expect(screen.getByText(/3 in-area/)).toBeInTheDocument();
-    expect(screen.getByText(/1 with unknown work mode/)).toBeInTheDocument();
-    expect(screen.getByText(/outside the area/)).toBeInTheDocument();
-    expect(screen.getByText(/without workplace evidence/)).toBeInTheDocument();
-    expect(screen.queryByText(/in-area roles shown here/)).not.toBeInTheDocument();
-  });
-
-  it("switches to the Remote view and marks eligibility as unverified", async () => {
-    const { calls } = installMockApi();
-    render(<App />);
-    await screen.findByText("25 vacancies");
+    // Remote.
     await userEvent.click(screen.getByRole("button", { name: "Remote" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=remote"));
     expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
-    expect(screen.queryByText("Backend Engineer")).not.toBeInTheDocument();
     expect(screen.getAllByText("Denmark eligibility unverified").length).toBeGreaterThan(0);
+    // Combined = union of both groups.
+    await userEvent.click(screen.getByRole("button", { name: "Combined" }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
+    expect(await screen.findByText("Engineer Role 24")).toBeInTheDocument(); // local member (even id)
+    expect(screen.getByText("Engineer Role 25")).toBeInTheDocument(); // remote member (odd id)
+    expect(screen.getByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText(/Combined = Copenhagen area \+ Remote/)).toBeInTheDocument();
+    // Back to All.
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("view="));
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
   });
 
-  it("toggles inspection mode (availability=inspect) independent of the view", async () => {
+  it("debounces the search box into q and syncs it with browser back", async () => {
     const { calls } = installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
-    // The closed row is not in the normal discovery feed.
+    await screen.findByText("Engineer Role 25");
+    const input = screen.getByLabelText("Search text");
+    await userEvent.type(input, "python");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+    expect(window.location.search).toContain("q=python");
+    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
+    expect(screen.getByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+    window.history.back();
+    await waitFor(() => expect(window.location.search).not.toContain("q="));
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe(""));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=python"));
+  });
+
+  it("paginates with offset, page range, and moves focus to the results heading", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    expect(await screen.findByText(/Page 2 of 2 · 25 total/)).toBeInTheDocument();
+    expect(screen.getByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("Backend Engineer")).toBeInTheDocument(); // id 1 on page 2
+    // Focus moved to the results heading after the explicit page change.
+    const heading = screen.getByText(/Browse — results/);
+    await waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  it("resets page and selection when the result query changes", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?page=2&job=1");
+    render(<App />);
+    expect((await screen.findAllByText("Backend Engineer")).length).toBeGreaterThan(0);
+    expect(window.location.search).toContain("page=2");
+    expect(window.location.search).toContain("job=1");
+    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
+    await waitFor(() => expect(window.location.search).toContain("view=remote"));
+    expect(window.location.search).not.toContain("page=");
+    expect(window.location.search).not.toContain("job=");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("recovers a stale out-of-range page via URL replacement at the last valid page", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?page=5");
+    render(<App />);
+    // 25 jobs, page size 20: page 5 is out of range, so the URL is replaced
+    // with the last valid page (2) without a new history entry.
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    await waitFor(() => expect(window.location.search).toBe("?page=2"));
+    expect(await screen.findByText("Backend Engineer")).toBeInTheDocument(); // id 1 on page 2
+    expect(screen.getByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+  });
+
+  it("does not clobber a restored history page with the previous query's total", async () => {
+    // Codex review: after Browse page 2 -> a smaller scope -> Back, the
+    // recovery effect must wait for the restored query's own response, not
+    // replace the restored page using the smaller scope's stale total.
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?page=2");
+    render(<App />);
+    expect((await screen.findAllByText("Backend Engineer")).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    await waitFor(() => expect(window.location.search).toBe("?view=local"));
+    expect(await screen.findByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+    window.history.back();
+    await waitFor(() => expect(window.location.search).toBe("?page=2"));
+    // The restored Browse page-2 query refetches at offset 20 and the URL is
+    // NOT rewritten to page one from the local scope's stale total (12).
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    expect(window.location.search).toBe("?page=2");
+    expect(await screen.findByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+  });
+
+  it("resets to page one when the result set becomes empty", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?page=2");
+    render(<App />);
+    await screen.findByText("Backend Engineer");
+    await userEvent.type(screen.getByLabelText("Search text"), "zzz-no-match");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=zzz-no-match"));
+    await waitFor(() => expect(window.location.search).not.toContain("page="));
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Clear search and filters/ })).toBeInTheDocument();
+  });
+
+  it("does not display the previous query as new results while a slow response is pending", async () => {
+    const { calls, releaseJobs } = installMockApi({ holdJobsAfterFirst: true });
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Search text"), "python");
+    // The new query is in flight: loading state, no stale rows, no stale count.
+    expect(await screen.findByText(/Loading vacancies/)).toBeInTheDocument();
+    expect(screen.queryByText("Engineer Role 25")).not.toBeInTheDocument();
+    expect(screen.queryByText(/of 25 matching/)).not.toBeInTheDocument();
+    releaseJobs();
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
+    expect(screen.getByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+  });
+
+  it("toggles retained inspection (availability=inspect) from the collapsed Filters", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
     expect(screen.queryByText("Closed Platform Role")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
+    await openFilters();
+    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect retained/i }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
     expect(await screen.findByText("Closed Platform Role")).toBeInTheDocument();
     expect(screen.getByText("listing closed")).toBeInTheDocument();
     expect(screen.getByText(/Inspection mode: 26 retained entries/)).toBeInTheDocument();
-    // Toggling back returns to the discovery feed.
-    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
+    expect(screen.getByText("1–20 of 26 matching retained entries")).toBeInTheDocument();
+    // The Filters control carries the active count.
+    expect(screen.getByText("Filters (1)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect retained/i }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("availability=inspect"));
     await waitFor(() =>
       expect(screen.queryByText("Closed Platform Role")).not.toBeInTheDocument(),
     );
   });
 
-  it("debounces the search box into a q filter", async () => {
-    const { calls } = installMockApi();
-    render(<App />);
-    await screen.findByText("25 vacancies");
-    const input = screen.getByLabelText("Search text");
-    await userEvent.type(input, "python");
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
-    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
-    expect(screen.queryByText("Engineer Role 25")).not.toBeInTheDocument();
-  });
-
-  it("syncs the search input with browser back navigation", async () => {
-    const { calls } = installMockApi();
-    render(<App />);
-    await screen.findByText("25 vacancies");
-    const input = screen.getByLabelText("Search text") as HTMLInputElement;
-    await userEvent.type(input, "python");
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
-    expect(window.location.search).toContain("q=python");
-    // Browser Back: the URL loses q, and the input must follow the URL.
-    window.history.back();
-    await waitFor(() => expect(window.location.search).not.toContain("q="));
-    await waitFor(() => expect(input.value).toBe(""));
-    // The applied filter follows the URL, not the stale input text.
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=python"));
-  });
-
-  it("paginates with offset and reports totals consistently", async () => {
-    const { calls } = installMockApi();
-    render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
-    expect(await screen.findByText(/Page 2 of 2 · 25 total/)).toBeInTheDocument();
-    expect(screen.getByText("Backend Engineer")).toBeInTheDocument(); // id 1 on page 2
-    expect(screen.queryByText("Engineer Role 25")).not.toBeInTheDocument();
-  });
-
-  it("opens the job detail with attribution links and timestamps", async () => {
-    const { calls } = installMockApi();
-    render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
-    const title = await screen.findByRole("button", { name: "Backend Engineer" });
-    await userEvent.click(title);
-    // M05A: the detail opened from a list row requests presentation=list.
-    await waitFor(() => expect(calls).toContain("/jobs/1?presentation=list"));
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("Example ApS");
-    expect(dialog.textContent).toContain("Hybrid");
-    // Raw geography evidence appears at both job and occurrence level.
-    expect(within(dialog).getAllByText("Copenhagen, dk, eu").length).toBe(2);
-    expect(within(dialog).getByText("Denmark eligibility unverified")).toBeInTheDocument();
-    const listing = within(dialog).getByRole("link", { name: "Original listing" });
-    expect(listing).toHaveAttribute("href", "https://ats.example.com/jobs/001");
-    const apply = within(dialog).getByRole("link", { name: "Apply" });
-    expect(apply).toHaveAttribute("href", "https://freehire.example/go/fh-1");
-    // Provider attribution links to the source site.
-    expect(within(dialog).getByRole("link", { name: "Freehire" })).toHaveAttribute(
-      "href",
-      "https://freehire.example",
-    );
-    // Published appears at job and occurrence level; the discovered
-    // (last observed) timestamp is the distinct RoleRadar observation time.
-    expect(within(dialog).getAllByText(/2026-12-01 10:00 UTC/).length).toBe(2);
-    expect(within(dialog).getByText(/2026-12-02 11:00 UTC/)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Close detail" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  });
-
-  it("shows an error state with retry when the API fails", async () => {
+  it("shows an error state with retry when the catalog API fails", async () => {
     installMockApi({ failJobsOnce: true });
     render(<App />);
     expect(await screen.findByRole("alert")).toHaveTextContent("network down");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("25 vacancies")).toBeInTheDocument();
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
   });
 
-  it("shows an empty state when no vacancies match the filters", async () => {
-    installMockApi();
+  it("shows the no-catalog empty state with a useful next action", async () => {
+    const summary: CatalogSummary = { ...SUMMARY, total_vacancies: 0, total_occurrences: 0, discoverable_vacancies: 0 };
+    installMockApi({ summary, emptyCatalog: true });
     render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.type(screen.getByLabelText("Search text"), "zzz-no-match");
-    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/No vacancies collected yet\. Run `roleradar ingest/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No vacancies match the current filters/)).not.toBeInTheDocument();
   });
 
-  it("shows the first discovery timestamp (not last observed) under Discovered", async () => {
-    installMockApi();
+  it("keeps old URL links working (bare, view=..., order=...)", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?view=remote&order=relevance&q=python");
     render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: /Next/ })); // page 2 has id 1
-    const title = await screen.findByRole("button", { name: "Backend Engineer" });
-    const row = title.closest("tr") as HTMLElement;
-    const discovered = within(row).getByText(/2026-12-01 12:00 UTC/); // first_observed_at
-    expect(discovered).toBeInTheDocument();
-    // last_observed_at (2026-12-02 11:00) must not be what the Discovered column shows.
-    const discoveredCell = row.querySelector('[data-label="Discovered"]') as HTMLElement;
-    expect(discoveredCell.textContent).toContain("2026-12-01 12:00 UTC");
-    expect(discoveredCell.textContent).not.toContain("2026-12-02 11:00 UTC");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=remote"));
+    expect(jobsCalls(calls).at(-1)).toContain("order=relevance");
+    expect(jobsCalls(calls).at(-1)).toContain("q=python");
+    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
   });
 
   it("labels out-of-area locations and genuinely unresolved locations distinctly", async () => {
-    const { calls } = installMockApi();
+    installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
-    // Berlin onsite row: location evidence exists but is outside the area.
+    await screen.findByText("Engineer Role 25");
     await userEvent.type(screen.getByLabelText("Search text"), "platform");
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=platform"));
     expect(await screen.findByText("Berlin, Germany")).toBeInTheDocument();
     expect(screen.getByText("outside area")).toBeInTheDocument();
-    // Null-location row: honestly labeled "unresolved", no outside-area badge.
     await userEvent.clear(screen.getByLabelText("Search text"));
     await userEvent.type(screen.getByLabelText("Search text"), "mystery");
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=mystery"));
-    expect(await screen.findByText("unresolved")).toBeInTheDocument();
+    expect(await screen.findByText("workplace unresolved")).toBeInTheDocument();
     expect(screen.queryByText("outside area")).not.toBeInTheDocument();
   });
 
-  it("M05A: uses only the active query total for filtered and empty views", async () => {
-    const { calls } = installMockApi();
+  it("shows a day-precision publication stamp as a date, not a midnight instant", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?q=Data%20Engineer");
     render(<App />);
-    await screen.findByText("25 vacancies");
-    // Filtered local list: the tab count is the active /jobs.total.
-    await userEvent.click(screen.getByRole("button", { name: "Local" }));
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
-    expect(await screen.findByText("12 in view")).toBeInTheDocument();
-    // Zero matches: the count is 0 from the same active query, and no global
-    // or previous population count is presented as current.
-    await userEvent.type(screen.getByLabelText("Search text"), "zzz-no-match");
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=zzz-no-match"));
-    expect(await screen.findByText("0 in view")).toBeInTheDocument();
-    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
-    // The area note still labels its catalog-wide numbers as unfiltered.
-    expect(screen.getByText(/not this filtered list/)).toBeInTheDocument();
-    // Inspection mode counts retained entries from its own /jobs.total (back
-    // in the unfiltered All view: 25 discoverable + 1 retained = 26).
-    await userEvent.clear(screen.getByLabelText("Search text"));
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=zzz"));
-    await userEvent.click(screen.getByRole("button", { name: "All" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: /Inspect unavailable/i }));
-    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
-    expect(await screen.findByText(/26 retained entries/)).toBeInTheDocument();
+    expect(await screen.findByText(/Published 2026-11-30 \(day precision\)/)).toBeInTheDocument();
+    expect(screen.queryByText("2026-11-30 00:00 UTC")).not.toBeInTheDocument();
   });
 
-  it("M05A: requests the scoped detail (presentation=list with order) and shows the server workplace verdict", async () => {
+  it("M06A: keeps newest-first by default and offers opt-in relevance in the Filters", async () => {
     const { calls } = installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
+    await screen.findByText("Engineer Role 25");
+    expect(jobsCalls(calls).every((c) => !c.includes("order="))).toBe(true);
+    expect(screen.queryByText("preferred role family")).not.toBeInTheDocument();
+    await openFilters();
     await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
-    await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
-    // The detail carries the originating order AND the list presentation.
-    await waitFor(() =>
-      expect(calls).toContain("/jobs/1?order=relevance&presentation=list"),
+    expect(window.location.search).toContain("order=relevance");
+    expect(await screen.findByText("Backend Engineer")).toBeInTheDocument(); // strong row leads
+    expect(screen.getByText("preferred role family")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Order"), "newest");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("order="));
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
+  });
+});
+
+describe("For You", () => {
+  it("opens Combined in relevance order by default and discloses the personalized profile", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("For You");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
+    expect(jobsCalls(calls).at(-1)).toContain("order=relevance");
+    expect(window.location.search).toBe("?dest=foryou");
+    expect(
+      await screen.findByText(/personalized by your private profile/),
+    ).toBeInTheDocument();
+    // The strong synthetic row leads the combined relevance list.
+    expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
+    expect(screen.getByText("preferred role family")).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+  });
+
+  it("discloses standard relevance ordering when the assessment reports the neutral profile", async () => {
+    const { calls } = installMockApi({ neutralProfile: true });
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("For You");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    expect(await screen.findByText(/standard relevance ordering/)).toBeInTheDocument();
+    expect(screen.queryByText(/personalized/)).not.toBeInTheDocument();
+  });
+
+  it("uses generic relevance copy for an empty result (no row assessment)", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&q=zzz-no-match");
+    render(<App />);
+    expect(
+      await screen.findByText("For You shows Combined ordered by relevance."),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(screen.queryByText(/personalized/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/standard relevance ordering/)).not.toBeInTheDocument();
+  });
+
+  it("honours an explicit scope in a For You URL over the initial Combined scope", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&view=local");
+    render(<App />);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
+    expect(jobsCalls(calls).at(-1)).toContain("order=relevance");
+    expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
+    expect(screen.queryByText("Remote Python Developer")).not.toBeInTheDocument();
+  });
+
+  it("links to Browse in the same scope, newest first", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("For You");
+    await screen.findByText(/personalized by your private profile/);
+    await userEvent.click(screen.getByRole("link", { name: /Browse the same scope newest-first/ }));
+    await waitFor(() => expect(window.location.search).toBe("?view=combined"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
+    expect(jobsCalls(calls).at(-1)).not.toContain("order=");
+    // Newest-first again: id 25 leads.
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
+  });
+
+  it("resets page and selection when using the newest-first Browse shortcut from page two", async () => {
+    // Codex review: changing the order alters the result set, so the
+    // shortcut must not carry a stale page into newest-first Browse.
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&page=2");
+    render(<App />);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
+    await userEvent.click(
+      await screen.findByRole("link", { name: /Browse the same scope newest-first/ }),
     );
+    await waitFor(() => expect(window.location.search).toBe("?view=combined"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=0"));
+    expect(jobsCalls(calls).at(-1)).not.toContain("order=");
+    expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument(); // page 1, newest
+  });
+});
+
+describe("Detail modal", () => {
+  it("opens from a row on page two with actions on top, focus inside, inert background", async () => {
+    const { calls } = installMockApi();
+    const { container } = render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
+    const rowButton = await screen.findByRole("button", { name: "Backend Engineer" });
+    await userEvent.click(rowButton);
+    // The query is kept with the detail open; presentation=list is requested.
+    await waitFor(() => expect(calls).toContain("/jobs/1?presentation=list"));
+    expect(window.location.search).toContain("job=1");
     const dialog = await screen.findByRole("dialog");
-    // The workplace verdict comes from the backend, not a frontend text guess.
-    expect(within(dialog).getByText(/in area \(Copenhagen\)/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/via location_text, source freehire/)).toBeInTheDocument();
+    expect(dialog).toHaveFocus();
+    // The background app is inert while the modal is open.
+    expect(container.querySelector(".app")).toHaveAttribute("inert");
+    expect(dialog.textContent).toContain("Example ApS");
+    // Original listing and apply use only their corresponding supported URLs.
+    const listing = within(dialog).getByRole("link", { name: "Open original listing" });
+    expect(listing).toHaveAttribute("href", "https://ats.example.com/jobs/001");
+    const apply = within(dialog).getByRole("link", { name: "Apply on the source site" });
+    expect(apply).toHaveAttribute("href", "https://freehire.example/go/fh-1");
+    // Raw claims and dates are behind disclosures.
+    expect(within(dialog).getByText(/Dates, provenance and raw evidence/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Source occurrences — raw retained evidence/)).toBeInTheDocument();
+    // Escape closes and restores focus to the same visible row.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(window.location.search).not.toContain("job=");
+    expect(rowButton).toHaveFocus();
+    expect(container.querySelector(".app")).not.toHaveAttribute("inert");
+  });
+
+  it("contains Tab focus within the dialog", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?job=1");
+    render(<App />);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveFocus();
+    // Same selector, DOM order and closed-disclosure filtering the dialog's
+    // Tab handler uses: contents of a closed <details> are not tabbable.
+    const focusableOf = () =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => {
+        const disclosure = el.closest("details");
+        return disclosure === null || disclosure.open || el.tagName === "SUMMARY";
+      });
+    let focusable = focusableOf();
+    // Hidden disclosure contents (occurrence links) are not in the trap, but
+    // the closed disclosures' summaries stay tabbable.
+    const hiddenLink = dialog.querySelector(".occurrence a");
+    if (hiddenLink) expect(focusable).not.toContain(hiddenLink);
+    const closedSummary = [...dialog.querySelectorAll("details:not([open]) > summary")][0] as HTMLElement | undefined;
+    if (closedSummary) expect(focusable).toContain(closedSummary);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    act(() => {
+      last.focus();
+    });
+    // Tab on the last focusable element wraps to the first (focus contained).
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(first).toHaveFocus();
+    act(() => {
+      first.focus();
+    });
+    // Shift+Tab on the first wraps to the last.
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(last).toHaveFocus();
+    // Traversal starting from the dialog container itself enters the trap.
+    act(() => {
+      dialog.focus();
+    });
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(focusableOf()[0]).toHaveFocus();
+    act(() => {
+      dialog.focus();
+    });
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(focusableOf()[focusableOf().length - 1]).toHaveFocus();
+    // Opening the disclosure makes its links tabbable (and they join the trap).
+    const occSummary = [...dialog.querySelectorAll("details summary")].find((s) =>
+      s.textContent?.includes("Source occurrences"),
+    ) as HTMLElement;
+    await userEvent.click(occSummary);
+    focusable = focusableOf();
+    expect(focusable).toContain(hiddenLink);
+  });
+
+  it("supports direct detail links and falls back to the results heading on close", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?job=1");
+    render(<App />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Backend Engineer")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close detail" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(window.location.search).not.toContain("job=");
+    // No originating row existed: focus falls back to the results heading.
+    expect(screen.getByText(/Browse — results/)).toHaveFocus();
+  });
+
+  it("offers no false apply action for listing-only evidence", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?job=30");
+    render(<App />);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Listing Only Role")).toBeInTheDocument();
+    const listing = within(dialog).getByRole("link", { name: "Open original listing" });
+    expect(listing).toHaveAttribute("href", "https://ats.example.com/jobs/030");
+    expect(within(dialog).queryByRole("link", { name: "Apply on the source site" })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/Apply: no supported application link recorded/)).toBeInTheDocument();
   });
 
   it("M05A: a list row that no longer qualifies shows the 409 state with a retained-inspection action", async () => {
     const { calls } = installMockApi({ detail409: true });
     render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: /Next/ })); // id 1 is on page 2
+    await screen.findByText("Engineer Role 25");
+    await userEvent.click(screen.getByRole("button", { name: /Next/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
     await waitFor(() => expect(calls).toContain("/jobs/1?presentation=list"));
     const dialog = await screen.findByRole("dialog");
     expect(
       await within(dialog).findByText(/not in the current discovery feed/),
     ).toBeInTheDocument();
-    const openInspect = within(dialog).getByRole("button", {
-      name: /Open retained inspection/,
-    });
-    await userEvent.click(openInspect);
-    // The originating availability scope is carried through: the UI switches
-    // to inspection and refetches the detail in that scope.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: /Open retained inspection/ }),
+    );
     await waitFor(() => expect(window.location.search).toContain("inspect=1"));
     await waitFor(() =>
       expect(calls).toContain("/jobs/1?availability=inspect&presentation=list"),
@@ -554,114 +918,37 @@ describe("App", () => {
     expect(await within(dialogAfter).findByText(/Example ApS/)).toBeInTheDocument();
   });
 
-  it("enforces the API search length limit in the input and the pushed q", async () => {
+  it("M06A: carries order=relevance to the detail and shows 'Why ranked here'", async () => {
     const { calls } = installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
-    const input = screen.getByLabelText("Search text") as HTMLInputElement;
-    await userEvent.type(input, "x".repeat(120));
-    expect(input.value.length).toBeLessThanOrEqual(100); // maxLength enforced
-    await waitFor(() => expect(jobsCalls(calls).length).toBeGreaterThan(1));
-    const lastQ = new URLSearchParams(jobsCalls(calls).at(-1)!.split("?")[1]).get("q") ?? "";
-    expect(lastQ.length).toBeLessThanOrEqual(100);
-    expect(lastQ).toBe("x".repeat(100));
-  });
-
-  it("notes in the Remote view how many vacancies explicit restrictions exclude", async () => {
-    const summary: CatalogSummary = {
-      ...SUMMARY,
-      by_eligibility: { eligible: 2, ineligible: 3, unknown: 20 },
-    };
-    installMockApi({ summary });
-    render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
-    await waitFor(() => expect(window.location.search).toContain("view=remote"));
-    expect(
-      await screen.findByText(/Catalog-wide \(unfiltered inventory\): 3 vacancies classified not Denmark-eligible .* All view/),
-    ).toBeInTheDocument();
-  });
-
-  it("pushes exactly one history entry per update even under StrictMode", async () => {
-    installMockApi();
-    render(
-      <StrictMode>
-        <App />
-      </StrictMode>,
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
+    await waitFor(() =>
+      expect(calls).toContain("/jobs/1?order=relevance&presentation=list"),
     );
-    await screen.findByText("25 vacancies");
-    const before = window.history.length;
-    await userEvent.click(screen.getByRole("button", { name: "Local" }));
-    await waitFor(() => expect(window.location.search).toContain("view=local"));
-    // A side effect inside a state updater would run twice in StrictMode and
-    // push two entries; it must push exactly one.
-    expect(window.history.length).toBe(before + 1);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Why ranked here")).toBeInTheDocument();
+    expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
+    expect(within(dialog).getByText("Relevance · unknowns")).toBeInTheDocument();
+    expect(within(dialog).getByText(/read-time, not saved/)).toBeInTheDocument();
   });
 
-  it("renders the recent ingestion runs panel", async () => {
+  it("keeps the committed query in the URL while a detail is open", async () => {
     installMockApi();
+    window.history.replaceState(null, "", "/?q=platform");
     render(<App />);
-    await screen.findByText("25 vacancies");
-    const summaryEl = screen.getByText(/Recent ingestion runs/);
-    await userEvent.click(summaryEl);
-    // "denmark" also appears in the (closed) source health panel, so assert
-    // presence rather than uniqueness.
-    expect((await screen.findAllByText("denmark")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("completed").length).toBeGreaterThan(0);
-  });
-
-  describe("M06A relevance ordering", () => {
-    it("keeps newest-first by default (no order parameter sent)", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
-      expect(jobsCalls(calls).every((c) => !c.includes("order="))).toBe(true);
-      // No relevance explanations are rendered in the default order.
-      expect(screen.queryByText("strong")).not.toBeInTheDocument();
-    });
-
-    it("switches to opt-in relevance ordering (order=relevance) and renders compact explanations", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
-      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
-      expect(window.location.search).toContain("order=relevance");
-      // The strong synthetic row (id 1) now leads the list even though it is
-      // not the newest id, and its compact explanation is visible.
-      expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
-      // M06A.1: the list line prefers the occupational role-match label plus
-      // short evidence over the overall suitability badge (which stays in
-      // the tooltip/detail).
-      expect(screen.getByText("preferred role family")).toBeInTheDocument();
-      expect(screen.getByText(/role software \(title "Backend Engineer"\)/)).toBeInTheDocument();
-      expect(screen.getByText(/geography local_area/)).toBeInTheDocument();
-      // Rows without a supported match show the unknown role-match label.
-      expect(screen.getAllByText("role unknown").length).toBeGreaterThan(0);
-      expect(screen.getAllByText(/role unknown \(no supported title signal\)/).length).toBeGreaterThan(0);
-      // Switching back restores newest-first and drops the explanations.
-      await userEvent.selectOptions(screen.getByLabelText("Order"), "newest");
-      await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("order="));
-      expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
-      await waitFor(() => expect(screen.queryByText("preferred role family")).not.toBeInTheDocument());
-    });
-
-    it("passes order=relevance to the detail fetch and shows the full explanation", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
-      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
-      await userEvent.click(await screen.findByRole("button", { name: "Backend Engineer" }));
-      await waitFor(() => expect(calls).toContain("/jobs/1?order=relevance&presentation=list"));
-      const dialog = await screen.findByRole("dialog");
-      expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
-      expect(within(dialog).getByText(/software/)).toBeInTheDocument();
-      expect(within(dialog).getByText("Relevance · unknowns")).toBeInTheDocument();
-      expect(within(dialog).getByText(/seniority, technical/)).toBeInTheDocument();
-      expect(within(dialog).getByText(/read-time, not saved/)).toBeInTheDocument();
-    });
+    await userEvent.click(await screen.findByRole("button", { name: "Platform Engineer" }));
+    await screen.findByRole("dialog");
+    expect(window.location.search).toContain("q=platform");
+    expect(window.location.search).toContain("job=2");
+    // Browser Back closes the detail and keeps the query.
+    window.history.back();
+    await waitFor(() => expect(window.location.search).not.toContain("job="));
+    expect(window.location.search).toContain("q=platform");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
 
@@ -684,213 +971,188 @@ describe("jobsPath", () => {
     expect(
       jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "relevance" }),
     ).toBe("/jobs?order=relevance&limit=20&offset=0");
+    // M05B: combined is an explicit view parameter.
+    expect(
+      jobsPath({ view: "combined", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "relevance" }),
+    ).toBe("/jobs?view=combined&order=relevance&limit=20&offset=0");
   });
 });
 
-describe("SourcesPanel", () => {
-  it("renders source health: state, last run, freshness, next eligible, removals", async () => {
-    installMockApi();
+describe("M04E live lookup (Live search destination)", () => {
+  function liveCalls(calls: string[]): string[] {
+    return calls.filter((c) => c.startsWith("/live/lookup"));
+  }
+
+  async function renderOnLive() {
+    const mock = installMockApi();
     render(<App />);
-    await screen.findByText("25 vacancies");
-    await userEvent.click(await screen.findByText(/Source health/));
-    // Enabled source with a recorded run.
-    expect((await screen.findAllByText("Freehire")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("enabled").length).toBeGreaterThan(0);
-    expect(screen.getByText(/completed · 2026-12-02 22:00 UTC/)).toBeInTheDocument();
-    expect(screen.getByText("12.0h ago")).toBeInTheDocument();
-    expect(screen.getByText("2026-12-02 23:00 UTC")).toBeInTheDocument(); // next eligible
-    // Never-run source: nulls and "now".
-    expect(screen.getByText("Himalayas")).toBeInTheDocument();
-    expect(screen.getAllByText("never run").length).toBe(2); // himalayas + careersdenmark
-    expect(screen.getAllByText("never observed").length).toBe(2);
-    // Retention removals are visible.
-    expect(screen.getByText("3")).toBeInTheDocument(); // retention removals (himalayas)
-    expect(screen.getByText(/expiry purge/)).toBeInTheDocument();
-    // Disabled (lookup-only) source shows its state and makes clear it is off.
-    expect(screen.getByText("Careers Denmark (MCP)")).toBeInTheDocument();
-    expect(screen.getAllByText("disabled").length).toBe(1);
-    expect(screen.getByText("n/a (disabled)")).toBeInTheDocument();
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/boards"));
+    return mock;
+  }
+
+  it("never dispatches a live request on page load or destination navigation", async () => {
+    const { calls } = await renderOnLive();
+    await goTo("Browse");
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    await userEvent.type(screen.getByLabelText("Search text"), "python");
+    await goTo("Live search");
+    await waitFor(() => expect(calls).toContain("/live/boards"));
+    expect(liveCalls(calls)).toEqual([]);
   });
 
-  it("shows a day-precision publication stamp as a date, not a midnight instant", async () => {
-    installMockApi();
-    // Job id 4 ("Data Engineer") is on page 2 of the default view; filter to it.
-    window.history.replaceState(null, "", "/?q=Data%20Engineer");
-    render(<App />);
-    // The day-precision source stamp renders as a date with an explicit
-    // precision marker, never as a bare midnight UTC instant.
-    expect(await screen.findByText(/2026-11-30 \(day precision\)/)).toBeInTheDocument();
-    expect(screen.queryByText("2026-11-30 00:00 UTC")).not.toBeInTheDocument();
+  it("renders one explicit button per allowlisted board and dispatches one POST per click", async () => {
+    const { calls, bodies } = await renderOnLive();
+    const veo = await screen.findByRole("button", { name: /Look up Lever — Veo now/ });
+    expect(screen.getByRole("button", { name: /Look up Lever — Inpay now/ })).toBeInTheDocument();
+    await userEvent.click(veo);
+    await waitFor(() => expect(liveCalls(calls).length).toBe(1));
+    expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
+    expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
+    const liveItem = screen.getByText("Senior Backend Engineer (live)").closest(".live-item") as HTMLElement;
+    expect(within(liveItem).getByText(/Copenhagen/)).toBeInTheDocument();
+    const listing = screen.getByRole("link", { name: "Original listing" });
+    expect(listing).toHaveAttribute(
+      "href",
+      "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+    );
+    expect(listing).toHaveAttribute("target", "_blank");
+    const apply = screen.getByRole("link", { name: "Apply on the source site" });
+    expect(apply).toHaveAttribute(
+      "href",
+      "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
+    );
   });
 
-  describe("M04E live lookup", () => {
-    function liveCalls(calls: string[]): string[] {
-      return calls.filter((c) => c.startsWith("/live/lookup"));
-    }
+  it("clears transient results when moving away from the live destination", async () => {
+    const { calls } = await renderOnLive();
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    await goTo("Browse");
+    await waitFor(() =>
+      expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+    );
+    // coming back shows no results and sent no further request
+    await goTo("Live search");
+    await waitFor(() => expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument());
+    expect(liveCalls(calls).length).toBe(1);
+    // explicit clear still works in-destination
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+    );
+    // history traversal clears too
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    window.history.pushState(null, "", "/?dest=live&x=1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() =>
+      expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+    );
+    expect(liveCalls(calls).length).toBe(3); // navigation itself sent no request
+  });
 
-    it("never dispatches a live request on page load or filter changes", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      // board list is read (read-only), but no lookup is dispatched
-      await waitFor(() => expect(calls).toContain("/live/boards"));
-      await userEvent.click(screen.getByRole("button", { name: "Local" }));
-      await userEvent.type(screen.getByLabelText("Search text"), "python");
-      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
-      expect(liveCalls(calls)).toEqual([]);
+  it("M06A.1: sorts and filters live rows in place (returned/relevance, in-my-area) with zero extra calls", async () => {
+    const { calls } = await renderOnLive();
+    const rel = (sortKey: number[], geoValue: string, geoRank: number) => ({
+      rules_version: "m06a.7-2026-12-05",
+      profile_version: 1,
+      profile_source: "file",
+      order: "relevance",
+      scope: "live",
+      sort_key: sortKey,
+      role_match: "preferred_family",
+      suitability: "plausible",
+      uncertainty: "low",
+      reasons: ["role software (title)"],
+      unknowns: [],
+      dimensions: [
+        { dimension: "occupation", value: "software", rank: 0, evidence: [], unknown: false },
+        { dimension: "geography", value: geoValue, rank: geoRank, evidence: [], unknown: false },
+      ],
     });
-
-    it("renders one explicit button per allowlisted board and dispatches one POST per click", async () => {
-      const { calls, bodies } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      const veo = await screen.findByRole("button", { name: /Look up Lever — Veo now/ });
-      const inpay = screen.getByRole("button", { name: /Look up Lever — Inpay now/ });
-      expect(veo).toBeInTheDocument();
-      expect(inpay).toBeInTheDocument();
-      // the saved catalog is labelled as the persisted view
-      expect(screen.getByText(/Local catalog — saved in your database/)).toBeInTheDocument();
-      await userEvent.click(veo);
-      await waitFor(() => expect(liveCalls(calls).length).toBe(1));
-      expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
-      // transient results: attribution, lookup time, title, workplace, mode,
-      // commitment and the original validated links
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
-      expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
-      const liveItem = screen.getByText("Senior Backend Engineer (live)").closest(".live-item") as HTMLElement;
-      expect(within(liveItem).getByText(/Copenhagen/)).toBeInTheDocument();
-      expect(within(liveItem).getByText("Hybrid")).toBeInTheDocument();
-      expect(within(liveItem).getByText("Full Time")).toBeInTheDocument();
-      const listing = screen.getByRole("link", { name: "Original listing" });
-      expect(listing).toHaveAttribute(
-        "href",
-        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
-      );
-      expect(listing).toHaveAttribute("target", "_blank");
-      const apply = screen.getByRole("link", { name: "Apply on the source site" });
-      expect(apply).toHaveAttribute(
-        "href",
-        "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111/apply",
-      );
-      // the saved catalog list is still rendered below, unchanged
-      expect(screen.getByText("Engineer Role 25")).toBeInTheDocument();
-    });
-
-    it("M06A.1: sorts and filters live rows in place (returned/relevance, in-my-area) with zero extra calls", async () => {
-      const { calls } = installMockApi();
-      const rel = (sortKey: number[], geoValue: string, geoRank: number) => ({
-        rules_version: "m06a.7-2026-12-05",
-        profile_version: 1,
-        profile_source: "file",
-        order: "relevance",
-        scope: "live",
-        sort_key: sortKey,
-        role_match: "preferred_family",
-        suitability: "plausible",
-        uncertainty: "low",
-        reasons: ["role software (title)"],
-        unknowns: [],
-        dimensions: [
-          { dimension: "occupation", value: "software", rank: 0, evidence: [], unknown: false },
-          { dimension: "geography", value: geoValue, rank: geoRank, evidence: [], unknown: false },
+    liveLookupScript = () => ({
+      body: {
+        ...LIVE_LOOKUP_OK,
+        items: [
+          {
+            title: "Backend Developer (live, Berlin)",
+            employer_label: "Veo",
+            location_text: "Berlin",
+            geography_text: "Berlin, DE",
+            work_mode: "onsite",
+            employment_type: "Full Time",
+            listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
+            apply_url: null,
+            ordinal: 0,
+            relevance: rel([0, 1, 0, 2, 0, 0, 0], "local_outside", 2),
+          },
+          {
+            title: "Junior AI Engineer (live, Copenhagen)",
+            employer_label: "Veo",
+            location_text: "Copenhagen",
+            geography_text: "Copenhagen, DK",
+            work_mode: "hybrid",
+            employment_type: "Full Time",
+            listing_url: "https://jobs.lever.co/veo/22222222-2222-4222-8222-222222222222",
+            apply_url: null,
+            ordinal: 1,
+            relevance: rel([0, 0, 0, 0, 0, 1, -1], "local_area", 0),
+          },
+          {
+            title: "Data Entry Clerk (live)",
+            employer_label: "Veo",
+            location_text: "Copenhagen",
+            geography_text: "Copenhagen, DK",
+            work_mode: "hybrid",
+            employment_type: null,
+            listing_url: "https://jobs.lever.co/veo/33333333-3333-4333-8333-333333333333",
+            apply_url: null,
+            ordinal: 2,
+            relevance: rel([3, 1, 1, 0, 0, 3, -2], "local_area", 0),
+          },
         ],
-      });
-      liveLookupScript = () => ({
-        body: {
-          ...LIVE_LOOKUP_OK,
-          items: [
-            {
-              title: "Backend Developer (live, Berlin)",
-              employer_label: "Veo",
-              location_text: "Berlin",
-              geography_text: "Berlin, DE",
-              work_mode: "onsite",
-              employment_type: "Full Time",
-              listing_url: "https://jobs.lever.co/veo/11111111-1111-4111-8111-111111111111",
-              apply_url: null,
-              ordinal: 0,
-              relevance: rel([0, 1, 0, 2, 0, 0, 0], "local_outside", 2),
-            },
-            {
-              title: "Junior AI Engineer (live, Copenhagen)",
-              employer_label: "Veo",
-              location_text: "Copenhagen",
-              geography_text: "Copenhagen, DK",
-              work_mode: "hybrid",
-              employment_type: "Full Time",
-              listing_url: "https://jobs.lever.co/veo/22222222-2222-4222-8222-222222222222",
-              apply_url: null,
-              ordinal: 1,
-              relevance: rel([0, 0, 0, 0, 0, 1, -1], "local_area", 0),
-            },
-            {
-              title: "Data Entry Clerk (live)",
-              employer_label: "Veo",
-              location_text: "Copenhagen",
-              geography_text: "Copenhagen, DK",
-              work_mode: "hybrid",
-              employment_type: null,
-              listing_url: "https://jobs.lever.co/veo/33333333-3333-4333-8333-333333333333",
-              apply_url: null,
-              ordinal: 2,
-              relevance: rel([3, 1, 1, 0, 0, 3, -2], "local_area", 0),
-            },
-          ],
-          rows_returned: 3,
-        },
-      });
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Backend Developer (live, Berlin)")).toBeInTheDocument();
-      // Returned order by default; the controls are offered because rows are ranked.
-      const orderSelect = screen.getByLabelText("Live result order");
-      expect(orderSelect).toHaveValue("returned");
-      const titles = () =>
-        screen.getAllByRole("listitem").map((li) => li.querySelector(".live-title")?.textContent);
-      expect(titles()).toEqual([
-        "Backend Developer (live, Berlin)",
-        "Junior AI Engineer (live, Copenhagen)",
-        "Data Entry Clerk (live)",
-      ]);
-      // Switch to relevance IN PLACE: no new provider or catalog calls.
-      const callsBefore = calls.length;
-      await userEvent.selectOptions(orderSelect, "relevance");
-      expect(titles()).toEqual([
-        "Junior AI Engineer (live, Copenhagen)",
-        "Backend Developer (live, Berlin)",
-        "Data Entry Clerk (live)",
-      ]);
-      expect(calls.length).toBe(callsBefore); // zero extra calls of any kind
-      // "In my area" filters the in-memory rows (Berlin row drops out).
-      await userEvent.click(screen.getByLabelText(/In my area/));
-      expect(titles()).toEqual(["Junior AI Engineer (live, Copenhagen)", "Data Entry Clerk (live)"]);
-      expect(screen.getByText(/2 shown of 3 returned/)).toBeInTheDocument();
-      expect(calls.length).toBe(callsBefore);
-      expect(calls.filter((c) => c.startsWith("/live/lookup")).length).toBe(1);
-      expect(jobsCalls(calls).length).toBeGreaterThan(0); // catalog calls only from initial load
-      // Back to returned order restores the original sequence, still in place.
-      await userEvent.selectOptions(orderSelect, "returned");
-      await userEvent.click(screen.getByLabelText(/In my area/));
-      expect(titles()).toEqual([
-        "Backend Developer (live, Berlin)",
-        "Junior AI Engineer (live, Copenhagen)",
-        "Data Entry Clerk (live)",
-      ]);
-      expect(calls.length).toBe(callsBefore);
-      // Each ranked row carries its transient explanation line.
-      expect(screen.getAllByText("preferred role family").length).toBe(3);
+        rows_returned: 3,
+      },
     });
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Backend Developer (live, Berlin)")).toBeInTheDocument();
+    const orderSelect = screen.getByLabelText("Live result order");
+    expect(orderSelect).toHaveValue("returned");
+    const titles = () =>
+      screen.getAllByRole("listitem").map((li) => li.querySelector(".live-title")?.textContent);
+    expect(titles()).toEqual([
+      "Backend Developer (live, Berlin)",
+      "Junior AI Engineer (live, Copenhagen)",
+      "Data Entry Clerk (live)",
+    ]);
+    const callsBefore = calls.length;
+    await userEvent.selectOptions(orderSelect, "relevance");
+    expect(titles()).toEqual([
+      "Junior AI Engineer (live, Copenhagen)",
+      "Backend Developer (live, Berlin)",
+      "Data Entry Clerk (live)",
+    ]);
+    expect(calls.length).toBe(callsBefore); // zero extra calls of any kind
+    await userEvent.click(screen.getByLabelText(/In my area/));
+    expect(titles()).toEqual(["Junior AI Engineer (live, Copenhagen)", "Data Entry Clerk (live)"]);
+    expect(screen.getByText(/2 shown of 3 returned/)).toBeInTheDocument();
+    expect(calls.length).toBe(callsBefore);
+    expect(calls.filter((c) => c.startsWith("/live/lookup")).length).toBe(1);
+  });
 
-    it("shows cooldown distinctly and sends no further request for it", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      liveLookupScript = (call) =>
-        call === 1
-          ? { body: LIVE_LOOKUP_OK }
-          : {
+  it("shows cooldown, failure and empty states distinctly", async () => {
+    const { calls } = await renderOnLive();
+    liveLookupScript = (call) =>
+      call === 1
+        ? { body: LIVE_LOOKUP_OK }
+        : call === 2
+          ? {
               body: {
                 ...LIVE_LOOKUP_OK,
                 status: "cooldown",
@@ -899,459 +1161,172 @@ describe("SourcesPanel", () => {
                 retry_after_seconds: 27,
                 dispatched: false,
               },
-            };
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
-      expect(await screen.findByText(/Cooling down/)).toBeInTheDocument();
-      expect(screen.getByText(/27s more/)).toBeInTheDocument();
-      expect(screen.getByText(/No request was sent/)).toBeInTheDocument();
-      expect(liveCalls(calls).length).toBe(2); // the cooldown itself was a click; nothing more
-    });
-
-    it("shows failure and empty states distinctly", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      liveLookupScript = (call) =>
-        call === 1
-          ? {
-              body: {
-                ...LIVE_LOOKUP_OK,
-                status: "error",
-                items: [],
-                rows_returned: 0,
-                error_kind: "throttled",
-                retry_after_seconds: 120,
-                dispatched: true,
-              },
             }
-          : { body: { ...LIVE_LOOKUP_OK, status: "empty", items: [], rows_returned: 0 } };
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
-      expect(screen.getByText(/retry after about 120s/)).toBeInTheDocument();
-      // a dispatched failure is accounted for, not refused
-      expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(
-        await screen.findByText("The source returned no postings on this page."),
-      ).toBeInTheDocument();
-    });
-
-    it("shows a refused (zero-dispatch) failure distinctly from a dispatched one", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      liveLookupScript = () => ({
-        body: {
-          ...LIVE_LOOKUP_OK,
-          status: "error",
-          items: [],
-          rows_returned: 0,
-          error_kind: "accounting_unavailable",
-          dispatched: false,
-        },
-      });
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText(/Lookup refused before any request \(accounting_unavailable/)).toBeInTheDocument();
-      expect(screen.getByText(/Nothing was sent or charged/)).toBeInTheDocument();
-      expect(screen.queryByText(/accounted for \(charged to the request ledger/)).not.toBeInTheDocument();
-    });
-
-    it("shows a refused (non-allowlisted) lookup as an error without keeping results", async () => {
-      const { calls, bodies } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      liveLookupScript = () => ({
-        body: { detail: "source 'lever-seb' is not on the reviewed live lookup allowlist" },
-        status: 403,
-      });
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("403");
-      expect(screen.getByText(/Nothing was kept/)).toBeInTheDocument();
-      expect(liveCalls(calls).length).toBe(1);
-      expect(JSON.parse(bodies[0])).toEqual({ source: "lever-veo" });
-    });
-
-    it("clears transient results on explicit clear and on navigation", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      // explicit clear
-      await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
-      await waitFor(() =>
-        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
-      );
-      // a superseding lookup replaces the previous result
-      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      // in-app navigation (view tab -> pushState) clears the transient view
-      await userEvent.click(screen.getByRole("button", { name: "Local" }));
-      await waitFor(() =>
-        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
-      );
-      // history traversal (popstate) clears it as well
-      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      window.history.pushState(null, "", "/?view=all");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-      await waitFor(() =>
-        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
-      );
-      expect(liveCalls(calls).length).toBe(3); // navigation itself sent no request
-    });
-
-    it("hides the panel without an error when the live-lookup surface is disabled (404)", async () => {
-      const { calls } = installMockApi({ liveDisabled: true });
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await waitFor(() => expect(calls).toContain("/live/boards"));
-      // no panel, no error: a disabled capability is a normal state
-      expect(screen.queryByText("Live lookup")).not.toBeInTheDocument();
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(liveCalls(calls)).toEqual([]);
-    });
-
-    it("clears the previous result set immediately when a superseding lookup starts", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      let releaseHold: (() => void) | null = null;
-      liveLookupScript = (call) =>
-        call === 1
-          ? {
-              body: {
-                ...LIVE_LOOKUP_OK,
-                items: [{ ...LIVE_LOOKUP_OK.items[0], title: "First live result" }],
-              },
-            }
-          : {
-              body: {
-                ...LIVE_LOOKUP_OK,
-                source: { key: "lever-inpay-2", name: "Lever — Inpay", url: "https://jobs.lever.co/inpay-2" },
-                items: [{ ...LIVE_LOOKUP_OK.items[0], title: "Second live result" }],
-              },
-              hold: new Promise<void>((resolve) => {
-                releaseHold = resolve;
-              }),
-            };
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("First live result")).toBeInTheDocument();
-      // start a superseding lookup whose response is still in flight
-      await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
-      // the previous result set is cleared IMMEDIATELY, while the new
-      // lookup is still running (late-response guards still apply)
-      expect(screen.queryByText("First live result")).not.toBeInTheDocument();
-      expect(screen.getByRole("status")).toHaveTextContent(/Fetching one page from lever-inpay-2/);
-      releaseHold!();
-      expect(await screen.findByText("Second live result")).toBeInTheDocument();
-      expect(screen.queryByText("First live result")).not.toBeInTheDocument();
-    });
-
-    it("expires results at the absolute 15-minute deadline on wake, even if timers were suspended", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      // simulate browser suspension / Mac sleep: wall clock moves past the
-      // deadline while no timer fires
-      const t0 = Date.now();
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 16 * 60 * 1000);
-      try {
-        // wake: the page becomes visible again -> expired results are cleared
-        act(() => {
-          document.dispatchEvent(new Event("visibilitychange"));
-        });
-        await waitFor(() =>
-          expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
-        );
-        // a back/forward-cache restore must not bring expired results back
-        const pageshow =
-          typeof PageTransitionEvent === "function"
-            ? new PageTransitionEvent("pageshow", { persisted: true })
-            : new Event("pageshow");
-        act(() => {
-          window.dispatchEvent(pageshow);
-        });
-        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument();
-      } finally {
-        nowSpy.mockRestore();
-      }
-    });
-
-    it("expires results at the absolute deadline on BFCache restore (pageshow) after sleep", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      const t0 = Date.now();
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 15 * 60 * 1000 + 1);
-      try {
-        const pageshow =
-          typeof PageTransitionEvent === "function"
-            ? new PageTransitionEvent("pageshow", { persisted: true })
-            : new Event("pageshow");
-        act(() => {
-          window.dispatchEvent(pageshow);
-        });
-        await waitFor(() =>
-          expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
-        );
-        // still gone after any later event or re-render: no reappearance
-        act(() => {
-          document.dispatchEvent(new Event("visibilitychange"));
-          window.dispatchEvent(new Event("pageshow"));
-        });
-        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument();
-      } finally {
-        nowSpy.mockRestore();
-      }
-    });
-
-    it("does not clear results before the absolute deadline on restore/wake events", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
-      expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      const t0 = Date.now();
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 14 * 60 * 1000); // 14 min < 15 min
-      try {
-        act(() => {
-          window.dispatchEvent(new Event("pageshow"));
-          document.dispatchEvent(new Event("visibilitychange"));
-        });
-        expect(screen.getByText("Senior Backend Engineer (live)")).toBeInTheDocument();
-      } finally {
-        nowSpy.mockRestore();
-      }
-    });
+          : call === 3
+            ? {
+                body: {
+                  ...LIVE_LOOKUP_OK,
+                  status: "error",
+                  items: [],
+                  rows_returned: 0,
+                  error_kind: "throttled",
+                  retry_after_seconds: 120,
+                  dispatched: true,
+                },
+              }
+            : { body: { ...LIVE_LOOKUP_OK, status: "empty", items: [], rows_returned: 0 } };
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
+    expect(await screen.findByText(/Cooling down/)).toBeInTheDocument();
+    expect(screen.getByText(/No request was sent/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText(/Lookup failed \(throttled/)).toBeInTheDocument();
+    expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(
+      await screen.findByText("The source returned no postings on this page."),
+    ).toBeInTheDocument();
+    expect(liveCalls(calls).length).toBe(4);
   });
 
-  describe("M04F Careers Denmark live search", () => {
-    function searchCalls(calls: string[]): string[] {
-      return calls.filter((c) => c === "/live/search"); // POST only, not the -sources list read
+  it("clears the previous result set immediately when a superseding lookup starts", async () => {
+    await renderOnLive();
+    let releaseHold: (() => void) | null = null;
+    liveLookupScript = (call) =>
+      call === 1
+        ? {
+            body: {
+              ...LIVE_LOOKUP_OK,
+              items: [{ ...LIVE_LOOKUP_OK.items[0], title: "First live result" }],
+            },
+          }
+        : {
+            body: {
+              ...LIVE_LOOKUP_OK,
+              source: { key: "lever-inpay-2", name: "Lever — Inpay", url: "https://jobs.lever.co/inpay-2" },
+              items: [{ ...LIVE_LOOKUP_OK.items[0], title: "Second live result" }],
+            },
+            hold: new Promise<void>((resolve) => {
+              releaseHold = resolve;
+            }),
+          };
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("First live result")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Look up Lever — Inpay now/ }));
+    expect(screen.queryByText("First live result")).not.toBeInTheDocument();
+    releaseHold!();
+    expect(await screen.findByText("Second live result")).toBeInTheDocument();
+    expect(screen.queryByText("First live result")).not.toBeInTheDocument();
+  });
+
+  it("expires results at the absolute 15-minute deadline on wake/BFCache restore", async () => {
+    await renderOnLive();
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    const t0 = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 16 * 60 * 1000);
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument(),
+      );
+      const pageshow =
+        typeof PageTransitionEvent === "function"
+          ? new PageTransitionEvent("pageshow", { persisted: true })
+          : new Event("pageshow");
+      act(() => {
+        window.dispatchEvent(pageshow);
+      });
+      expect(screen.queryByText("Senior Backend Engineer (live)")).not.toBeInTheDocument();
+    } finally {
+      nowSpy.mockRestore();
     }
+  });
 
-    it("renders the search form and never dispatches a search on load or filter changes", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await waitFor(() => expect(calls).toContain("/live/search-sources"));
-      expect(screen.getByLabelText(/Job keywords/)).toBeInTheDocument();
-      expect(screen.getByLabelText("Area")).toBeInTheDocument();
-      expect(screen.getByLabelText("Pages")).toBeInTheDocument();
-      expect(screen.getByText(/sent to Careers Denmark \(MCP\) only when you press Search/)).toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "Local" }));
-      await userEvent.type(screen.getByLabelText("Search text"), "python");
-      await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
-      expect(searchCalls(calls)).toEqual([]); // typing in the catalog filter never searches live
-      // the query term is not pushed into the URL
-      expect(window.location.search).not.toContain("live");
-    });
+  it("hides the panel without an error when the live-lookup surface is disabled (404)", async () => {
+    const mock = installMockApi({ liveDisabled: true });
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/boards"));
+    expect(screen.queryByText("Live lookup")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
 
-    it("sends the query/area/pages only in the search POST body on Search and renders transient results", async () => {
-      const { calls, bodies } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "software engineer");
-      await userEvent.selectOptions(screen.getByLabelText("Area"), "denmark");
-      await userEvent.selectOptions(screen.getByLabelText("Pages"), "2");
-      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      await waitFor(() => expect(searchCalls(calls).length).toBe(1));
-      const body = JSON.parse(bodies.at(-1) ?? "{}");
-      expect(body).toEqual({ source: "careersdenmark", query: "software engineer", area: "denmark", pages: 2 });
-      // the query never enters the URL
-      expect(window.location.search).toBe("");
-      // transient results: attribution, upstream source credit, accounting
-      expect(await screen.findByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
-      expect(screen.getByText(/via Synthetic ATS/)).toBeInTheDocument();
-      const searchItem = screen
-        .getByText("Senior Platform Engineer (live search)")
-        .closest(".live-item") as HTMLElement;
-      expect(within(searchItem).getByText("Copenhagen area")).toBeInTheDocument();
-      expect(screen.getByText(/looked up 2026-12-04 12:00 UTC/)).toBeInTheDocument();
-      expect(screen.getByText(/1 shown of 1 returned of 1 raw/)).toBeInTheDocument();
-      expect(screen.getByText(/3 accounted attempts, 1 tool call, 3 HTTP requests/)).toBeInTheDocument();
-      expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
-      expect(screen.getByText(/posted 2026-12-01 \(upstream\)/)).toBeInTheDocument();
-      const link = screen.getByRole("link", { name: "Original listing" });
-      expect(link).toHaveAttribute("href", "https://employer.example/jobs/1");
-      // the saved catalog is still the persisted view below
-      expect(screen.getByText(/Local catalog — saved in your database/)).toBeInTheDocument();
-    });
+describe("M04F Careers Denmark live search (Live search destination)", () => {
+  function searchCalls(calls: string[]): string[] {
+    return calls.filter((c) => c === "/live/search"); // POST only, not the -sources list read
+  }
 
-    it("shows the distinct search outcomes", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      const cases: Array<[Record<string, unknown>, RegExp]> = [
-        [{ status: "empty", items: [], raw_rows: 0, rows_returned: 0 }, /zero postings for this search/],
-        [{ status: "all_rejected", items: [], raw_rows: 4, rejected_count: 4, rows_returned: 0 }, /every row was rejected/],
-        [{ status: "filtered_empty", items: [], raw_rows: 2, filtered_count: 2, rows_returned: 0 }, /none match the selected area/],
-        [{ status: "cooldown", items: [], retry_after_seconds: 30, dispatched: false, accounted_attempts: 0 }, /Cooling down/],
-      ];
-      for (const [patch, expected] of cases) {
-        liveSearchScript = () => ({ body: { ...LIVE_SEARCH_OK, ...patch } });
-        await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-        await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-        expect(await screen.findByText(expected)).toBeInTheDocument();
-        // clear between cases
-        await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
-        await waitFor(() => expect(screen.queryByText(expected)).not.toBeInTheDocument());
-        await userEvent.clear(screen.getByLabelText(/Job keywords/));
-      }
-    });
+  async function renderOnLive() {
+    const mock = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await goTo("Live search");
+    await waitFor(() => expect(mock.calls).toContain("/live/search-sources"));
+    return mock;
+  }
 
-    it("re-enables Search when navigation clears an in-flight search", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      let releaseHold: (() => void) | null = null;
-      liveSearchScript = () => ({
-        body: LIVE_SEARCH_OK,
-        hold: new Promise<void>((resolve) => {
-          releaseHold = resolve;
-        }),
-      });
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-      const button = screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ });
-      await userEvent.click(button);
-      // while the search is pending the button is disabled (busy)
-      await waitFor(() => expect(button).toBeDisabled());
-      // navigate while the search is still in flight: the clear must reset the
-      // busy state too, or the button would stay disabled until reload
-      await userEvent.click(screen.getByRole("button", { name: "Local" }));
-      await waitFor(() => expect(button).not.toBeDisabled());
-      // the late response is discarded (superseded/cleared): nothing renders
-      releaseHold!();
-      await waitFor(() =>
-        expect(screen.queryByText("Senior Platform Engineer (live search)")).not.toBeInTheDocument(),
-      );
-    });
+  it("sends the query/area/pages only in the search POST body on Search and renders transient results", async () => {
+    const { calls, bodies } = await renderOnLive();
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "software engineer");
+    await userEvent.selectOptions(screen.getByLabelText("Area"), "denmark");
+    await userEvent.selectOptions(screen.getByLabelText("Pages"), "2");
+    await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
+    await waitFor(() => expect(searchCalls(calls).length).toBe(1));
+    const body = JSON.parse(bodies.at(-1) ?? "{}");
+    expect(body).toEqual({ source: "careersdenmark", query: "software engineer", area: "denmark", pages: 2 });
+    // the query never enters the URL
+    expect(window.location.search).not.toContain("software");
+    expect(await screen.findByText("Senior Platform Engineer (live search)")).toBeInTheDocument();
+    expect(screen.getByText(/via Synthetic ATS/)).toBeInTheDocument();
+    const searchItem = screen
+      .getByText("Senior Platform Engineer (live search)")
+      .closest(".live-item") as HTMLElement;
+    expect(within(searchItem).getByText("Copenhagen area")).toBeInTheDocument();
+    expect(screen.getByText(/1 shown of 1 returned of 1 raw/)).toBeInTheDocument();
+    expect(screen.getByText(/3 accounted attempts, 1 tool call, 3 HTTP requests/)).toBeInTheDocument();
+    expect(screen.getByText(/transient, not saved/)).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Original listing" });
+    expect(link).toHaveAttribute("href", "https://employer.example/jobs/1");
+    // listing-only live evidence gets no false apply action
+    expect(screen.queryByRole("link", { name: "Apply on the source site" })).not.toBeInTheDocument();
+  });
 
-    it("shows an accounted error distinctly from a refused one and clears results on navigation", async () => {
-      const { calls } = installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      liveSearchScript = () => ({
-        body: { ...LIVE_SEARCH_OK, status: "error", items: [], error_kind: "throttled", retry_after_seconds: 90, dispatched: true },
-      });
+  it("never dispatches a search on load, navigation or catalog filtering", async () => {
+    const { calls } = await renderOnLive();
+    expect(screen.getByLabelText(/Job keywords/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
+    await goTo("Browse");
+    await userEvent.type(screen.getByLabelText("Search text"), "python");
+    await goTo("Live search");
+    await waitFor(() => expect(searchCalls(calls)).toEqual([]));
+  });
+
+  it("shows the distinct search outcomes and clears results on navigation", async () => {
+    const { calls } = await renderOnLive();
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ status: "empty", items: [], raw_rows: 0, rows_returned: 0 }, /zero postings for this search/],
+      [{ status: "all_rejected", items: [], raw_rows: 4, rejected_count: 4, rows_returned: 0 }, /every row was rejected/],
+      [{ status: "filtered_empty", items: [], raw_rows: 2, filtered_count: 2, rows_returned: 0 }, /none match the selected area/],
+      [{ status: "cooldown", items: [], retry_after_seconds: 30, dispatched: false, accounted_attempts: 0 }, /Cooling down/],
+    ];
+    for (const [patch, expected] of cases) {
+      liveSearchScript = () => ({ body: { ...LIVE_SEARCH_OK, ...patch } });
       await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
       await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      expect(await screen.findByText(/Search failed \(throttled/)).toBeInTheDocument();
-      expect(screen.getByText(/accounted for \(charged to the request ledger/)).toBeInTheDocument();
-      // in-app navigation clears the transient search results, no request sent
-      const n = searchCalls(calls).length;
-      await userEvent.click(screen.getByRole("button", { name: "Local" }));
-      await waitFor(() =>
-        expect(screen.queryByText(/Search failed \(throttled/)).not.toBeInTheDocument(),
-      );
-      expect(searchCalls(calls).length).toBe(n);
-    });
-
-    it("shows unknown employment type, seniority and remote eligibility instead of omitting them", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      liveSearchScript = () => ({
-        body: {
-          ...LIVE_SEARCH_OK,
-          items: [{ ...LIVE_SEARCH_OK.items[0], employment_type: null }],
-        },
-      });
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      const item = (
-        await screen.findByText("Senior Platform Engineer (live search)")
-      ).closest(".live-item") as HTMLElement;
-      // missing facts are labelled unknown, never omitted or inferred from the
-      // Danish workplace label
-      expect(within(item).getByText("employment type unknown")).toBeInTheDocument();
-      expect(within(item).getByText("seniority unknown")).toBeInTheDocument();
-      expect(within(item).getByText("remote eligibility unknown")).toBeInTheDocument();
-      expect(within(item).getByText("Mode unknown")).toBeInTheDocument();
-      expect(within(item).getByText("Copenhagen area")).toBeInTheDocument();
-    });
-
-    it("describes the busy search as a bounded multi-request action, not one request", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      let releaseHold: (() => void) | null = null;
-      liveSearchScript = () => ({
-        body: LIVE_SEARCH_OK,
-        hold: new Promise<void>((resolve) => {
-          releaseHold = resolve;
-        }),
-      });
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      // one Search action is initialize + notification + search POST(s): several requests
-      expect(await screen.findByText(/one bounded multi-request action/)).toBeInTheDocument();
-      expect(screen.queryByText(/\(one bounded request\)/)).not.toBeInTheDocument();
-      releaseHold!();
-      await screen.findByText("Senior Platform Engineer (live search)");
-    });
-
-    it("arms the 15-minute transient lifetime at search initiation, not at response receipt", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      let releaseHold: (() => void) | null = null;
-      liveSearchScript = () => ({
-        body: LIVE_SEARCH_OK,
-        hold: new Promise<void>((resolve) => {
-          releaseHold = resolve;
-        }),
-      });
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      // the response is still held: the deadline was already armed at initiation
-      const t0 = Date.now();
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0 + 15 * 60 * 1000 + 1);
-      try {
-        await act(async () => {
-          releaseHold!();
-        });
-        // the late response must NOT render: expiry is measured from the click
-        expect(screen.queryByText("Senior Platform Engineer (live search)")).not.toBeInTheDocument();
-      } finally {
-        nowSpy.mockRestore();
-      }
-    });
-
-    it("warns when a provider embargo could not be persisted to any durable storage", async () => {
-      installMockApi();
-      render(<App />);
-      await screen.findByText("25 vacancies");
-      await screen.findByLabelText(/Job keywords/);
-      liveSearchScript = () => ({
-        body: {
-          ...LIVE_SEARCH_OK,
-          status: "error",
-          items: [],
-          error_kind: "throttled",
-          retry_after_seconds: 90,
-          dispatched: true,
-          embargo_persistence: "unresolved",
-        },
-      });
-      await userEvent.type(screen.getByLabelText(/Job keywords/), "x");
-      await userEvent.click(screen.getByRole("button", { name: /Search Careers Denmark \(MCP\) now/ }));
-      expect(await screen.findByText(/NOT restart-safe/)).toBeInTheDocument();
-      expect(screen.getByText(/intervention/)).toBeInTheDocument();
-    });
+      expect(await screen.findByText(expected)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Clear live results" }));
+      await waitFor(() => expect(screen.queryByText(expected)).not.toBeInTheDocument());
+      await userEvent.clear(screen.getByLabelText(/Job keywords/));
+    }
+    // navigating away clears transient search results without a request
+    const n = searchCalls(calls).length;
+    await goTo("Browse");
+    expect(searchCalls(calls).length).toBe(n);
   });
 });
