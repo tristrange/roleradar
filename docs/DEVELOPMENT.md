@@ -357,6 +357,34 @@ blocks ALL ingest/scheduler requests):
   read, and bounded cleanup), requests `Accept-Encoding: identity` and refuses
   compressed responses so the 3 MiB aggregate cap counts DECODED bytes.
 
+M05D turns the Live search destination (`?dest=live`) into one labelled
+workspace with two visually distinct sections: **Employer board lookup**
+(one explicit button per `/live/boards` entry — Veo, Inpay — each POSTing only
+the source key to `/live/lookup`) and **Keyword search** (`/live/search-sources`,
+currently Careers Denmark) with a keyword + area + 1–2-page form whose input is
+sent only inside the explicit Search POST body. Both share the retained
+catalog's row typography, evidence badges, disclosure and link primitives
+(`job-row`/`badge`/`disclosure`/`action-link`), while staying clearly live: a
+visible "Live results" header with source credit, lookup time, an absolute
+expiry label and "Showing N of M returned", rows that expand in place by their
+session-local ordinal (no route change, catalog detail request or provider
+call), in-memory Returned/Relevance order plus the "In my area" display filter,
+and the detailed request/page/rejection accounting behind a closed disclosure.
+Scoped empty/partial Copenhagen results offer "Prepare a broader Denmark
+search", which only selects the broader area in the form — an explicit Search
+press is still required. All lifetime boundaries are unchanged: memory-only
+results, absolute 15-minute expiry from action start re-checked at response
+resolution, render, wake and BFCache restore, clearing on navigation/history/
+reload/explicit clear/superseding action, late-response rejection, no-store,
+and zero provider POSTs from typing, filtering, sorting, expanding, clearing
+or navigating. M05D also fixes three M05C review findings in the discovery
+view: a direct URL with an eligibility filter but no remote mode is visibly
+normalized to `mode=remote` (the API keeps `work_mode`/`eligibility` as
+separate params); the For You "Browse the same scope newest-first" shortcut
+now sets an explicit `order=newest` URL override so a saved relevance Browse
+preference cannot defeat it; and routine discovery notes no longer carry
+global population counts (those stay in Operations, labelled unfiltered).
+
 `GET /jobs` accepts bounded filters used by the dashboard: `availability`
 (`discoverable` default / `inspect`, independent of `view`), `q` (1-100 chars,
 case-insensitive literal substring over title, employer, location and
