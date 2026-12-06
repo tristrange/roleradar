@@ -1,6 +1,9 @@
 import type {
   AvailabilityMode,
   CatalogSummary,
+  DenmarkEligibility,
+  DiscoveryAge,
+  EmploymentSignal,
   IngestionRunList,
   Job,
   JobList,
@@ -10,6 +13,8 @@ import type {
   LiveSearchResult,
   LiveSearchSourceList,
   Order,
+  RoleFamily,
+  SenioritySignal,
   SourceHealthList,
   View,
   WorkMode,
@@ -65,6 +70,15 @@ export interface JobsQuery {
   q: string;
   source: string;
   workMode: WorkMode | "";
+  // M05C: the eligibility filter is separate from work mode (the API applies
+  // it to the classified Denmark eligibility of the projection).
+  eligibility: DenmarkEligibility | "";
+  // M05C evidence filters (shared classifier categories, incl. "unknown").
+  family: RoleFamily | "";
+  seniority: SenioritySignal | "";
+  employment: EmploymentSignal | "";
+  // M05C discovery age in days ("7" | "30"); "" = any time.
+  age: DiscoveryAge | "";
   limit: number;
   offset: number;
   availability: AvailabilityMode;
@@ -79,6 +93,11 @@ export function jobsPath(query: JobsQuery): string {
   if (q) p.set("q", q);
   if (query.source) p.set("source", query.source);
   if (query.workMode) p.set("work_mode", query.workMode);
+  if (query.eligibility) p.set("eligibility", query.eligibility);
+  if (query.family) p.set("role_family", query.family);
+  if (query.seniority) p.set("seniority_signal", query.seniority);
+  if (query.employment) p.set("employment_signal", query.employment);
+  if (query.age) p.set("discovered_within_days", query.age);
   if (query.availability === "inspect") p.set("availability", "inspect");
   if (query.order === "relevance") p.set("order", "relevance");
   p.set("limit", String(query.limit));

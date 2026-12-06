@@ -16,6 +16,22 @@ export type Destination = "browse" | "foryou" | "live" | "ops";
 // M05B appearance preference: the only value stored in the browser.
 export type Appearance = "system" | "light" | "dark";
 
+// M05C evidence filter values — the same shared classifier categories the
+// backend derives (roleradar.catalog.ranking), exposed with explicit
+// "unknown" choices. Unset preserves unknown entries; a selected value is a
+// visible narrowing.
+export type RoleFamily =
+  | "software"
+  | "ai_ml"
+  | "data_engineering"
+  | "adjacent"
+  | "not_engineering"
+  | "unknown";
+export type SenioritySignal = "early" | "senior" | "unknown";
+export type EmploymentSignal = "full_time" | "other_known" | "unknown";
+// M05C discovery-age window in days (the only values the API accepts).
+export type DiscoveryAge = "7" | "30";
+
 /** Availability projection (ADR 0005): listing-level facts vs canonical closure. */
 export interface Availability {
   state: string;

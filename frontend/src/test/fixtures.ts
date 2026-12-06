@@ -302,6 +302,34 @@ for (let i = 6; i <= 25; i++) {
   );
 }
 
+// M05C: two jobs with older first-discovery stamps to exercise the
+// discovery-age filter (relative to FIXTURE_NOW below): id 26 was first
+// discovered 16 days ago (inside 30, outside 7), id 27 47 days ago
+// (outside both).
+ALL_JOBS.push(
+  job({
+    id: 26,
+    title: "Senior Ancient Platform Engineer",
+    location_text: "Copenhagen",
+    work_mode: "onsite",
+    first_discovered_at: "2026-11-20T10:00:00+00:00",
+    published_at: "2026-11-01T08:00:00+00:00",
+  }),
+  job({
+    id: 27,
+    title: "Junior Vintage Backend Engineer",
+    location_text: "Remote, worldwide",
+    work_mode: "remote",
+    denmark_eligibility: "eligible",
+    geography_text: "Worldwide, Denmark eligible",
+    first_discovered_at: "2026-10-20T10:00:00+00:00",
+    published_at: "2026-10-01T08:00:00+00:00",
+  }),
+);
+
+/** Fixed "request clock" for the mock's discovery-age filter. */
+export const FIXTURE_NOW = new Date("2026-12-06T12:00:00Z").getTime();
+
 /** A synthetic job with only a listing URL and NO apply URL: the detail must
  * not offer a false apply action for listing-only evidence. */
 export const LISTING_ONLY_JOB: Job = job({
@@ -493,6 +521,30 @@ export const SOURCES: SourceHealthList = {
 
 const SUITABILITY_RANK: Record<string, number> = { strong: 0, plausible: 1, uncertain: 2, low: 3 };
 
+/** Miniature of the backend's shared title/evidence classifiers, sufficient
+ * for the synthetic fixture set (the real classification is server-side). */
+export function classifyJob(j: Job): { family: string; seniority: string; employment: string } {
+  const t = (j.title ?? "").toLowerCase();
+  let family = "unknown";
+  if (/data entry|sales/.test(t)) family = "not_engineering";
+  else if (/\bdata\s+engineer\b/.test(t)) family = "data_engineering";
+  else if (/\bplatform\b/.test(t)) family = "adjacent";
+  else if (/\b(ai|ml)\b|machine learning/.test(t)) family = "ai_ml";
+  else if (/engineer|developer|udvikler/.test(t)) family = "software";
+  let seniority = "unknown";
+  if (/senior/.test(t)) seniority = "senior";
+  else if (/junior|graduate/.test(t)) seniority = "early";
+  // Explicit provider claim first, title wording second (mirrors the shared
+  // classifier's precedence).
+  let employment = "unknown";
+  const claim = (j.employment_type ?? "").toLowerCase();
+  if (/full.?time|fuldtid/.test(claim)) employment = "full_time";
+  else if (/part.?time|deltid/.test(claim)) employment = "other_known";
+  else if (/full.?time/.test(t)) employment = "full_time";
+  else if (/part.?time/.test(t)) employment = "other_known";
+  return { family, seniority, employment };
+}
+
 export function queryJobs(
   search: URLSearchParams,
   fallbackRelevance: Relevance = RELEVANCE_UNCERTAIN,
@@ -530,6 +582,29 @@ export function queryJobs(
   if (source) items = items.filter((j) => j.occurrences.some((o) => o.source.key === source));
   const mode = search.get("work_mode");
   if (mode) items = items.filter((j) => j.work_mode === mode);
+  // M05C: Denmark eligibility is separate from work mode.
+  const eligibility = search.get("eligibility");
+  if (eligibility) items = items.filter((j) => j.denmark_eligibility === eligibility);
+  // M05C: evidence filters reuse the shared classifier categories, with
+  // explicit "unknown" choices; unset keeps unknowns visible.
+  const family = search.get("role_family");
+  if (family) items = items.filter((j) => classifyJob(j).family === family);
+  const seniority = search.get("seniority_signal");
+  if (seniority) items = items.filter((j) => classifyJob(j).seniority === seniority);
+  const employment = search.get("employment_signal");
+  if (employment) items = items.filter((j) => classifyJob(j).employment === employment);
+  // M05C: discovery age over the non-null first_discovered_at, inclusive in
+  // the elapsed interval ending at the (fixture) request clock.
+  const age = search.get("discovered_within_days");
+  if (age) {
+    const days = Number(age);
+    const cutoff = FIXTURE_NOW - days * 86_400_000;
+    items = items.filter((j) => {
+      if (!j.first_discovered_at) return false;
+      const fd = new Date(j.first_discovered_at).getTime();
+      return fd >= cutoff && fd <= FIXTURE_NOW;
+    });
+  }
   const total = items.length;
   const limit = Number(search.get("limit") ?? "20");
   const offset = Number(search.get("offset") ?? "0");

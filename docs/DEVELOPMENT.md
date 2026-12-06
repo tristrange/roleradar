@@ -389,6 +389,37 @@ that no longer qualifies answers 409 with an explicit retained-inspection
 path; `inspect` = all retention-visible evidence, labelled; omitted = the
 legacy detail inspection contract), carried together with `order` and
 `availability` by the dashboard.
+M05C adds bounded evidence and discovery-age filters to `GET /jobs` (all
+applied after the retention/availability projection and before the
+canonical total, ordering and pagination, at one clock/snapshot — filtered
+membership and totals are identical under `order=newest` and
+`order=relevance`):
+
+```sh
+curl 'http://127.0.0.1:8000/jobs?role_family=software'          # software|ai_ml|data_engineering|adjacent|not_engineering|unknown
+curl 'http://127.0.0.1:8000/jobs?seniority_signal=early'         # early|senior|unknown (title-derived)
+curl 'http://127.0.0.1:8000/jobs?employment_signal=full_time'    # full_time|other_known|unknown (claim first)
+curl 'http://127.0.0.1:8000/jobs?discovered_within_days=7'       # 7|30 only; inclusive interval ending at the request clock
+curl 'http://127.0.0.1:8000/jobs?role_family=software&discovered_within_days=30&view=combined&order=relevance'
+```
+
+`role_family`, `seniority_signal` and `employment_signal` are derived with
+the SAME shared classifiers as the relevance assessment
+(`roleradar.catalog.ranking`), independently of the profile preference and
+under either order; `unknown` is an explicit selectable value and an unset
+filter preserves unknown rows. `discovered_within_days` reads the non-null
+`first_discovered_at` of the presented projection (publication and later
+sightings stay independent; absent or future discovery timestamps do not
+qualify). Invalid enum values or any age other than 7/30 answer 422. When
+relevance ordering (or an evidence filter) needs an assessment anyway it is
+computed once per vacancy and shared between filtering and ordering; the
+unfiltered newest-first path computes no assessment. The dashboard also
+keeps a private Browse ordering preference: only the validated `newest` /
+`relevance` enum is stored in `localStorage` (`roleradar:browse-order`,
+next to `roleradar:appearance`), with precedence explicit `order` URL
+parameter > saved preference > universal `newest`; For You and Live search
+do not read it, and invalid or unavailable storage falls back to `newest`.
+
 M03C: the normal discovery feed requires an eligible source link (absolute
 HTTP(S) listing/apply URL) on a qualifying occurrence — linkless vacancies
 leave the default feed and stay inspectable via `availability=inspect` and

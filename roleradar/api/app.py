@@ -66,10 +66,25 @@ in-area workplace OR remote with confirmed-or-unknown Denmark eligibility)
 within the same single authorized read projection — unique canonical IDs
 before count, order and pagination, exactly like the other views. Bare
 requests and the existing `all`/`local`/`remote` values are unchanged.
+
+M05C adds bounded evidence/discovery-age filters to `GET /jobs`:
+`role_family`, `seniority_signal`, `employment_signal` (validated enums) and
+`discovered_within_days` (7 or 30). Family, seniority and employment are
+derived with the SAME shared classifiers as the relevance assessment
+(roleradar.catalog.ranking), independently of the profile preference and
+under either order; the age filter uses the non-null `first_discovered_at`
+of the presented projection, inclusive in the elapsed interval ending at
+the request clock (publication and later sightings stay independent).
+All filters apply after the retention/availability projection and before
+the canonical total, ordering and pagination at one clock/snapshot. When
+relevance ordering (or an evidence filter) needs an assessment anyway, it
+is computed once per vacancy and reused for both filtering and ordering;
+the unfiltered newest-first path computes no assessment at all.
 """
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -120,9 +135,12 @@ from roleradar.catalog.availability import (
 from roleradar.catalog.lifecycle import count_recheck_due
 from roleradar.catalog.policies import restricted_sources
 from roleradar.catalog.ranking import (
+    EmploymentSignal,
     PreferenceProfile,
     RankingInput,
     RelevanceAssessment,
+    RoleFamily,
+    SenioritySignal,
     assess_vacancy,
     neutral_profile,
 )
@@ -168,6 +186,13 @@ ViewName = Literal["local", "remote", "all", "combined"]
 AvailabilityMode = Literal["discoverable", "inspect"]
 OrderName = Literal["newest", "relevance"]
 PresentationName = Literal["list", "inspect"]
+
+
+class DiscoveryAge(enum.IntEnum):
+    """M05C: the only accepted discovery-age windows (days)."""
+
+    D7 = 7
+    D30 = 30
 
 
 def create_app(
@@ -516,6 +541,44 @@ def create_app(
             default=None,
             description="Filter by classified Denmark eligibility (separate from work mode)",
         ),
+        role_family: RoleFamily | None = Query(
+            default=None,
+            description=(
+                "M05C: filter by the occupational family derived from the title with the "
+                "SAME shared classifier as the relevance assessment (independent of the "
+                "profile preference and of the ordering): 'software' | 'ai_ml' | "
+                "'data_engineering' | 'adjacent' | 'not_engineering' | 'unknown'. "
+                "'unknown' is an explicit selectable value (abstention, not an exclusion)."
+            ),
+        ),
+        seniority_signal: SenioritySignal | None = Query(
+            default=None,
+            description=(
+                "M05C: filter by the title-derived seniority signal from the shared "
+                "classifier: 'early' | 'senior' | 'unknown' (no marker is unknown, never "
+                "positive junior evidence; conflicting markers abstain to unknown)."
+            ),
+        ),
+        employment_signal: EmploymentSignal | None = Query(
+            default=None,
+            description=(
+                "M05C: filter by the employment signal from the shared classifier: "
+                "'full_time' | 'other_known' | 'unknown'. Explicit structured "
+                "employment_type provider claims take precedence over title wording; "
+                "absent or conflicting evidence is 'unknown' (browsable, never excluded "
+                "unless explicitly selected)."
+            ),
+        ),
+        discovered_within_days: DiscoveryAge | None = Query(
+            default=None,
+            description=(
+                "M05C: keep only vacancies whose non-null first RoleRadar discovery "
+                "(first_discovered_at of the presented projection) lies in the INCLUSIVE "
+                "elapsed interval of 7 or 30 days ending at the request clock. Absent or "
+                "future discovery timestamps do not qualify. Publication and later "
+                "sightings stay independent facts."
+            ),
+        ),
         view: ViewName | None = Query(
             default=None,
             description=(
@@ -631,21 +694,78 @@ def create_app(
                     # unresolved workplaces stay out of combined; they remain
                     # accessible in the all view.
                     continue
+                # M05C: discovery-age filter — non-null first_discovered_at of
+                # the PRESENTED projection, inclusive in the elapsed interval
+                # [now - days, now] at this request clock. Publication and
+                # later sightings stay independent; absent or future
+                # discovery timestamps do not qualify.
+                if discovered_within_days is not None:
+                    discovered = projection.first_discovered_at
+                    if discovered is None:
+                        continue
+                    elapsed = (current - discovered).total_seconds()
+                    if elapsed < 0 or elapsed > discovered_within_days * 86400:
+                        continue
                 matched.append((vacancy, presented, vac_avail, projection))
-            # M06A: relevance is computed over the qualifying candidate set
-            # AFTER all filters and BEFORE pagination, at this one clock.
-            # Ordering: 'newest' (default) = distinct vacancy ids newest
-            # first; 'relevance' = deterministic lexicographic key over the
-            # classified dimensions with -vacancy_id as the final tie-break,
-            # so pagination over a frozen snapshot is stable.
+            # M06A/M05C: relevance (and the M05C evidence filters) are computed
+            # over the qualifying candidate set AFTER all filters and BEFORE
+            # pagination, at this one clock. Ordering: 'newest' (default) =
+            # distinct vacancy ids newest first; 'relevance' = deterministic
+            # lexicographic key over the classified dimensions with
+            # -vacancy_id as the final tie-break, so pagination over a frozen
+            # snapshot is stable.
             assessments: dict[int, RelevanceAssessment] = {}
             # M06A.1: the explanation's scope label matches the mode the list
             # was computed in, so the detail can reproduce it (the UI carries
             # the list's availability scope to the detail request).
             list_scope = "inspect" if availability == "inspect" else "discoverable"
-            if order == "relevance":
+            # M05C: the evidence filters reuse the SAME shared classifiers as
+            # the relevance assessment. When relevance ordering or an evidence
+            # filter needs an assessment anyway, it is computed ONCE per
+            # vacancy and reused for both the evidence filters and the
+            # ordering; the unfiltered newest-first path computes no
+            # assessment at all. The dimension VALUES (not the
+            # profile-dependent ranks) are used, so filtering is independent
+            # of the profile preference and identical under either order.
+            needs_evidence = (
+                role_family is not None
+                or seniority_signal is not None
+                or employment_signal is not None
+            )
+            if order == "relevance" or needs_evidence:
                 for vacancy, _presented, _vac_avail, matched_projection in matched:
                     assessments[vacancy.id] = assess(vacancy.id, matched_projection)
+            if needs_evidence:
+
+                def _dimension_value(assessment: RelevanceAssessment, name: str) -> str:
+                    return next(d.value for d in assessment.dimensions if d.name == name)
+
+                # (dimension name, selected value) pairs; a vacancy matches when
+                # every selected evidence value equals the classifier's value.
+                evidence_expectations: list[tuple[str, str]] = []
+                if role_family is not None:
+                    evidence_expectations.append(("occupation", role_family.value))
+                if seniority_signal is not None:
+                    evidence_expectations.append(("seniority", seniority_signal.value))
+                if employment_signal is not None:
+                    evidence_expectations.append(("employment", employment_signal.value))
+
+                def _evidence_match(
+                    item: tuple[
+                        Vacancy,
+                        list[tuple[SourceOccurrence, OccurrenceAvailability]],
+                        VacancyAvailability,
+                        Projection,
+                    ],
+                ) -> bool:
+                    assessment = assessments[item[0].id]
+                    return all(
+                        _dimension_value(assessment, name) == value
+                        for name, value in evidence_expectations
+                    )
+
+                matched = [item for item in matched if _evidence_match(item)]
+            if order == "relevance":
                 matched.sort(key=lambda item: assessments[item[0].id].sort_key)
             else:
                 matched.sort(key=lambda item: item[0].id, reverse=True)
