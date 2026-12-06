@@ -2,7 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import type { RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
 import { useFetch } from "../hooks";
-import type { AvailabilityMode, Order, View, WorkMode } from "../types";
+import type {
+  AvailabilityMode,
+  DenmarkEligibility,
+  DiscoveryAge,
+  EmploymentSignal,
+  Order,
+  RoleFamily,
+  SenioritySignal,
+  View,
+  WorkMode,
+} from "../types";
+import { ActiveFilters, type ActiveFilter } from "./ActiveFilters";
 import { FilterBar, MAX_Q_LENGTH } from "./FilterBar";
 import { JobList } from "./JobList";
 import { Pagination } from "./Pagination";
@@ -11,12 +22,63 @@ import { ViewTabs } from "./ViewTabs";
 
 export const PAGE_SIZE = 20;
 
+const VIEW_LABEL: Record<View, string> = {
+  all: "All",
+  local: "Copenhagen area",
+  remote: "Remote",
+  combined: "Combined",
+};
+
+const MODE_LABEL: Record<WorkMode, string> = {
+  remote: "Remote",
+  hybrid: "Hybrid",
+  onsite: "Onsite",
+  unknown: "Unknown",
+};
+
+const FAMILY_LABEL: Record<RoleFamily, string> = {
+  software: "Software",
+  ai_ml: "AI / ML",
+  data_engineering: "Data engineering",
+  adjacent: "Adjacent",
+  not_engineering: "Not engineering",
+  unknown: "Role unknown",
+};
+
+const SENIORITY_LABEL: Record<SenioritySignal, string> = {
+  early: "Early-career title signal",
+  senior: "Senior title signal",
+  unknown: "Seniority unknown",
+};
+
+const EMPLOYMENT_LABEL: Record<EmploymentSignal, string> = {
+  full_time: "Full-time",
+  other_known: "Other known type",
+  unknown: "Employment unknown",
+};
+
+const ELIGIBILITY_LABEL: Record<DenmarkEligibility, string> = {
+  eligible: "Denmark-eligible",
+  ineligible: "Not Denmark-eligible",
+  unknown: "Eligibility unknown",
+};
+
 /**
- * M05B Browse / For You discovery screen (shared by both destinations; For You
- * only changes the URL defaults: scope Combined, order relevance). Keeps the
- * existing root + query-state model: scope, committed search, filters, order,
- * page and the selected vacancy all live in the URL, so old links keep working
- * and browser Back/Forward restore the committed URL.
+ * M05B/M05C Browse / For You discovery screen (shared by both destinations;
+ * For You only changes the URL defaults: scope Combined, order relevance).
+ * Keeps the existing root + query-state model: scope, committed search, all
+ * filters, order, page and the selected vacancy live in the URL, so old
+ * links keep working and browser Back/Forward restore the committed URL.
+ *
+ * M05C: the filter model is one choice per dimension (source, work mode,
+ * Denmark eligibility, role family, seniority signal, employment signal,
+ * discovery age, retained inspection) plus the committed search. Active
+ * filters are visible as removable chips with a Clear all reset. Choices
+ * stay coherent with the geographic scope: navigating to a scope that makes
+ * a constraint impossible clears it visibly and keeps the compatible
+ * filters; a conflicting direct URL gets an explanation with the exact
+ * constraint removable. An explicit Denmark eligibility choice narrows to
+ * remote mode plus that evidence.
  */
 export function DiscoveryView({
   dest,
@@ -24,9 +86,17 @@ export function DiscoveryView({
   q,
   source,
   mode,
+  eligibility,
+  family,
+  seniority,
+  employment,
+  age,
   page,
   availability,
   order,
+  browsePref,
+  onSetBrowsePref,
+  onResetBrowsePref,
   update,
   replace,
   navNonce,
@@ -37,9 +107,19 @@ export function DiscoveryView({
   q: string;
   source: string;
   mode: WorkMode | "";
+  eligibility: DenmarkEligibility | "";
+  family: RoleFamily | "";
+  seniority: SenioritySignal | "";
+  employment: EmploymentSignal | "";
+  age: DiscoveryAge | "";
   page: number;
   availability: AvailabilityMode;
   order: Order;
+  // M05C: the saved private Browse order preference (null = universal
+  // newest default). Explicit URL order still wins over it.
+  browsePref: Order | null;
+  onSetBrowsePref: (o: Order) => void;
+  onResetBrowsePref: () => void;
   update: (updates: Record<string, string | null>) => void;
   replace: (updates: Record<string, string | null>) => void;
   navNonce: number;
@@ -51,8 +131,11 @@ export function DiscoveryView({
   // navigation happens, so the debounce never overrides the back button.
   const [qInput, setQInput] = useState(q);
   useEffect(() => {
+    // The URL is the source of truth: mirror it into the input on commit AND
+    // on history navigation, so a pending (uncommitted) search is dropped
+    // when Back/Forward restores the committed URL.
     setQInput(q);
-  }, [q]);
+  }, [q, navNonce]);
   useEffect(() => {
     // The API bounds q at 1-100 chars (422 outside); never push a longer value.
     const next = qInput.trim().slice(0, MAX_Q_LENGTH);
@@ -61,19 +144,28 @@ export function DiscoveryView({
     return () => clearTimeout(timer);
   }, [qInput, q, update, navNonce]);
 
+  // M05C: a visible note when a navigation cleared incompatible constraints
+  // (dismissable; a new navigation replaces it).
+  const [clearedNote, setClearedNote] = useState<string | null>(null);
+
   const offset = (page - 1) * PAGE_SIZE;
   const jobsQuery = useMemo(
     () => ({
       view,
       q,
       source,
-      workMode: view === "all" || view === "combined" ? mode : "",
+      workMode: mode,
+      eligibility,
+      family,
+      seniority,
+      employment,
+      age,
       limit: PAGE_SIZE,
       offset,
       availability,
       order,
     }),
-    [view, q, source, mode, offset, availability, order],
+    [view, q, source, mode, eligibility, family, seniority, employment, age, offset, availability, order],
   );
   const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
   // The summary endpoint supplies the browse source names and the
@@ -85,14 +177,112 @@ export function DiscoveryView({
   const resetResult = (updates: Record<string, string | null>) =>
     update({ ...updates, page: null, job: null });
   const defaultView = dest === "foryou" ? "combined" : "all";
-  const defaultOrder: Order = dest === "foryou" ? "relevance" : "newest";
-  const setView = (v: View) => resetResult({ view: v === defaultView ? null : v, mode: null });
+
+  // M05C: scope/filter coherence. Constraints incompatible with the selected
+  // geographic scope are cleared visibly when navigating; a conflicting
+  // direct URL is explained below with the exact constraint removable.
+  const setView = (v: View) => {
+    const updates: Record<string, string | null> = { view: v === defaultView ? null : v };
+    const cleared: string[] = [];
+    if (v === "local") {
+      if (mode === "remote") {
+        updates.mode = null;
+        cleared.push("work mode “Remote”");
+      }
+      if (eligibility) {
+        updates.eligibility = null;
+        cleared.push("the Denmark eligibility filter");
+      }
+    }
+    if (v === "remote" && mode && mode !== "remote") {
+      updates.mode = null;
+      cleared.push(`work mode “${MODE_LABEL[mode]}”`);
+    }
+    if (cleared.length > 0) {
+      setClearedNote(
+        `Cleared for the ${VIEW_LABEL[v]} scope: ${cleared.join(", ")} (incompatible constraints). Compatible filters were kept.`,
+      );
+    }
+    resetResult(updates);
+  };
   const setSource = (s: string) => resetResult({ source: s || null });
-  const setMode = (m: WorkMode | "") => resetResult({ mode: m || null });
+  const setMode = (m: WorkMode | "") => {
+    const updates: Record<string, string | null> = { mode: m || null };
+    if (m && m !== "remote" && eligibility) {
+      // An explicit Denmark eligibility choice narrows to remote roles, so
+      // a non-remote mode makes it impossible: clear it visibly.
+      updates.eligibility = null;
+      setClearedNote(
+        `Cleared the Denmark eligibility filter: an explicit eligibility choice narrows to remote roles, so it cannot combine with work mode “${MODE_LABEL[m]}”.`,
+      );
+    }
+    resetResult(updates);
+  };
+  const setEligibility = (e: DenmarkEligibility | "") => {
+    const updates: Record<string, string | null> = { eligibility: e || null };
+    if (e && (view === "all" || view === "combined")) {
+      // An explicit Denmark eligibility choice narrows to remote mode plus
+      // that evidence (visible as the work-mode chip).
+      updates.mode = "remote";
+    }
+    resetResult(updates);
+  };
+  const setFamily = (f: RoleFamily | "") => resetResult({ family: f || null });
+  const setSeniority = (s: SenioritySignal | "") => resetResult({ seniority: s || null });
+  const setEmployment = (e: EmploymentSignal | "") => resetResult({ employment: e || null });
+  const setAge = (a: DiscoveryAge | "") => resetResult({ age: a || null });
   const setAvailability = (a: AvailabilityMode) =>
     resetResult({ inspect: a === "inspect" ? "1" : null });
-  const setOrder = (o: Order) => resetResult({ order: o === defaultOrder ? null : o });
-  const clearAll = () => resetResult({ source: null, mode: null, inspect: null, q: null });
+  const setOrder = (o: Order) => {
+    if (dest === "foryou") {
+      resetResult({ order: o === "relevance" ? null : o });
+      return;
+    }
+    // Browse: keep an explicit choice in the URL so it overrides any saved
+    // Browse preference (an explicit order=newest included); when the choice
+    // equals the saved/universal fallback, dropping the param is equivalent.
+    // Changing the active sort never writes the saved preference — that is
+    // the separate "Use current order as my Browse default" action.
+    const fallback = browsePref ?? "newest";
+    resetResult({ order: o === fallback ? null : o });
+  };
+  const clearAll = () =>
+    resetResult({
+      source: null,
+      mode: null,
+      eligibility: null,
+      family: null,
+      seniority: null,
+      employment: null,
+      age: null,
+      inspect: null,
+      q: null,
+    });
+  const removeFilter = (key: string) => {
+    setClearedNote(null);
+    resetResult({ [key]: null });
+  };
+  // M05C: a conflicting direct URL (e.g. view=local&mode=remote) — the API
+  // answers zero because both constraints must hold; explain it and offer
+  // removal of exactly the incompatible constraints.
+  const urlConflicts: string[] = [];
+  if (view === "local") {
+    if (mode === "remote") urlConflicts.push("work mode “Remote”");
+    if (eligibility) urlConflicts.push("the Denmark eligibility filter");
+  }
+  if (view === "remote" && mode && mode !== "remote") {
+    urlConflicts.push(`work mode “${MODE_LABEL[mode]}”`);
+  }
+  const removeIncompatible = () => {
+    const updates: Record<string, string | null> = {};
+    if (view === "local") {
+      if (mode === "remote") updates.mode = null;
+      if (eligibility) updates.eligibility = null;
+    }
+    if (view === "remote" && mode && mode !== "remote") updates.mode = null;
+    setClearedNote(null);
+    resetResult(updates);
+  };
   const setPage = (p: number) => {
     update({ page: p <= 1 ? null : String(p) });
     // Move focus to the results heading after an explicit page change —
@@ -150,25 +340,55 @@ export function DiscoveryView({
         `(explicit source restrictions) are excluded from this scope — inspect them in the All scope.`
       : null;
 
-  // For You copy: disclose standard relevance ordering when the returned
-  // assessment reports the neutral profile; with no row assessment (empty or
-  // failed query) use generic relevance copy — there is no assessment to
-  // report a profile for.
+  // For You copy reflects the ACTUAL selected geographic scope and ordering
+  // (an explicit view/order in the URL overrides the Combined + relevance
+  // defaults), plus the profile disclosure when relevance is in effect.
+  const scopeLabel = VIEW_LABEL[view];
+  const orderLabel = order === "relevance" ? "in relevance order" : "newest first (catalog order)";
   const forYouNote =
-    dest === "foryou" && order === "relevance"
-      ? jobs.data && jobs.data.items.length > 0 && jobs.data.items[0].relevance
-        ? jobs.data.items[0].relevance.profile_source === "default"
-          ? "For You shows Combined in standard relevance ordering — no personal profile is configured, so this is the standard deterministic relevance order."
-          : "For You shows Combined in relevance order personalized by your private profile (read-time only, never saved)."
-        : "For You shows Combined ordered by relevance."
-      : null;
+    dest !== "foryou"
+      ? null
+      : order !== "relevance"
+        ? `For You shows ${scopeLabel} ${orderLabel}.`
+        : jobs.data && jobs.data.items.length > 0 && jobs.data.items[0].relevance
+          ? jobs.data.items[0].relevance.profile_source === "default"
+            ? `For You shows ${scopeLabel} in standard relevance ordering — no personal profile is configured, so this is the standard deterministic relevance order.`
+            : `For You shows ${scopeLabel} in relevance order personalized by your private profile (read-time only, never saved).`
+          : `For You shows ${scopeLabel} ordered by relevance.`;
 
-  const hasActiveFilters = Boolean(q || source || mode || availability === "inspect");
+  const hasActiveFilters = Boolean(
+    q || source || mode || eligibility || family || seniority || employment || age || availability === "inspect",
+  );
+  // M05C follow-up: an unloaded or FAILED catalog summary is not evidence that
+  // no catalog exists — the no-catalog empty state requires a successfully
+  // loaded summary that really reports zero vacancies (and an empty list).
   const noCatalog =
     !hasActiveFilters &&
     view === defaultView &&
     availability === "discoverable" &&
-    (summary.data?.total_vacancies ?? 0) === 0;
+    summary.data !== null &&
+    !summary.error &&
+    summary.data.total_vacancies === 0 &&
+    !jobs.loading &&
+    !jobs.error &&
+    jobs.data !== null &&
+    jobs.data.total === 0;
+
+  // M05C: the active filters as individually removable chips (source names
+  // reuse the existing names; inventory numbers stay in Operations).
+  const sourceName = (key: string) =>
+    summary.data?.by_source.find((s) => s.key === key)?.name ?? key;
+  const activeFilters: ActiveFilter[] = [
+    ...(source ? [{ key: "source", label: `Source: ${sourceName(source)}` }] : []),
+    ...(mode ? [{ key: "mode", label: `Mode: ${MODE_LABEL[mode]}` }] : []),
+    ...(eligibility ? [{ key: "eligibility", label: `Eligibility: ${ELIGIBILITY_LABEL[eligibility]}` }] : []),
+    ...(family ? [{ key: "family", label: `Role family: ${FAMILY_LABEL[family]}` }] : []),
+    ...(seniority ? [{ key: "seniority", label: `Seniority: ${SENIORITY_LABEL[seniority]}` }] : []),
+    ...(employment ? [{ key: "employment", label: `Employment: ${EMPLOYMENT_LABEL[employment]}` }] : []),
+    ...(age ? [{ key: "age", label: `Discovered in the last ${age} days` }] : []),
+    ...(availability === "inspect" ? [{ key: "inspect", label: "Inspect retained" }] : []),
+  ];
+  const activeCount = activeFilters.length;
 
   return (
     <main className="content discovery-view">
@@ -178,7 +398,7 @@ export function DiscoveryView({
       {forYouNote && <p className="area-note">{forYouNote}</p>}
       {dest === "foryou" && (
         <p className="area-note">
-          For You opens Combined in relevance order.{" "}
+          For You opens {scopeLabel} {orderLabel}.{" "}
           <a
             href="#"
             onClick={(e) => {
@@ -201,6 +421,7 @@ export function DiscoveryView({
       )}
       <ViewTabs view={view} onChange={setView} />
       <FilterBar
+        dest={dest}
         view={view}
         qInput={qInput}
         onQInput={setQInput}
@@ -208,13 +429,53 @@ export function DiscoveryView({
         onSource={setSource}
         mode={mode}
         onMode={setMode}
+        eligibility={eligibility}
+        onEligibility={setEligibility}
+        family={family}
+        onFamily={setFamily}
+        seniority={seniority}
+        onSeniority={setSeniority}
+        employment={employment}
+        onEmployment={setEmployment}
+        age={age}
+        onAge={setAge}
         availability={availability}
         onAvailability={setAvailability}
         order={order}
         onOrder={setOrder}
+        browsePref={browsePref}
+        onSetBrowsePref={onSetBrowsePref}
+        onResetBrowsePref={onResetBrowsePref}
+        activeCount={activeCount}
         summary={summary.data}
         onClearAll={clearAll}
       />
+      <ActiveFilters filters={activeFilters} onRemove={removeFilter} onClearAll={clearAll} />
+      {urlConflicts.length > 0 && (
+        <p className="filter-note" role="status">
+          {urlConflicts.join(" and ")} cannot apply in the {scopeLabel} scope, so this combination
+          matches nothing.{" "}
+          <button type="button" className="tab" onClick={removeIncompatible}>
+            Remove incompatible filters
+          </button>
+        </p>
+      )}
+      {clearedNote && (
+        <p className="filter-note" role="status">
+          {clearedNote}{" "}
+          <button type="button" className="tab" onClick={() => setClearedNote(null)}>
+            Dismiss
+          </button>
+        </p>
+      )}
+      {summary.error && (
+        <p className="filter-note">
+          The catalog summary could not be loaded ({summary.error}); global counts may be incomplete.{" "}
+          <button type="button" className="tab" onClick={summary.reload}>
+            Retry summary
+          </button>
+        </p>
+      )}
       {areaNote && <p className="area-note">{areaNote}</p>}
       {combinedNote && <p className="area-note">{combinedNote}</p>}
       {remoteNote && <p className="area-note">{remoteNote}</p>}

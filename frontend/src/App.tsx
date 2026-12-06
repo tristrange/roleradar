@@ -1,12 +1,24 @@
 import { useRef } from "react";
 import { fetchJob } from "./api";
 import { useAppearance } from "./appearance";
+import { useBrowseOrder } from "./browseOrder";
 import { DiscoveryView } from "./components/DiscoveryView";
 import { JobDetail } from "./components/JobDetail";
 import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
 import { useFetch, useQueryState } from "./hooks";
-import type { AvailabilityMode, Destination, Order, View, WorkMode } from "./types";
+import type {
+  AvailabilityMode,
+  DenmarkEligibility,
+  Destination,
+  DiscoveryAge,
+  EmploymentSignal,
+  Order,
+  RoleFamily,
+  SenioritySignal,
+  View,
+  WorkMode,
+} from "./types";
 
 const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
   { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
@@ -34,16 +46,38 @@ function parseView(raw: string | null, dest: Destination): View {
   return dest === "foryou" ? "combined" : "all";
 }
 
-function parseOrder(raw: string | null, dest: Destination): Order {
+const FAMILY_VALUES: readonly RoleFamily[] = [
+  "software",
+  "ai_ml",
+  "data_engineering",
+  "adjacent",
+  "not_engineering",
+  "unknown",
+];
+const SENIORITY_VALUES: readonly SenioritySignal[] = ["early", "senior", "unknown"];
+const EMPLOYMENT_VALUES: readonly EmploymentSignal[] = ["full_time", "other_known", "unknown"];
+const ELIGIBILITY_VALUES: readonly DenmarkEligibility[] = ["eligible", "ineligible", "unknown"];
+
+function parseEnum<T extends string>(raw: string | null, valid: readonly T[]): T | "" {
+  return raw !== null && (valid as readonly string[]).includes(raw) ? (raw as T) : "";
+}
+
+/**
+ * M05C Browse ordering precedence: an explicit `order` URL parameter wins,
+ * then the saved private Browse preference, then the universal `newest`
+ * default. For You explicitly requests relevance and never reads the saved
+ * Browse preference; Live search keeps its own transient order.
+ */
+function parseOrder(raw: string | null, dest: Destination, browsePref: Order | null): Order {
   if (raw === "relevance" || raw === "newest") return raw;
-  // For You explicitly requests relevance; Browse keeps the universal
-  // newest-first default.
-  return dest === "foryou" ? "relevance" : "newest";
+  if (dest === "foryou") return "relevance";
+  return browsePref ?? "newest";
 }
 
 export default function App() {
   const [params, update, replace, navNonce] = useQueryState();
   const [appearance, setAppearance] = useAppearance();
+  const [browsePref, setBrowsePref, resetBrowsePref] = useBrowseOrder();
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   const dest = parseDest(params.get("dest"));
@@ -54,9 +88,15 @@ export default function App() {
   const mode: WorkMode | "" = ["remote", "hybrid", "onsite", "unknown"].includes(modeParam)
     ? (modeParam as WorkMode)
     : "";
+  const eligibility = parseEnum<DenmarkEligibility>(params.get("eligibility"), ELIGIBILITY_VALUES);
+  const family = parseEnum<RoleFamily>(params.get("family"), FAMILY_VALUES);
+  const seniority = parseEnum<SenioritySignal>(params.get("seniority"), SENIORITY_VALUES);
+  const employment = parseEnum<EmploymentSignal>(params.get("employment"), EMPLOYMENT_VALUES);
+  const ageParam = params.get("age") ?? "";
+  const age: DiscoveryAge | "" = ageParam === "7" || ageParam === "30" ? ageParam : "";
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
   const availability: AvailabilityMode = params.get("inspect") === "1" ? "inspect" : "discoverable";
-  const order = parseOrder(params.get("order"), dest);
+  const order = parseOrder(params.get("order"), dest, browsePref);
   const jobParam = params.get("job");
   const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
 
@@ -136,9 +176,17 @@ export default function App() {
           q={q}
           source={source}
           mode={mode}
+          eligibility={eligibility}
+          family={family}
+          seniority={seniority}
+          employment={employment}
+          age={age}
           page={page}
           availability={availability}
           order={order}
+          browsePref={browsePref}
+          onSetBrowsePref={setBrowsePref}
+          onResetBrowsePref={resetBrowsePref}
           update={update}
           replace={replace}
           navNonce={navNonce}
@@ -151,8 +199,9 @@ export default function App() {
       )}
 
       <footer className="footer">
-        RoleRadar reads the local catalog only; no data leaves this machine. Provider links open the
-        source's own listing.
+        Browsing the local catalog never contacts providers — only an explicit Live search sends the
+        necessary request parameters to the selected provider. Provider links open the source's own
+        listing.
       </footer>
 
       </div>

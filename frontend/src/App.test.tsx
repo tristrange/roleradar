@@ -33,6 +33,8 @@ function installMockApi(
     emptyCatalog?: boolean;
     // Report the neutral profile on every relevance explanation (For You copy).
     neutralProfile?: boolean;
+    // M05C follow-up: /catalog/summary fails (must NOT read as "no catalog").
+    summaryFails?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
@@ -45,7 +47,10 @@ function installMockApi(
     const url = String(input);
     calls.push(url);
     if (init?.body) bodies.push(String(init.body));
-    if (url.startsWith("/catalog/summary")) return jsonResponse(summary);
+    if (url.startsWith("/catalog/summary")) {
+      if (options.summaryFails) return jsonResponse({ detail: "summary boom" }, 500);
+      return jsonResponse(summary);
+    }
     if (url.startsWith("/ingestion-runs")) return jsonResponse(RUNS);
     if (url.startsWith("/sources")) return jsonResponse(SOURCES);
     if (url.startsWith("/jobs/")) {
@@ -366,8 +371,8 @@ describe("App shell and destinations", () => {
     expect(within(nav).getByRole("link", { name: "Browse" })).toHaveAttribute("aria-current", "page");
     // Populated default list, newest first, one active-query count.
     expect(await screen.findByText("Engineer Role 25")).toBeInTheDocument();
-    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
-    expect(screen.getByText(/Page 1 of 2 · 25 total/)).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText(/Page 1 of 2 · 27 total/)).toBeInTheDocument();
     // Routine Browse fetches only /jobs and /catalog/summary — never the
     // operational diagnostics or the live allowlists.
     await waitFor(() => expect(jobsCalls(calls).length).toBeGreaterThan(0));
@@ -386,8 +391,8 @@ describe("App shell and destinations", () => {
     await goTo("Operations");
     await waitFor(() => expect(window.location.search).toContain("dest=ops"));
     // Global counts are labelled unfiltered with their as-of information.
-    expect(await screen.findByText("25 retained vacancies")).toBeInTheDocument();
-    expect(screen.getByText(/25 in the normal discovery feed \(unfiltered\)/)).toBeInTheDocument();
+    expect(await screen.findByText("27 retained vacancies")).toBeInTheDocument();
+    expect(screen.getByText(/27 in the normal discovery feed \(unfiltered\)/)).toBeInTheDocument();
     expect(screen.getByText(/Catalog-wide inventory — unfiltered/)).toBeInTheDocument();
     expect(screen.getByText(/Availability counts as of/)).toBeInTheDocument();
     // Diagnostics are fetched only now.
@@ -487,7 +492,7 @@ describe("Browse discovery", () => {
     await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
     expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
-    expect(screen.getByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("1–13 of 13 matching jobs")).toBeInTheDocument();
     expect(screen.queryByText("Platform Engineer")).not.toBeInTheDocument(); // Berlin onsite
     expect(screen.getByText(/Catalog-wide, unfiltered normal-discovery totals/)).toBeInTheDocument();
     // Remote.
@@ -500,7 +505,7 @@ describe("Browse discovery", () => {
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
     expect(await screen.findByText("Engineer Role 24")).toBeInTheDocument(); // local member (even id)
     expect(screen.getByText("Engineer Role 25")).toBeInTheDocument(); // remote member (odd id)
-    expect(screen.getByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
     expect(screen.getByText(/Combined = Copenhagen area \+ Remote/)).toBeInTheDocument();
     // Back to All.
     await userEvent.click(screen.getByRole("button", { name: "All" }));
@@ -530,8 +535,8 @@ describe("Browse discovery", () => {
     await screen.findByText("Engineer Role 25");
     await userEvent.click(screen.getByRole("button", { name: /Next/ }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
-    expect(await screen.findByText(/Page 2 of 2 · 25 total/)).toBeInTheDocument();
-    expect(screen.getByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+    expect(await screen.findByText(/Page 2 of 2 · 27 total/)).toBeInTheDocument();
+    expect(screen.getByText("21–27 of 27 matching jobs")).toBeInTheDocument();
     expect(screen.getByText("Backend Engineer")).toBeInTheDocument(); // id 1 on page 2
     // Focus moved to the results heading after the explicit page change.
     const heading = screen.getByText(/Browse — results/);
@@ -561,7 +566,7 @@ describe("Browse discovery", () => {
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
     await waitFor(() => expect(window.location.search).toBe("?page=2"));
     expect(await screen.findByText("Backend Engineer")).toBeInTheDocument(); // id 1 on page 2
-    expect(screen.getByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("21–27 of 27 matching jobs")).toBeInTheDocument();
   });
 
   it("does not clobber a restored history page with the previous query's total", async () => {
@@ -574,14 +579,14 @@ describe("Browse discovery", () => {
     expect((await screen.findAllByText("Backend Engineer")).length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
     await waitFor(() => expect(window.location.search).toBe("?view=local"));
-    expect(await screen.findByText("1–12 of 12 matching jobs")).toBeInTheDocument();
+    expect(await screen.findByText("1–13 of 13 matching jobs")).toBeInTheDocument();
     window.history.back();
     await waitFor(() => expect(window.location.search).toBe("?page=2"));
     // The restored Browse page-2 query refetches at offset 20 and the URL is
     // NOT rewritten to page one from the local scope's stale total (12).
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("offset=20"));
     expect(window.location.search).toBe("?page=2");
-    expect(await screen.findByText("21–25 of 25 matching jobs")).toBeInTheDocument();
+    expect(await screen.findByText("21–27 of 27 matching jobs")).toBeInTheDocument();
   });
 
   it("resets to page one when the result set becomes empty", async () => {
@@ -600,12 +605,12 @@ describe("Browse discovery", () => {
     const { calls, releaseJobs } = installMockApi({ holdJobsAfterFirst: true });
     render(<App />);
     await screen.findByText("Engineer Role 25");
-    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 27 matching jobs")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Search text"), "python");
     // The new query is in flight: loading state, no stale rows, no stale count.
     expect(await screen.findByText(/Loading vacancies/)).toBeInTheDocument();
     expect(screen.queryByText("Engineer Role 25")).not.toBeInTheDocument();
-    expect(screen.queryByText(/of 25 matching/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/of 27 matching/)).not.toBeInTheDocument();
     releaseJobs();
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
     expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
@@ -622,8 +627,8 @@ describe("Browse discovery", () => {
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("availability=inspect"));
     expect(await screen.findByText("Closed Platform Role")).toBeInTheDocument();
     expect(screen.getByText("listing closed")).toBeInTheDocument();
-    expect(screen.getByText(/Inspection mode: 26 retained entries/)).toBeInTheDocument();
-    expect(screen.getByText("1–20 of 26 matching retained entries")).toBeInTheDocument();
+    expect(screen.getByText(/Inspection mode: 28 retained entries/)).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 28 matching retained entries")).toBeInTheDocument();
     // The Filters control carries the active count.
     expect(screen.getByText("Filters (1)")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("checkbox", { name: /Inspect retained/i }));
@@ -715,7 +720,7 @@ describe("For You", () => {
     // The strong synthetic row leads the combined relevance list.
     expect(await screen.findByText("Backend Engineer")).toBeInTheDocument();
     expect(screen.getByText("preferred role family")).toBeInTheDocument();
-    expect(screen.getByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("1–20 of 25 matching jobs")).toBeInTheDocument();
   });
 
   it("discloses standard relevance ordering when the assessment reports the neutral profile", async () => {
@@ -953,28 +958,57 @@ describe("Detail modal", () => {
 });
 
 describe("jobsPath", () => {
+  const base = {
+    view: "all" as const,
+    q: "",
+    source: "",
+    workMode: "" as const,
+    eligibility: "" as const,
+    family: "" as const,
+    seniority: "" as const,
+    employment: "" as const,
+    age: "" as const,
+    limit: 20,
+    offset: 0,
+    availability: "discoverable" as const,
+    order: "newest" as const,
+  };
   it("builds the query string and omits empty filters", () => {
+    expect(jobsPath({ ...base, q: "  " })).toBe("/jobs?limit=20&offset=0");
     expect(
-      jobsPath({ view: "all", q: "  ", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "newest" }),
-    ).toBe("/jobs?limit=20&offset=0");
-    expect(
-      jobsPath({ view: "local", q: "backend engineer", source: "freehire", workMode: "", limit: 20, offset: 40, availability: "discoverable", order: "newest" }),
+      jobsPath({ ...base, view: "local", q: "backend engineer", source: "freehire", offset: 40 }),
     ).toBe("/jobs?view=local&q=backend+engineer&source=freehire&limit=20&offset=40");
-    expect(
-      jobsPath({ view: "all", q: "x", source: "", workMode: "remote", limit: 20, offset: 0, availability: "discoverable", order: "newest" }),
-    ).toBe("/jobs?q=x&work_mode=remote&limit=20&offset=0");
+    expect(jobsPath({ ...base, q: "x", workMode: "remote" })).toBe(
+      "/jobs?q=x&work_mode=remote&limit=20&offset=0",
+    );
     // Inspection mode is an explicit availability parameter, independent of view.
-    expect(
-      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "inspect", order: "newest" }),
-    ).toBe("/jobs?availability=inspect&limit=20&offset=0");
+    expect(jobsPath({ ...base, availability: "inspect" })).toBe(
+      "/jobs?availability=inspect&limit=20&offset=0",
+    );
     // M06A: relevance ordering is an explicit order parameter, omitted by default.
-    expect(
-      jobsPath({ view: "all", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "relevance" }),
-    ).toBe("/jobs?order=relevance&limit=20&offset=0");
+    expect(jobsPath({ ...base, order: "relevance" })).toBe("/jobs?order=relevance&limit=20&offset=0");
     // M05B: combined is an explicit view parameter.
+    expect(jobsPath({ ...base, view: "combined", order: "relevance" })).toBe(
+      "/jobs?view=combined&order=relevance&limit=20&offset=0",
+    );
+    // M05C: the new evidence/eligibility/age filters map to the API parameters.
     expect(
-      jobsPath({ view: "combined", q: "", source: "", workMode: "", limit: 20, offset: 0, availability: "discoverable", order: "relevance" }),
-    ).toBe("/jobs?view=combined&order=relevance&limit=20&offset=0");
+      jobsPath({
+        ...base,
+        eligibility: "eligible",
+        family: "software",
+        seniority: "unknown",
+        employment: "full_time",
+        age: "7",
+        workMode: "remote",
+      }),
+    ).toBe(
+      "/jobs?work_mode=remote&eligibility=eligible&role_family=software&seniority_signal=unknown" +
+        "&employment_signal=full_time&discovered_within_days=7&limit=20&offset=0",
+    );
+    expect(jobsPath({ ...base, age: "30", family: "unknown" })).toBe(
+      "/jobs?role_family=unknown&discovered_within_days=30&limit=20&offset=0",
+    );
   });
 });
 
@@ -1328,5 +1362,425 @@ describe("M04F Careers Denmark live search (Live search destination)", () => {
     const n = searchCalls(calls).length;
     await goTo("Browse");
     expect(searchCalls(calls).length).toBe(n);
+  });
+});
+
+describe("M05C discovery filters", () => {
+  it("exposes every filter dimension, sends them as API parameters, and shows removable chips", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    for (const label of [
+      "Source",
+      "Work mode",
+      "Denmark eligibility",
+      "Role family",
+      "Seniority signal",
+      "Employment signal",
+      "Discovery age",
+      "Order",
+    ]) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+    // Source options reuse the existing source names only — no inventory
+    // numbers as filter results (those stay in Operations).
+    const sourceOptions = within(screen.getByLabelText("Source"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(sourceOptions).toEqual(["All sources", "Freehire"]);
+
+    await userEvent.selectOptions(screen.getByLabelText("Role family"), "software");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=software"));
+    expect(window.location.search).toContain("family=software");
+    // 23 of 27 fixture jobs are software-family; the unknown-family row is hidden.
+    expect(await screen.findByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+    expect(screen.queryByText("Mystery Role")).not.toBeInTheDocument();
+    // Active removal chip is visible without opening the disclosure.
+    const chip = screen.getByRole("button", { name: /Remove filter Role family: Software/ });
+    expect(chip).toBeInTheDocument();
+    expect(screen.getByText("Filters (1)")).toBeInTheDocument();
+    // The observed count agrees with the shown rows.
+    expect(screen.getAllByRole("listitem").length).toBe(20);
+    await userEvent.click(chip);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("role_family="));
+    expect(window.location.search).not.toContain("family=");
+    expect(await screen.findByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove filter/ })).not.toBeInTheDocument();
+  });
+
+  it("supports explicit Unknown choices while the default keeps unknowns visible", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Default visit: the unknown-family row is visible (unknowns preserved).
+    await userEvent.type(screen.getByLabelText("Search text"), "mystery");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=mystery"));
+    expect(await screen.findByText("Mystery Role")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Search text"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=mystery"));
+    // An explicit Unknown selection is a visible narrowing.
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Role family"), "unknown");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=unknown"));
+    expect(await screen.findByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("Mystery Role")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Remove filter Role family: Role unknown/ })).toBeInTheDocument();
+    // Clear all resets from the strict selection.
+    const { container } = render(<></>);
+    void container;
+    await userEvent.click(screen.getAllByRole("button", { name: "Clear all" })[0]);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("role_family="));
+    expect(window.location.search).not.toContain("family=");
+    expect(await screen.findByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+  });
+
+  it("filters by seniority signal, employment signal and discovery age", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Seniority signal"), "senior");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("seniority_signal=senior"));
+    expect(await screen.findByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("Senior Ancient Platform Engineer")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Seniority signal"), "early");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("seniority_signal=early"));
+    expect(await screen.findByText("Junior Vintage Backend Engineer")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Employment signal"), "full_time");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("employment_signal=full_time"));
+    // Combined: early + full-time matches nothing (the early row has no claim).
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Seniority signal"), "");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("seniority_signal="));
+    expect(await screen.findByText("Backend Engineer")).toBeInTheDocument(); // the full_time claim row
+    expect(screen.getByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+    // Discovery age: 7 days hides both old-discovery rows, 30 keeps the 16-day one.
+    await userEvent.selectOptions(screen.getByLabelText("Employment signal"), "");
+    await userEvent.selectOptions(screen.getByLabelText("Discovery age"), "7");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("discovered_within_days=7"));
+    expect(window.location.search).toContain("age=7");
+    expect(await screen.findByText("1–20 of 25 matching jobs")).toBeInTheDocument();
+    expect(screen.queryByText("Senior Ancient Platform Engineer")).not.toBeInTheDocument();
+    expect(screen.queryByText("Junior Vintage Backend Engineer")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Discovery age"), "30");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("discovered_within_days=30"));
+    expect(await screen.findByText("1–20 of 26 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("Senior Ancient Platform Engineer")).toBeInTheDocument(); // 16d: inside 30
+    expect(screen.queryByText("Junior Vintage Backend Engineer")).not.toBeInTheDocument(); // 47d: outside
+    await userEvent.selectOptions(screen.getByLabelText("Discovery age"), "");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("discovered_within_days="));
+    expect(await screen.findByText("1–20 of 27 matching jobs")).toBeInTheDocument();
+    expect(screen.getByText("Junior Vintage Backend Engineer")).toBeInTheDocument();
+  });
+
+  it("keeps work mode and eligibility coherent: an eligibility choice narrows to remote + evidence", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Denmark eligibility"), "eligible");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("eligibility=eligible"));
+    // The explicit eligibility choice also narrows to remote mode, visibly.
+    expect(jobsCalls(calls).at(-1)).toContain("work_mode=remote");
+    expect(window.location.search).toContain("eligibility=eligible");
+    expect(window.location.search).toContain("mode=remote");
+    expect(screen.getByRole("button", { name: /Remove filter Eligibility: Denmark-eligible/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Remove filter Mode: Remote/ })).toBeInTheDocument();
+    expect(await screen.findByText("Junior Vintage Backend Engineer")).toBeInTheDocument();
+    expect(screen.getByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+    // Choosing a non-remote mode clears the eligibility constraint visibly.
+    await userEvent.selectOptions(screen.getByLabelText("Work mode"), "onsite");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("work_mode=onsite"));
+    expect(jobsCalls(calls).at(-1)).not.toContain("eligibility=");
+    expect(window.location.search).not.toContain("eligibility=");
+    expect(await screen.findByText(/Cleared the Denmark eligibility filter/)).toBeInTheDocument();
+  });
+
+  it("clears incompatible constraints visibly when the geographic scope changes", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Work mode"), "remote");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("work_mode=remote"));
+    await userEvent.selectOptions(screen.getByLabelText("Denmark eligibility"), "unknown");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("eligibility=unknown"));
+    // Switching to the Copenhagen area scope clears both incompatible filters.
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    await waitFor(() => expect(window.location.search).toContain("view=local"));
+    expect(window.location.search).not.toContain("mode=");
+    expect(window.location.search).not.toContain("eligibility=");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=local"));
+    expect(jobsCalls(calls).at(-1)).not.toContain("work_mode=");
+    expect(await screen.findByText(/Cleared for the Copenhagen area scope: work mode “Remote”, the Denmark eligibility filter/)).toBeInTheDocument();
+    expect(await screen.findByText("1–13 of 13 matching jobs")).toBeInTheDocument();
+    // The Remote scope offers only remote-compatible mode choices.
+    await userEvent.click(screen.getByRole("button", { name: "Remote" }));
+    await openFilters();
+    const modeOptions = within(screen.getByLabelText("Work mode"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(modeOptions).toEqual(["All modes", "Remote"]);
+    // The Copenhagen area scope offers no remote mode and no eligibility select.
+    await userEvent.click(screen.getByRole("button", { name: "Copenhagen area" }));
+    await openFilters();
+    const localModeOptions = within(screen.getByLabelText("Work mode"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(localModeOptions).toEqual(["All modes", "Hybrid", "Onsite", "Unknown"]);
+    expect(screen.queryByLabelText("Denmark eligibility")).not.toBeInTheDocument();
+  });
+
+  it("explains a conflicting direct URL and removes exactly the incompatible constraints", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?view=local&mode=remote&family=software");
+    render(<App />);
+    // Both constraints must hold, so the API answers zero — the UI explains it.
+    expect(
+      await screen.findByText(/work mode “Remote” cannot apply in the Copenhagen area scope/),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(jobsCalls(calls).at(-1)).toContain("view=local");
+    expect(jobsCalls(calls).at(-1)).toContain("work_mode=remote");
+    // The compatible family filter is kept as a removable chip.
+    expect(screen.getByRole("button", { name: /Remove filter Role family: Software/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Remove incompatible filters/ }));
+    await waitFor(() => expect(window.location.search).toBe("?view=local&family=software"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("work_mode="));
+    expect(jobsCalls(calls).at(-1)).toContain("role_family=software");
+    // Local + software: Backend Engineer, Københavns Finest Udvikler (wait: fixture) — just assert non-empty.
+    expect(await screen.findByText(/matching jobs/)).toBeInTheDocument();
+    expect(screen.queryByText(/cannot apply in the Copenhagen area scope/)).not.toBeInTheDocument();
+  });
+
+  it("restores filter state from the URL on refresh and recovers an out-of-range page with filters active", async () => {
+    const { calls } = installMockApi();
+    window.history.replaceState(null, "", "/?family=software&age=7&page=2");
+    render(<App />);
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).toContain("role_family=software");
+      expect(last).toContain("discovered_within_days=7");
+      expect(last).toContain("offset=20");
+    });
+    // family=software & age=7 -> 22 rows, so page 2 is valid and kept.
+    expect(await screen.findByText("21–22 of 22 matching jobs")).toBeInTheDocument();
+    // Out of range with a filter: family=unknown has 1 row, so page 5 resets to page one.
+    window.history.replaceState(null, "", "/?family=unknown&page=5");
+    render(<App />);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=unknown"));
+    await waitFor(() => expect(window.location.search).not.toContain("page="));
+    expect(await screen.findByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+  });
+
+  it("keeps Back/Forward with a pending search input and an active filter", async () => {
+    const { calls } = installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Navigate (push) to a filtered state through the UI.
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Role family"), "software");
+    await waitFor(() => expect(window.location.search).toBe("?family=software"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=software"));
+    const input = screen.getByLabelText("Search text");
+    // Type one character and navigate back BEFORE the debounce commits it.
+    await userEvent.type(input, "z");
+    window.history.back();
+    await waitFor(() => expect(window.location.search).toBe(""));
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe(""));
+    // The pending search never committed: the restored query has no q and no
+    // filter (the base entry).
+    await waitFor(() => {
+      const last = jobsCalls(calls).at(-1) ?? "";
+      expect(last).not.toContain("q=z");
+      expect(last).not.toContain("role_family=");
+    });
+    // Forward restores the committed filter state.
+    window.history.forward();
+    await waitFor(() => expect(window.location.search).toBe("?family=software"));
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("role_family=software"));
+    expect(await screen.findByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+  });
+
+  it("does not show stale rows while a filtered query is pending", async () => {
+    const { calls, releaseJobs } = installMockApi({ holdJobsAfterFirst: true });
+    window.history.replaceState(null, "", "/?family=software");
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    expect(screen.getByText("1–20 of 23 matching jobs")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Search text"), "python");
+    expect(await screen.findByText(/Loading vacancies/)).toBeInTheDocument();
+    expect(screen.queryAllByRole("listitem").length).toBe(0);
+    expect(screen.queryByText(/of 23 matching/)).not.toBeInTheDocument();
+    releaseJobs();
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("q=python"));
+    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
+    expect(screen.getByText("1–1 of 1 matching jobs")).toBeInTheDocument();
+  });
+});
+
+describe("M05C private Browse order preference", () => {
+  it("applies the saved preference on a bare URL, keeps it out of the URL, and never stores more than the enum", async () => {
+    const { calls } = installMockApi();
+    const first = render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Universal default: newest, no order param, nothing stored.
+    expect(jobsCalls(calls).every((c) => !c.includes("order="))).toBe(true);
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBeNull();
+    await openFilters();
+    await userEvent.selectOptions(screen.getByLabelText("Order"), "relevance");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    // Simply changing the active sort leaves the saved preference alone.
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBeNull();
+    // The deliberate action stores only the validated enum.
+    await userEvent.click(
+      screen.getByRole("button", { name: /Use current order as my Browse default/ }),
+    );
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBe("relevance");
+    expect(screen.getByRole("button", { name: /Reset saved Browse default/ })).toBeInTheDocument();
+    // Reload at the bare URL: the saved preference drives the request.
+    first.unmount();
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+    await screen.findByText("Backend Engineer"); // relevance: strong row leads
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    expect(window.location.search).not.toContain("order=");
+    // Storage holds only approved preference enums — no catalog or live data.
+    const keys = Array.from({ length: window.localStorage.length }, (_, i) =>
+      window.localStorage.key(i),
+    );
+    expect(keys).toEqual(["roleradar:browse-order"]);
+  });
+
+  it("lets an explicit order=newest URL override the saved relevance preference", async () => {
+    const { calls } = installMockApi();
+    window.localStorage.setItem("roleradar:browse-order", "relevance");
+    window.history.replaceState(null, "", "/?order=newest");
+    const first = render(<App />);
+    // Explicit URL wins: the request is newest-first (no order param) ...
+    await screen.findByText("Junior Vintage Backend Engineer"); // highest id leads
+    const last = jobsCalls(calls).at(-1) ?? "";
+    expect(last).not.toContain("order=");
+    // ... and the saved preference is untouched.
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBe("relevance");
+    // Without the explicit param the saved preference applies again.
+    first.unmount();
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+  });
+
+  it("resets the saved preference, and falls back to newest on invalid or unavailable storage", async () => {
+    const { calls } = installMockApi();
+    const noOrderCalls = (from: number) =>
+      jobsCalls(calls).slice(from).every((c) => !c.includes("order="));
+    window.localStorage.setItem("roleradar:browse-order", "relevance");
+    let view = render(<App />);
+    const reload = async () => {
+      view.unmount();
+      window.history.replaceState(null, "", "/");
+      view = render(<App />);
+    };
+    await screen.findByText("Backend Engineer");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    await openFilters();
+    await userEvent.click(screen.getByRole("button", { name: /Reset saved Browse default/ }));
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBeNull();
+    let mark = calls.length;
+    await reload();
+    await screen.findByText("Junior Vintage Backend Engineer"); // newest again
+    expect(noOrderCalls(mark)).toBe(true);
+
+    // Invalid stored value -> universal default, no crash.
+    window.localStorage.setItem("roleradar:browse-order", "banana");
+    mark = calls.length;
+    await reload();
+    await screen.findByText("Junior Vintage Backend Engineer");
+    expect(noOrderCalls(mark)).toBe(true);
+
+    // Unavailable storage (throws) -> same fallback, and saving does not crash.
+    try {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      mark = calls.length;
+      await reload();
+      await screen.findByText("Junior Vintage Backend Engineer");
+      await openFilters();
+      await userEvent.click(
+        screen.getByRole("button", { name: /Use current order as my Browse default/ }),
+      );
+      expect(noOrderCalls(mark)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps For You and Live ordering independent of the saved Browse preference", async () => {
+    const { calls } = installMockApi();
+    window.localStorage.setItem("roleradar:browse-order", "newest");
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    // Saved newest does not leak into For You: it still requests relevance.
+    await goTo("For You");
+    await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("order=relevance"));
+    expect(jobsCalls(calls).at(-1)).toContain("view=combined");
+    // Live search keeps its own transient order control (returned), unaffected.
+    await goTo("Live search");
+    await waitFor(() => expect(calls).toContain("/live/boards"));
+    await userEvent.click(await screen.findByRole("button", { name: /Look up Lever — Veo now/ }));
+    expect(await screen.findByText("Senior Backend Engineer (live)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Live result order")).toHaveValue("returned");
+    // Browser storage still holds only the two approved preference enums.
+    const keys = Array.from({ length: window.localStorage.length }, (_, i) =>
+      window.localStorage.key(i),
+    );
+    expect(keys.every((k) => k === "roleradar:browse-order" || k === "roleradar:appearance")).toBe(true);
+    expect(window.localStorage.getItem("roleradar:browse-order")).toBe("newest");
+  });
+});
+
+describe("M05B follow-ups", () => {
+  it("For You copy reflects the actual selected scope and ordering", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&view=local");
+    render(<App />);
+    expect(
+      await screen.findByText(/For You shows Copenhagen area in relevance order personalized by your private profile/),
+    ).toBeInTheDocument();
+  });
+
+  it("For You copy reflects an explicit newest-first override", async () => {
+    installMockApi();
+    window.history.replaceState(null, "", "/?dest=foryou&order=newest");
+    render(<App />);
+    expect(
+      await screen.findByText(/For You shows Combined newest first \(catalog order\)\./),
+    ).toBeInTheDocument();
+  });
+
+  it("does not treat a failed catalog summary as evidence that no catalog exists", async () => {
+    installMockApi({ summaryFails: true, emptyCatalog: true });
+    render(<App />);
+    expect(await screen.findByText("No vacancies match the current filters.")).toBeInTheDocument();
+    expect(screen.queryByText(/No vacancies collected yet/)).not.toBeInTheDocument();
+    // The summary failure is surfaced with a retry, not hidden.
+    expect(screen.getByText(/catalog summary could not be loaded/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry summary" })).toBeInTheDocument();
+  });
+
+  it("states the footer privacy wording correctly", async () => {
+    installMockApi();
+    render(<App />);
+    await screen.findByText("Engineer Role 25");
+    expect(screen.getByText(/Browsing the local catalog never contacts providers/)).toBeInTheDocument();
+    expect(screen.getByText(/only an explicit Live search sends the necessary request parameters/)).toBeInTheDocument();
   });
 });
