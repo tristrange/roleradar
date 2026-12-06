@@ -225,6 +225,7 @@ _NON_SOFTWARE_ENGINEERING_DK = re.compile(
 # classify_technical, because \b does not fire next to "." or "#".
 _SOFTWARE_CONTEXT = re.compile(
     r"\b(?:software|websites?|apps?|applications?|mobile|mobil|ios|android|frontend|front[\s-]?end|"
+    r"backend|back[\s-]?end|"
     r"saas|games?|spil|"
     r"blockchain|smart\s+contracts?|programming|low[\s-]?code|it[\s-]?(?:udvikler|ingeniør)|"
     r"programmering|udvikling|java|javascript|typescript|python|golang|rust|ruby|php|kotlin|"

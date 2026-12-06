@@ -165,6 +165,12 @@ def test_bare_or_ambiguous_engineer_word_abstains(title: str) -> None:
         ("Agentic Low-Code Developer", RoleFamily.SOFTWARE),
         ("Smart Contract Developer", RoleFamily.SOFTWARE),
         ("Lead Engineer - Controls and Embedded Software", RoleFamily.SOFTWARE),
+        # Reordered / separated discipline wording still carries the evidence
+        # (Codex P2): standalone backend/front-end terms in the context gate.
+        ("Developer (Backend)", RoleFamily.SOFTWARE),
+        ("Engineer - Backend", RoleFamily.SOFTWARE),
+        ("Backend Development Engineer", RoleFamily.SOFTWARE),
+        ("Engineer, Front-End", RoleFamily.SOFTWARE),
         # Self-qualifying Danish compounds.
         ("Softwareudvikler", RoleFamily.SOFTWARE),
         ("Backendudvikler", RoleFamily.SOFTWARE),
