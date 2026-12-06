@@ -240,7 +240,9 @@ handing back; all substantive findings were resolved with regression tests:
 
 ## 4a. Codex review of PR #22
 
-Two P2 findings, both resolved with regression tests:
+PR: https://github.com/tristrange/roleradar/pull/22 (head `e63cb0f`; CI
+test/frontend/CodeQL/Analyze all green). Two P2 findings, both resolved with
+regression tests and the threads marked resolved:
 
 1. **Removing the Mode chip while an eligibility filter is active left the
    eligibility narrowing without its remote constraint.** Any UI path that
