@@ -1,6 +1,6 @@
 # M07A personal vacancy review — completion report (2026-12-07)
 
-- Branch: `feat/m07a-personal-vacancy-review`, docs commit on top
+- Branch: `feat/m07a-personal-vacancy-review` (PR [#25](https://github.com/tristrange/roleradar/pull/25)); Codex review findings resolved on the branch
 - Base: main `0e05dbc` (M05D + M06A.2 merged, both post-merge workflows passing)
 - Commits: `fa1ce19` (approved planning docs preserved from `docs/m07a-personal-vacancy-review`), `a1a8c92` (backend, ADR 0008), `c85581b` (frontend), `cd9e838` (320px wrap fix + detail badge dedup), plus this report and docs commit
 - Design: [brief](07a-personal-vacancy-review.md) · [ADR 0008](../decisions/0008-personal-vacancy-decisions.md)
@@ -62,7 +62,7 @@ uv run pytest -p no:cacheprovider "${IGNORES[@]}"
 cd frontend
 npx tsc --noEmit -p tsconfig.json   # only pre-existing errors in untracked "src/App.test 2.tsx"
 npx vitest run --exclude '**/App.test 2.tsx' --exclude '**/node_modules/**'
-# → 91 passed (82 existing + 9 Review tests)
+# → 93 passed (82 existing + 11 Review tests)
 npm run build               # ✓ built (index-mFkGyGn8.js, 305.45 kB)
 ```
 
@@ -123,7 +123,14 @@ PR [#25](https://github.com/tristrange/roleradar/pull/25) was reviewed by Codex 
 | A lost success response was treated as a definitive failure without rereading server state | `reviewActions.ts` distinguishes `ApiError` (definite rejection) from transport errors (uncertain): on uncertain it refetches list/detail (`bump()`) before announcing; same for Undo. Test asserts a refetch follows the failed PUT |
 | Decision-kind Undo revalidated only the coarse `handle_status`, so a purge+replan moving the captured occurrence could silently recreate the decision against a changed group | `decision_association_context()` (catalog/decisions.py) captures handle status + anchor's current canon/members at action time; `_apply_undo` revalidates it under the writer lock and returns 409 `stale_receipt` on mismatch. Tests: `test_decision_undo_after_association_move_is_stale` (409, nothing recreated) and `test_decision_undo_with_unchanged_association_still_works` (control) |
 
-After the fixes: backend 963 passed (ruff format/check, mypy clean), frontend 91 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript).
+Codex re-reviewed `c79b87a` and raised two further P2s, also fixed:
+
+| Finding | Resolution |
+| --- | --- |
+| A stale/invalid-basis 409 never triggered a refetch, so retrying repeated the same 409 indefinitely | `reviewActions.ts` calls `bump()` on any 409 `ApiError` (act and undo), refreshing the issued bases; test: stale-409 → refetch → retry succeeds with the fresh basis |
+| Collapsing the detail disclosure unmounted the focused action button and the post-mutation refetch could drop focus to `<body>`, outside the dialog's trap | `ReviewActions` moves focus to the surviving toggle on collapse (detail variant), and `JobDetail` restores focus to the review toggle after the reconciliation refetch (waiting for the refetched job so the toggle exists); test asserts focus is the toggle inside the dialog |
+
+After all fixes: backend 963 passed (ruff format/check, mypy clean), frontend 93 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
 
 ## 7. Remaining review gates
 

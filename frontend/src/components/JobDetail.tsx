@@ -187,7 +187,23 @@ export function JobDetail({
   const { data: job, error, loading, reload } = state;
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  // Set when a review action is initiated: the post-mutation refetch may
+  // temporarily unmount the detail body and drop focus to <body>, so focus is
+  // restored to a surviving dialog control (the review toggle) afterwards.
+  const reviewActedRef = useRef(false);
   const notInFeed = error !== null && error.includes("not in the current discovery feed");
+
+  // Restore focus inside the dialog across a review-action reconciliation.
+  // Wait for the refetched job to be present again: during the loading gap the
+  // review toggle is unmounted and focus would fall back to the dialog shell.
+  useEffect(() => {
+    if (!reviewActedRef.current || !job) return;
+    reviewActedRef.current = false;
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.contains(document.activeElement)) return;
+    const target = dialog.querySelector<HTMLElement>(".review-toggle") ?? dialog;
+    target.focus();
+  }, [job]);
 
   // Focus management: take focus on open; restore it on close/unmount.
   useEffect(() => {
@@ -307,7 +323,8 @@ export function JobDetail({
                     job={job}
                     pending={reviewFx.pending}
                     variant="detail"
-                    onAct={(next) =>
+                    onAct={(next) => {
+                      reviewActedRef.current = true;
                       void reviewFx.act(
                         // The action basis is bound to the originally requested
                         // handle: when this detail was served through an absorbed
@@ -319,8 +336,8 @@ export function JobDetail({
                           basis: job.action_basis ?? "",
                         },
                         { label: job.title ?? `vacancy #${job.id}` },
-                      )
-                    }
+                      );
+                    }}
                   />
                 </div>
                 {reviewFx.undo && (

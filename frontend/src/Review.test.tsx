@@ -26,6 +26,7 @@ function installMockApi(
   options: {
     failNextWrite?: boolean;
     transportFailNextWrite?: boolean;
+    staleOnce?: boolean;
     withReference?: boolean;
     seedSaved?: number[];
     holdNextWrite?: boolean;
@@ -34,6 +35,7 @@ function installMockApi(
   const calls: string[] = [];
   const bodies: string[] = [];
   let nextDecisionId = 100;
+  let stalePending = options.staleOnce ?? false;
   let undoReceipt: string | null = null;
   let lastAction: { vacancyId: number; prev: MockDecision | null } | null = null;
   const decisions = new Map<number, MockDecision>();
@@ -132,6 +134,10 @@ function installMockApi(
       if (options.transportFailNextWrite) {
         // A lost response: the fetch itself rejects (no HTTP status at all).
         throw new TypeError("fetch failed");
+      }
+      if (stalePending) {
+        stalePending = false;
+        return jsonResponse({ detail: { error: "stale_basis", message: "the identity or decision state changed; read fresh and retry" } }, 409);
       }
       if (options.holdNextWrite && releaseWrite === null) {
         await new Promise<void>((resolve) => {
@@ -421,6 +427,50 @@ describe("M07A review-action review fixes (Codex findings)", () => {
       expect(putIdx).toBeGreaterThanOrEqual(0);
       expect(mock.calls.slice(putIdx + 1).some((c) => c.startsWith("/jobs?"))).toBe(true);
     });
+  });
+
+  it("refreshes projections after a stale-basis 409 so a retry succeeds", async () => {
+    const mock = installMockApi({ staleOnce: true });
+    renderAppAt("/");
+    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+    const rowEl = title.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
+    // The 409 is shown AND the list was refetched afterwards (fresh basis).
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((a) => /stale|changed|fresh/i.test(a.textContent ?? ""))).toBe(true);
+    await waitFor(() => {
+      const putIdx = mock.calls.findIndex((c) => c.startsWith("/review/vacancies/"));
+      expect(putIdx).toBeGreaterThanOrEqual(0);
+      expect(mock.calls.slice(putIdx + 1).some((c) => c.startsWith("/jobs?"))).toBe(true);
+    });
+    // Retry after the refresh: re-query the row (the refetch re-rendered the
+    // list), the second PUT succeeds and the row shows Saved.
+    const title2 = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+    const rowEl2 = title2.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl2).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(rowEl2).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(within(rowEl2).queryByText("Saved")).toBeTruthy());
+    expect(mock.calls.filter((c) => c.startsWith("/review/vacancies/")).length).toBe(2);
+  });
+
+  it("keeps focus inside the detail dialog when the disclosure collapses after an action", async () => {
+    installMockApi();
+    renderAppAt("/?job=1");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
+    const saveBtn = within(dialog).getByRole("button", { name: "Save" });
+    saveBtn.focus();
+    await userEvent.click(saveBtn);
+    // The action button unmounted with the disclosure; focus stayed on the
+    // surviving toggle inside the dialog (focus trap keeps intercepting Tab).
+    await waitFor(() => {
+      if (!dialog.contains(document.activeElement)) {
+        throw new Error("activeElement=" + (document.activeElement?.outerHTML ?? "null").slice(0, 200));
+      }
+    });
+    const toggle = within(dialog).getByRole("button", { name: /Review actions for/i });
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("releases the Review row's pending state after a rejected restore so it can be retried", async () => {

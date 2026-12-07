@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Job, PersonalState } from "../types";
 
 /**
@@ -21,12 +21,22 @@ export function ReviewActions({
   variant?: "row" | "detail";
 }) {
   const [open, setOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const state: PersonalState | null = job.personal_state ?? null;
   const basis = job.action_basis;
   const rowLabel = job.title ?? `vacancy #${job.id}`;
   // Not a review target (e.g. content-free handle managed through Review).
   if (!basis) return null;
   const act = (next: "saved" | "dismissed" | "unreviewed") => {
+    // In the detail dialog, collapsing the disclosure unmounts the focused
+    // action button; move focus to the surviving toggle first so it stays
+    // inside the dialog (and its focus trap) across closure and refetch.
+    if (variant === "detail" && open) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".review-panel")) {
+        toggleRef.current?.focus();
+      }
+    }
     onAct(next);
     setOpen(false);
   };
@@ -45,6 +55,7 @@ export function ReviewActions({
       )}
       <button
         type="button"
+        ref={toggleRef}
         className="review-toggle"
         aria-expanded={open}
         aria-controls={`review-panel-${job.id}`}

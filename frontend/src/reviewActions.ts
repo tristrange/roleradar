@@ -82,6 +82,10 @@ export function useReviewActions(bump: () => void): ReviewFx {
           if (myNonce !== nonce.current) return null;
           if (err instanceof ApiError) {
             // A known HTTP rejection is definitive: the server did not commit.
+            // A 409 stale/invalid basis means the read that issued the basis is
+            // out of date: refetch so the views hold a fresh basis and a retry
+            // can succeed instead of repeating the same 409 indefinitely.
+            if (err.status === 409) bump();
             const message = err.message;
             setError(message);
             setAnnounce(`Review action failed: ${message}`);
@@ -125,6 +129,9 @@ export function useReviewActions(bump: () => void): ReviewFx {
     } catch (err) {
       if (myNonce !== nonce.current) return;
       if (err instanceof ApiError) {
+        // A 409 stale receipt means identity/decision state changed after the
+        // original action: refetch projections alongside clearing the receipt.
+        if (err.status === 409) bump();
         const message = err.message;
         setError(message);
         setAnnounce(`Undo failed: ${message}`);
