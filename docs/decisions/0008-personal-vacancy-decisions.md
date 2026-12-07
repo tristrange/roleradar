@@ -1,6 +1,9 @@
 # ADR 0008. Personal decisions on retained vacancies
 
-Status proposed for owner review in M07A.
+Status: proposed for owner review in M07A; implemented in M07A on branch
+`feat/m07a-personal-vacancy-review` (see the
+[completion report](../milestones/07a-personal-vacancy-review-report-2026-12-07.md)),
+pending owner acceptance and Codex review — not merged.
 
 ## Decision
 
