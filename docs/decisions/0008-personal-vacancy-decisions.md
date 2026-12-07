@@ -1,9 +1,14 @@
 # ADR 0008. Personal decisions on retained vacancies
 
-Status: proposed for owner review in M07A; implemented in M07A on branch
-`feat/m07a-personal-vacancy-review` (see the
-[completion report](../milestones/07a-personal-vacancy-review-report-2026-12-07.md)),
-pending owner acceptance and Codex review — not merged.
+Status: implemented and **merged** in M07A on main at `97c6961` (PR
+[#25](https://github.com/tristrange/roleradar/pull/25)); both post-merge CI
+workflows passed (see the
+[completion report](../milestones/07a-personal-vacancy-review-report-2026-12-07.md)).
+The post-merge focused correctness closeout (three findings on the undo
+receipt, identical-request retries and reference action bases, all fixed with
+regression tests) is recorded in the
+[closeout report](../milestones/07a-focused-correctness-closeout-2026-12-07.md);
+the contract below is unchanged.
 
 ## Decision
 

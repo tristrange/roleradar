@@ -37,10 +37,14 @@ identity correction (merge/split) can resolve a conflict on its own.
 Action bases are compact, server-issued, opaque values (HMAC-signed payloads)
 that the client cannot reinterpret: they bind the exact requested handle or
 decision ID, the resolved identity context (canonical ID, member IDs, eligible
-action anchor) and the affected decision set with its current association. On a
-write, the payload is re-derived under the writer lock and compared, so a
-changed membership, alias resolution, anchor eligibility or decision set is a
-typed stale (409) response requiring a fresh read.
+action anchor) and the affected decision set with its current association. A
+reference action additionally binds the decision's complete captured occurrence
+association (handle status plus the anchor's current canonical group and member
+set), so an interleaved association change is stale even when the coarse
+resolution status and reason are unchanged. On a write, the payload is
+re-derived under the writer lock and compared, so a changed membership, alias
+resolution, anchor eligibility, association or decision set is a typed stale
+(409) response requiring a fresh read.
 """
 
 from __future__ import annotations
@@ -483,17 +487,25 @@ def vacancy_basis_payload(target: ActionTarget, affected: list[list[Any]]) -> di
     }
 
 
-def decision_basis_payload(resolved: ResolvedDecision) -> dict[str, Any]:
-    """Bind a reference-only decision action to the decision ID, its state and
-    its current reference resolution."""
+def decision_basis_payload(session: Session, resolved: ResolvedDecision) -> dict[str, Any]:
+    """Bind a reference-only decision action to the decision ID, its state, its
+    current reference resolution AND the complete captured occurrence
+    association (reusing `decision_association_context`). The coarse status and
+    reason alone can survive an interleaved merge, split or retention replan
+    that moves the captured occurrence to another group, so the association is
+    bound too: a changed canonical membership makes the basis stale even when
+    the coarse resolution fields do not change. The payload stays compact and
+    carries only local IDs — never provider-owned content."""
+    d = resolved.decision
     return {
         "v": 1,
         "kind": "decision",
-        "did": resolved.decision.id,
-        "handle": resolved.decision.vacancy_id,
+        "did": d.id,
+        "handle": d.vacancy_id,
         "status": resolved.status.value,
         "reason": resolved.reason,
-        "state": resolved.decision.state,
+        "state": d.state,
+        "association": decision_association_context(session, d.vacancy_id, d.occurrence_id),
     }
 
 

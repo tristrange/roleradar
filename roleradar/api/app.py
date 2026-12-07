@@ -1393,7 +1393,7 @@ def create_app(
                 )
 
             def add_reference_row(r: ResolvedDecision) -> None:
-                basis = writer.issue_decision_basis(r) if writer is not None else ""
+                basis = writer.issue_decision_basis(session, r) if writer is not None else ""
                 rows.append(
                     (
                         r.decided_at,
