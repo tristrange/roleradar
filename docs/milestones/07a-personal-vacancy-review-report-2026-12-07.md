@@ -62,7 +62,7 @@ uv run pytest -p no:cacheprovider "${IGNORES[@]}"
 cd frontend
 npx tsc --noEmit -p tsconfig.json   # only pre-existing errors in untracked "src/App.test 2.tsx"
 npx vitest run --exclude '**/App.test 2.tsx' --exclude '**/node_modules/**'
-# → 93 passed (82 existing + 11 Review tests)
+# → 94 passed (82 existing + 12 Review tests)
 npm run build               # ✓ built (index-mFkGyGn8.js, 305.45 kB)
 ```
 
@@ -130,7 +130,7 @@ Codex re-reviewed `c79b87a` and raised two further P2s, also fixed:
 | A stale/invalid-basis 409 never triggered a refetch, so retrying repeated the same 409 indefinitely | `reviewActions.ts` calls `bump()` on any 409 `ApiError` (act and undo), refreshing the issued bases; test: stale-409 → refetch → retry succeeds with the fresh basis |
 | Collapsing the detail disclosure unmounted the focused action button and the post-mutation refetch could drop focus to `<body>`, outside the dialog's trap | `ReviewActions` moves focus to the surviving toggle on collapse (detail variant), and `JobDetail` restores focus to the review toggle after the reconciliation refetch (waiting for the refetched job so the toggle exists); test asserts focus is the toggle inside the dialog |
 
-After all fixes: backend 963 passed (ruff format/check, mypy clean), frontend 93 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
+After all fixes: backend 963 passed (ruff format/check, mypy clean), frontend 94 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
 
 ## 7. Remaining review gates
 

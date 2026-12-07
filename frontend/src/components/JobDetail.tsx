@@ -346,7 +346,13 @@ export function JobDetail({
                     <button
                       type="button"
                       className="tab undo-btn"
-                      onClick={() => void reviewFx.undoNow()}
+                      onClick={() => {
+                        // Same reconciliation focus handling as a review
+                        // action: the refetch unmounts this button and may
+                        // drop focus outside the dialog.
+                        reviewActedRef.current = true;
+                        void reviewFx.undoNow();
+                      }}
                       disabled={reviewFx.pending}
                       aria-label={`Undo ${reviewFx.undo.label}`}
                     >

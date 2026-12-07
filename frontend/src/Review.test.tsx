@@ -473,6 +473,21 @@ describe("M07A review-action review fixes (Codex findings)", () => {
     expect(document.activeElement).toBe(toggle);
   });
 
+  it("keeps focus inside the detail dialog after Undo reconciles", async () => {
+    installMockApi();
+    renderAppAt("/?job=1");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const undo = await within(dialog).findByRole("button", { name: /Undo / });
+    undo.focus();
+    await userEvent.click(undo);
+    // The Undo button unmounted and the detail refetched; focus is restored to
+    // a surviving control inside the dialog, so the focus trap still works.
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("releases the Review row's pending state after a rejected restore so it can be retried", async () => {
     installMockApi({ withReference: true, failNextWrite: true });
     renderAppAt("/?dest=review");
