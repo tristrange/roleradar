@@ -1,5 +1,5 @@
 """M04A migration test: a clean database and a populated M03 fixture both
-upgrade to Alembic head (0007_live_embargoes) twice; the two known live
+upgrade to Alembic head (0008_vacancy_decisions) twice; the two known live
 namespaces get deterministic allowlist bindings; a populated board-shaped
 namespace without a reviewed binding STOPS the upgrade with a diagnostic;
 existing occurrences, handles, evidence, coverage, policies, ledger and
@@ -186,7 +186,7 @@ def test_clean_upgrade_to_head_twice() -> None:
         engine = _engine()
         with engine.connect() as conn:
             heads = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
-            assert heads == [("0007_live_embargoes",)]
+            assert heads == [("0008_vacancy_decisions",)]
             # allowlist bindings seeded even on an empty catalog
             rows = conn.execute(
                 text(

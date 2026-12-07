@@ -4,12 +4,16 @@ are data here, not code."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.embargo import EmbargoPersistence
+
+# --- M07A personal vacancy review (ADR 0008) --------------------------------
+# Personal decision state is read-only projection here; decisions are written
+# only through the /review mutation endpoints with a server-issued basis.
 
 
 class ProviderCredit(BaseModel):
@@ -174,6 +178,15 @@ class Job(BaseModel):
     # asked for order=relevance. Computed from the presented (retention-
     # visible, qualifying) occurrences only; never persisted.
     relevance: RelevanceOut | None = None
+    # M07A (ADR 0008): the personal review state of this vacancy's resolved
+    # group: "unreviewed" | "saved" | "dismissed" | "conflict", or None when the
+    # response is a content-free / ambiguous handle that keeps the existing
+    # catalog contract (managed through Review).
+    personal_state: str | None = None
+    # M07A: a bounded opaque server-issued action basis, present only on
+    # retained rows that can take a decision. Bound to the exact requested
+    # handle, the resolved identity context and the affected decision set.
+    action_basis: str | None = None
 
 
 class JobList(BaseModel):
@@ -512,3 +525,128 @@ class LiveSearchResult(BaseModel):
     dispatched: bool = False
     # How a recorded provider embargo was persisted — see LiveLookupResult.
     embargo_persistence: EmbargoPersistence | None = None
+
+
+# --- M07A /review API (ADR 0008) ---------------------------------------------
+# Review reads project personal decisions; review writes go through the
+# mutation endpoints below with a server-issued opaque basis or undo receipt.
+# Review-bearing responses are served `Cache-Control: no-store`.
+
+ReviewTab = Literal["saved", "dismissed", "conflicts"]
+ReviewState = Literal["saved", "dismissed", "unreviewed"]
+
+
+class ReviewCounts(BaseModel):
+    """All three unfiltered Review counts at one clock and snapshot, labelled
+    as Review counts: each resolved canonical vacancy once, each unresolved
+    (reference-only/suspended) decision once in its original tab, and each
+    conflicting canonical group once in `conflicts` (outside the other two).
+    They cover all personal decisions regardless of Browse filters, geography,
+    date and order."""
+
+    saved: int
+    dismissed: int
+    conflicts: int
+
+
+class ReviewConflictOut(BaseModel):
+    """The two disagreeing states of a conflicted canonical group, with their
+    decision times. Neither timestamp nor handle age picks a winner."""
+
+    states: list[str]
+    decided_at: list[datetime]
+
+
+class ReviewPersonalOut(BaseModel):
+    """Personal block of one Review row."""
+
+    state: str  # "saved" | "dismissed" | "conflict"
+    decision_ids: list[int]
+    # Latest contributing decision time (the row's sort key).
+    decided_at: datetime
+    conflict: ReviewConflictOut | None = None
+    # Opaque action basis for the row's Restore / Restore-both action.
+    basis: str | None = None
+
+
+class ReviewReferenceOut(BaseModel):
+    """The local reference of an unresolved / reference-only decision: the
+    original requested handle plus the resolution label. No catalog fields, no
+    evidence, no guessed destination."""
+
+    vacancy_id: int
+    resolution: (
+        str  # "Details unavailable" | "Reference needs review" | "Awaiting retention cleanup"
+    )
+    reason: str
+
+
+class ReviewVacancyRow(BaseModel):
+    """One resolved canonical vacancy in Review, presented with the retained
+    inspection presentation (lawful occurrences, provenance, link checks)."""
+
+    kind: Literal["vacancy"] = "vacancy"
+    job: Job
+    personal: ReviewPersonalOut
+
+
+class ReviewReferenceRow(BaseModel):
+    """One reference-only / unresolved decision, kept in the tab of its
+    original decision with the action date and a Restore action."""
+
+    kind: Literal["reference"] = "reference"
+    decision_id: int
+    state: str  # "saved" | "dismissed"
+    decided_at: datetime
+    reference: ReviewReferenceOut
+    basis: str
+
+
+class ReviewList(BaseModel):
+    items: list[Annotated[ReviewVacancyRow | ReviewReferenceRow, Field(discriminator="kind")]]
+    tab: ReviewTab = "saved"
+    limit: int
+    offset: int
+    total: int  # total rows of the requested tab (unfiltered counts are in `counts`)
+    counts: ReviewCounts
+    now: datetime
+
+
+class VacancyActionRequest(BaseModel):
+    """PUT /review/vacancies/{job_id}: a requested state plus the opaque action
+    basis issued by a read. `unreviewed` clears the resolved group (including an
+    explicit conflict restore); switching between saved and dismissed requires
+    a restore first."""
+
+    state: ReviewState
+    basis: str = Field(min_length=1, max_length=8192)
+
+
+class DecisionActionRequest(BaseModel):
+    """PUT /review/decisions/{decision_id}: only an unreviewed clear of a
+    currently reference-only decision. It cannot change an association or
+    clear a newly resolved group."""
+
+    state: Literal["unreviewed"]
+    basis: str = Field(min_length=1, max_length=8192)
+
+
+class UndoRequest(BaseModel):
+    """POST /review/undo: one opaque undo receipt issued by the last committed
+    review change (kept in the local API process only, ten-minute maximum
+    life — never in browser storage, the URL or the database)."""
+
+    receipt: str = Field(min_length=1, max_length=256)
+
+
+class ReviewActionResult(BaseModel):
+    ok: bool = True
+    # False for a desired-state repeat / repeated undo (no write happened).
+    changed: bool
+    target: dict[str, object]  # {"kind": "vacancy"|"decision", "id": int}
+    # Resulting personal state of the target ("unreviewed" after a restore).
+    state: str
+    decision_id: int | None = None  # the created decision, for a create action
+    decided_at: datetime | None = None
+    # Opaque undo receipt for a committed change (replaced by the next one).
+    undo_receipt: str | None = None

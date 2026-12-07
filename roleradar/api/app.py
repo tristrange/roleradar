@@ -80,12 +80,31 @@ the canonical total, ordering and pagination at one clock/snapshot. When
 relevance ordering (or an evidence filter) needs an assessment anyway, it
 is computed once per vacancy and reused for both filtering and ordering;
 the unfiltered newest-first path computes no assessment at all.
+
+M07A (ADR 0008) adds the personal vacancy review workflow. `GET /jobs` and
+`GET /jobs/{job_id}` carry the personal state of each row's resolved group
+plus a bounded opaque action basis on retained rows that can take a decision;
+EFFECTIVE dismissals (resolved groups whose decisions all say dismissed) are
+excluded before total, order and pagination in BOTH discoverable and inspect
+modes — saved and conflicted vacancies keep their usual discovery position.
+`GET /review` pages the saved/dismissed/conflicts tabs with all three
+unfiltered Review counts at one clock and snapshot; `PUT
+/review/vacancies/{job_id}`, `PUT /review/decisions/{decision_id}` and
+`POST /review/undo` are the only mutations, all under the shared writer lock
+(nonblocking; `503 writer_busy` when held), each in one transaction with
+desired-state idempotency, typed 409/404/422 errors and one in-process
+ten-minute undo receipt. Review mutations require a loopback Host, an exact
+same Origin when supplied, and a bounded JSON body; review-bearing responses
+(including errors) are `no-store`. Review reads and writes make zero provider
+requests and persist no provider content; mode-C live results get no review
+action and no durable reference.
 """
 
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Iterator, Sequence
+import json
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -94,13 +113,16 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from roleradar.api.review import ReviewError, ReviewWriter
 from roleradar.api.schemas import (
     AvailabilityOut,
     CatalogSummary,
+    DecisionActionRequest,
     Health,
     IngestionRunList,
     IngestionRunOut,
@@ -120,10 +142,21 @@ from roleradar.api.schemas import (
     ProviderCredit,
     RelevanceDimensionOut,
     RelevanceOut,
+    ReviewActionResult,
+    ReviewConflictOut,
+    ReviewCounts,
+    ReviewList,
+    ReviewPersonalOut,
+    ReviewReferenceOut,
+    ReviewReferenceRow,
+    ReviewTab,
+    ReviewVacancyRow,
     SourceCount,
     SourceHealth,
     SourceHealthList,
     SourceRetention,
+    UndoRequest,
+    VacancyActionRequest,
     WorkplaceVerdictOut,
 )
 from roleradar.catalog.availability import (
@@ -131,6 +164,13 @@ from roleradar.catalog.availability import (
     VacancyAvailability,
     occurrence_availability,
     vacancy_availability,
+)
+from roleradar.catalog.decisions import (
+    REFERENCE_LABELS,
+    ResolvedDecision,
+    group_resolutions,
+    is_retention_hidden,
+    resolve_all,
 )
 from roleradar.catalog.lifecycle import count_recheck_due
 from roleradar.catalog.policies import restricted_sources
@@ -227,6 +267,27 @@ def create_app(
     # adapter kind (see roleradar.catalog.workplace).
     location_workplace_sources, geography_workplace_sources = workplace_sources_from_config(sources)
 
+    # M07A: the review writer (mutations under the shared writer lock). Built
+    # from the engine bound to the session factory; reads share the resolution
+    # module with the writer so both sides always agree.
+    bind = session_factory.kw.get("bind")
+    writer: ReviewWriter | None = None
+    if isinstance(bind, Engine):
+        writer = ReviewWriter(bind, session_factory, sources, now)
+
+    # M07A: review-bearing responses (personal state + action basis on /jobs,
+    # and everything under /review) are never cached, including errors.
+    @app.middleware("http")
+    async def _no_store_review_bearing(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/jobs") or path.startswith("/review"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
     def to_relevance_out(a: RelevanceAssessment, scope: str = "discoverable") -> RelevanceOut:
         return RelevanceOut(
             rules_version=a.rules_version,
@@ -316,6 +377,150 @@ def create_app(
         response.headers["Cache-Control"] = "no-store, max-age=0"
         response.headers["Pragma"] = "no-cache"
 
+    # ------------------------------------------------------------------
+    # M07A review mutation guard: loopback Host, exact same Origin when
+    # supplied (malformed/null origins rejected), bounded JSON body with a
+    # sanitized schema failure. Local CLI clients without an Origin header
+    # still get the Host and body checks and must present a basis or receipt.
+    # ------------------------------------------------------------------
+    MAX_REVIEW_BODY_BYTES = 16 * 1024
+    _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+    def _loopback_hostname(host_header: str) -> str | None:
+        """The hostname of a Host header if it is loopback, else None."""
+        host = host_header.strip().lower()
+        if not host:
+            return None
+        if host.startswith("["):  # IPv6 literal [::1]:8000
+            end = host.find("]")
+            if end == -1:
+                return None
+            name = host[1:end]
+        else:
+            name = host.split(":", 1)[0]
+        return name if name in _LOOPBACK_HOSTS else None
+
+    async def _review_guard(request: Request) -> None:
+        """Enforce the loopback + same-origin + bounded-body contract for a
+        review mutation. Raises a typed HTTPException otherwise."""
+        host_header = request.headers.get("host", "")
+        hostname = _loopback_hostname(host_header)
+        if hostname is None:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "non_loopback_host",
+                    "message": "review mutations are only served on a loopback host",
+                },
+            )
+        origin = request.headers.get("origin")
+        if origin is not None:
+            # Exact same Origin as supplied by the Host (never a cross-site or
+            # "null" origin): scheme http, loopback hostname, matching port.
+            scheme = ""
+            origin_host = ""
+            port_ok = False
+            try:
+                parts = urlsplit(origin)
+                scheme = parts.scheme
+                origin_host = (parts.hostname or "").lower()
+                port_ok = parts.port is None or 0 <= parts.port <= 65535
+            except ValueError:
+                pass
+            expected = f"http://{host_header}"
+            if (
+                scheme != "http"
+                or origin_host not in _LOOPBACK_HOSTS
+                or not port_ok
+                or origin != expected
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "cross_origin",
+                        "message": "review mutations require the exact same loopback origin",
+                    },
+                )
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > MAX_REVIEW_BODY_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail={
+                            "error": "body_too_large",
+                            "message": "the review request body exceeds the size bound",
+                        },
+                    )
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "invalid_request",
+                        "message": "malformed Content-Length header",
+                    },
+                ) from None
+        raw = await request.body()
+        if len(raw) > MAX_REVIEW_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "error": "body_too_large",
+                    "message": "the review request body exceeds the size bound",
+                },
+            )
+        content_type = request.headers.get("content-type", "")
+        if content_type and "application/json" not in content_type.lower():
+            raise HTTPException(
+                status_code=415,
+                detail={
+                    "error": "unsupported_media_type",
+                    "message": "review mutations require a JSON body",
+                },
+            )
+        try:
+            json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_request",
+                    "message": "the request body is not valid JSON",
+                },
+            ) from None
+
+    async def _parse_review_body[T: BaseModel](request: Request, model_cls: type[T]) -> T:
+        """Bounded, sanitized JSON body validation (never echoes input values)."""
+        await _review_guard(request)
+        raw = await request.body()
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = None
+        if not isinstance(data, dict):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_request",
+                    "message": "the request body failed schema validation",
+                },
+            )
+        try:
+            return model_cls.model_validate(data)
+        except ValidationError:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_request",
+                    "message": "the request body failed schema validation",
+                },
+            ) from None
+
+    def _review_http_error(exc: ReviewError) -> HTTPException:
+        return HTTPException(
+            status_code=exc.status, detail={"error": exc.code, "message": exc.message}
+        )
+
     def credit(source_key: str) -> ProviderCredit:
         cfg = sources.get(source_key)
         return ProviderCredit(
@@ -352,10 +557,9 @@ def create_app(
         occurrence of a remove_expired source whose provider expiry has elapsed
         is hidden in BOTH the discovery feed and inspection mode. The
         restricted set comes from the durable policy store union the config,
-        so it also holds for sources removed from configuration."""
-        restricted_here = occ.source_key in restricted
-        expired = occ.expires_at is not None and occ.expires_at < current
-        return not (restricted_here and expired)
+        so it also holds for sources removed from configuration. Shared with
+        the M07A decision resolution (roleradar.catalog.decisions)."""
+        return not is_retention_hidden(occ, current, restricted)
 
     def availability_out(avail: OccurrenceAvailability | VacancyAvailability) -> AvailabilityOut:
         return AvailabilityOut(
@@ -399,6 +603,8 @@ def create_app(
         current: datetime,
         resolved_from: int | None = None,
         relevance: RelevanceOut | None = None,
+        personal_state: str | None = None,
+        action_basis: str | None = None,
     ) -> Job:
         """Build the read projection from the PRESENTED occurrences only.
 
@@ -456,6 +662,8 @@ def create_app(
             occurrences=occurrences,
             availability=availability_out(vac_avail),
             relevance=relevance,
+            personal_state=personal_state,
+            action_basis=action_basis,
         )
 
     def project_vacancies(
@@ -631,6 +839,15 @@ def create_app(
         current = now()
         with snapshot() as session:
             projected = project_vacancies(session, current)
+            # M07A (ADR 0008): resolve personal decisions once at this one
+            # clock/snapshot. Effective dismissals (resolved groups whose
+            # decisions all say dismissed) are excluded BEFORE filters, total,
+            # ordering and pagination in BOTH discoverable and inspect modes.
+            # Saved and conflicted vacancies keep their usual position.
+            restricted = restricted_sources(session, sources)
+            review_resolutions = resolve_all(session, current, restricted)
+            review_groups = group_resolutions(review_resolutions)
+            dismissed_ids = review_groups.effective_dismissed_ids()
             matched: list[
                 tuple[
                     Vacancy,
@@ -640,6 +857,8 @@ def create_app(
                 ]
             ] = []
             for vacancy, pairs, vac_avail in projected:
+                if vacancy.id in dismissed_ids:
+                    continue
                 presented = qualifying_pairs(pairs) if availability == "discoverable" else pairs
                 if availability == "discoverable" and (not presented or not vac_avail.discoverable):
                     # Not discoverable (no qualifying occurrence, or the
@@ -771,20 +990,34 @@ def create_app(
                 matched.sort(key=lambda item: item[0].id, reverse=True)
             total = len(matched)
             page = matched[offset : offset + limit]
-            items = [
-                to_job(
-                    vacancy,
-                    presented,
-                    vac_avail,
-                    current=current,
-                    relevance=(
-                        to_relevance_out(assessments[vacancy.id], scope=list_scope)
-                        if order == "relevance"
-                        else None
-                    ),
+            items = []
+            for vacancy, presented, vac_avail, _projection in page:
+                # M07A: personal state of the row's resolved group plus an
+                # opaque action basis on retained rows that can take a
+                # decision (none when the handle is not currently eligible).
+                personal_state = review_groups.state_of(vacancy.id) or "unreviewed"
+                action_basis = (
+                    writer.issue_vacancy_basis(
+                        session, vacancy.id, current, resolutions=review_resolutions
+                    )
+                    if writer is not None
+                    else None
                 )
-                for vacancy, presented, vac_avail, _projection in page
-            ]
+                items.append(
+                    to_job(
+                        vacancy,
+                        presented,
+                        vac_avail,
+                        current=current,
+                        personal_state=personal_state,
+                        action_basis=action_basis,
+                        relevance=(
+                            to_relevance_out(assessments[vacancy.id], scope=list_scope)
+                            if order == "relevance"
+                            else None
+                        ),
+                    )
+                )
             return JobList(
                 items=items,
                 limit=limit,
@@ -1045,6 +1278,21 @@ def create_app(
                 else:
                     projection = resolve_projection([o for o, _ in pairs])
                     relevance = to_relevance_out(assess(vacancy.id, projection), scope="inspect")
+            # M07A (ADR 0008): personal state of the resolved group, plus an
+            # action basis bound to the EXACT requested handle (including when
+            # this detail resolved an alias). Dismissed vacancies stay directly
+            # accessible here with their decision shown; content-free or
+            # ambiguous handles keep the existing catalog contract (no basis —
+            # they are managed through Review).
+            personal_state: str | None = None
+            action_basis: str | None = None
+            if writer is not None and vacancy.state == VacancyState.ACTIVE:
+                review_resolutions = resolve_all(session, current, restricted)
+                review_groups = group_resolutions(review_resolutions)
+                personal_state = review_groups.state_of(vacancy.id) or "unreviewed"
+                action_basis = writer.issue_vacancy_basis(
+                    session, job_id, current, resolutions=review_resolutions
+                )
             return to_job(
                 vacancy,
                 presented,
@@ -1052,7 +1300,185 @@ def create_app(
                 current=current,
                 resolved_from=resolved_from,
                 relevance=relevance,
+                personal_state=personal_state,
+                action_basis=action_basis,
             )
+
+    # ------------------------------------------------------------------
+    # M07A personal vacancy review (ADR 0008). Reads project decisions at one
+    # clock/snapshot; mutations go through the locked ReviewWriter with a
+    # server-issued basis or undo receipt. Zero provider requests.
+    # ------------------------------------------------------------------
+
+    def _review_job(
+        session: Session, vacancy: Vacancy, current: datetime, restricted: frozenset[str]
+    ) -> Job:
+        """Retained inspection presentation of one resolved Review row: all
+        retention-visible occurrences, with attribute provenance and the
+        existing availability/link projection shared with /jobs and detail."""
+        visible = [o for o in vacancy.occurrences if visible_occurrence(o, current, restricted)]
+        pairs = [
+            (o, occurrence_availability(o, current, settings_for(o.source_key))) for o in visible
+        ]
+        closure_rows = (
+            session.execute(
+                select(VacancyClosureFact).where(VacancyClosureFact.vacancy_id == vacancy.id)
+            )
+            .scalars()
+            .all()
+        )
+        vac_avail = vacancy_availability(pairs, now=current, closure_facts=list(closure_rows))
+        return to_job(vacancy, pairs, vac_avail, current=current)
+
+    @app.get("/review", response_model=ReviewList)
+    def list_review(
+        tab: ReviewTab = Query(
+            default="saved",
+            description=(
+                "M07A Review tab: 'saved' (default) | 'dismissed' | 'conflicts'. Saved and "
+                "Dismissed include non-discoverable rows and reference-only decisions; Conflicts "
+                "shows one entry per canonical group whose decisions disagree."
+            ),
+        ),
+        limit: int = Query(default=25, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> ReviewList:
+        current = now()
+        with snapshot() as session:
+            restricted = restricted_sources(session, sources)
+            resolutions = resolve_all(session, current, restricted)
+            groups = group_resolutions(resolutions)
+            counts = ReviewCounts(**groups.counts())
+            # Row key: (latest contributing decision time, kind, id) — sorted
+            # by decision time descending with a stable unique tie-breaker.
+            rows: list[tuple[datetime, str, int, ReviewVacancyRow | ReviewReferenceRow]] = []
+
+            def add_vacancy_row(vid: int, decs: list[ResolvedDecision]) -> None:
+                vacancy = decs[0].vacancy
+                assert vacancy is not None
+                state = groups.state_of(vid) or "unreviewed"
+                latest = max(d.decided_at for d in decs)
+                conflict: ReviewConflictOut | None = None
+                if state == "conflict":
+                    by_state: dict[str, list[datetime]] = {}
+                    for d in decs:
+                        by_state.setdefault(d.state, []).append(d.decided_at)
+                    conflict = ReviewConflictOut(
+                        states=sorted(by_state),
+                        decided_at=sorted(t for times in by_state.values() for t in times),
+                    )
+                basis = (
+                    writer.issue_vacancy_basis(session, vid, current, resolutions=resolutions)
+                    if writer is not None
+                    else None
+                )
+                personal = ReviewPersonalOut(
+                    state=state,
+                    decision_ids=sorted(d.decision.id for d in decs),
+                    decided_at=latest,
+                    conflict=conflict,
+                    basis=basis,
+                )
+                rows.append(
+                    (
+                        latest,
+                        "vacancy",
+                        vid,
+                        ReviewVacancyRow(
+                            kind="vacancy",
+                            job=_review_job(session, vacancy, current, restricted),
+                            personal=personal,
+                        ),
+                    )
+                )
+
+            def add_reference_row(r: ResolvedDecision) -> None:
+                basis = writer.issue_decision_basis(r) if writer is not None else ""
+                rows.append(
+                    (
+                        r.decided_at,
+                        "reference",
+                        r.decision.id,
+                        ReviewReferenceRow(
+                            kind="reference",
+                            decision_id=r.decision.id,
+                            state=r.state,
+                            decided_at=r.decided_at,
+                            reference=ReviewReferenceOut(
+                                vacancy_id=r.decision.vacancy_id,
+                                resolution=REFERENCE_LABELS[r.status],
+                                reason=r.reason,
+                            ),
+                            basis=basis,
+                        ),
+                    )
+                )
+
+            if tab == "conflicts":
+                for vid in sorted(groups.conflicts):
+                    add_vacancy_row(vid, groups.conflicts[vid])
+            else:
+                for vid in sorted(groups.by_vacancy):
+                    if groups.state_of(vid) == tab:
+                        add_vacancy_row(vid, groups.by_vacancy[vid])
+                for r in groups.unlinked:
+                    if r.state == tab:
+                        add_reference_row(r)
+            rows.sort(key=lambda t: (-t[0].timestamp(), t[1], t[2]))
+            page = rows[offset : offset + limit]
+            return ReviewList(
+                items=[t[3] for t in page],
+                tab=tab,
+                limit=limit,
+                offset=offset,
+                total=len(rows),
+                counts=counts,
+                now=current,
+            )
+
+    def _require_writer() -> ReviewWriter:
+        if writer is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "review_unavailable",
+                    "message": "the review writer is not available in this process",
+                },
+            )
+        return writer
+
+    @app.put("/review/vacancies/{job_id}", response_model=ReviewActionResult)
+    async def put_vacancy_review(job_id: int, request: Request) -> ReviewActionResult:
+        """Set a requested state on a retained vacancy with the opaque action
+        basis issued by a read. `saved`/`dismissed` only on an eligible
+        unreviewed vacancy; `unreviewed` clears the resolved group (including an
+        explicit conflict restore)."""
+        body = await _parse_review_body(request, VacancyActionRequest)
+        try:
+            return _require_writer().apply_vacancy_action(job_id, body.state, body.basis)
+        except ReviewError as exc:
+            raise _review_http_error(exc) from None
+
+    @app.put("/review/decisions/{decision_id}", response_model=ReviewActionResult)
+    async def put_decision_review(decision_id: int, request: Request) -> ReviewActionResult:
+        """Clear one currently reference-only decision (`unreviewed` only). It
+        cannot change an association or clear a newly resolved group."""
+        body = await _parse_review_body(request, DecisionActionRequest)
+        try:
+            return _require_writer().apply_decision_action(decision_id, body.basis)
+        except ReviewError as exc:
+            raise _review_http_error(exc) from None
+
+    @app.post("/review/undo", response_model=ReviewActionResult)
+    async def post_review_undo(request: Request) -> ReviewActionResult:
+        """Revert exactly the last committed review change while the opaque
+        receipt and its preconditions still hold (ten-minute life, in-process
+        only)."""
+        body = await _parse_review_body(request, UndoRequest)
+        try:
+            return _require_writer().undo(body.receipt)
+        except ReviewError as exc:
+            raise _review_http_error(exc) from None
 
     @app.get("/ingestion-runs", response_model=IngestionRunList)
     def list_runs(

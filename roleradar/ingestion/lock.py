@@ -59,11 +59,15 @@ class IngestionLock:
     def __exit__(self, *exc: object) -> None:
         self.release()
 
-    def acquire(self) -> None:
+    def acquire(self, reconcile: bool = True) -> None:
         # AUTOCOMMIT: the lock connection runs no ambient transaction, so a
         # rollback on a data session can never affect lock ownership, and the
         # physical connection is only ever closed (never pooled) while the
         # advisory lock may be held.
+        #
+        # M07A: review writes pass reconcile=False — the same advisory lock
+        # key coordinates them, but they must not reconcile ingestion run
+        # records (that is the scheduler/ingestion pass's job on acquisition).
         try:
             conn: Connection = self._engine.connect().execution_options(
                 isolation_level="AUTOCOMMIT"
@@ -80,7 +84,8 @@ class IngestionLock:
             ).scalar_one()
             if row is not True:
                 raise LockBusyError("another catalog writer holds the database lock")
-            self._reconcile_stale_runs(conn)
+            if reconcile:
+                self._reconcile_stale_runs(conn)
         except SQLAlchemyError as exc:
             # Close first: closing releases any acquired advisory lock.
             conn.close()
