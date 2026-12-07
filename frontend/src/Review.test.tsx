@@ -488,6 +488,23 @@ describe("M07A review-action review fixes (Codex findings)", () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  it("returns focus to the same row's review toggle after a discovery-row Save reconciles", async () => {
+    installMockApi();
+    renderAppAt("/");
+    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+    const rowEl = title.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(within(rowEl).queryByText("Saved")).toBeTruthy());
+    // The action button unmounted with the disclosure and the list refetched:
+    // focus is back on the surviving review toggle of the same row.
+    await waitFor(() => {
+      const ae = document.activeElement;
+      expect(ae?.classList.contains("review-toggle")).toBe(true);
+      expect(ae?.closest(".job-row")).not.toBeNull();
+    });
+  });
+
   it("moves keyboard focus to the results heading after a successful Review-row restore", async () => {
     installMockApi({ withReference: true });
     renderAppAt("/?dest=review");

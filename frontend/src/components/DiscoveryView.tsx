@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
 import { useFetch } from "../hooks";
@@ -203,6 +203,10 @@ export function DiscoveryView({
   // mutation is in flight; a dismissal hides the row optimistically and a
   // known failure restores it at its prior position).
   const [overlay, setOverlay] = useState<Record<number, PersonalState>>({});
+  // M07A: for a non-removing action (Save/Restore) on the focused row, focus is
+  // recovered to the same row's review toggle after the post-commit refetch
+  // reconciles the list (the action button unmounted with the disclosure).
+  const focusRowIdRef = useRef<number | null>(null);
   // The summary endpoint supplies the browse source names and the
   // municipality list; it is NOT an operational-diagnostics endpoint.
   const summary = useFetch(fetchSummary, []);
@@ -336,6 +340,7 @@ export function DiscoveryView({
     if (!basis) return;
     const rowEl = document.getElementById(`job-row-${job.id}`)?.closest(".job-row") ?? null;
     const focusedRow = rowEl !== null && rowEl.contains(document.activeElement);
+    if (focusedRow && state !== "dismissed") focusRowIdRef.current = job.id;
     const label = job.title ?? `vacancy #${job.id}`;
     setOverlay((prev) => ({ ...prev, [job.id]: state }));
     void reviewFx
@@ -348,6 +353,17 @@ export function DiscoveryView({
             delete next[job.id];
             return next;
           });
+          if (focusedRow && state !== "dismissed") {
+            // No refetch on a definite rejection: refocus the row's toggle now.
+            requestAnimationFrame(() => {
+              const toggle = document
+                .getElementById(`job-row-${job.id}`)
+                ?.closest(".job-row")
+                ?.querySelector<HTMLButtonElement>(".review-toggle");
+              if (toggle && document.contains(toggle)) toggle.focus();
+              else resultsHeadingRef.current?.focus();
+            });
+          }
         } else {
           setOverlay((prev) => {
             const next = { ...prev };
@@ -377,6 +393,22 @@ export function DiscoveryView({
       resultsHeadingRef.current?.focus();
     });
   };
+
+  // M07A: after the post-commit refetch reconciles the list, return focus to
+  // the acted-on row's review toggle (Save/Restore keep the row); fall back to
+  // the results heading if the row is no longer present.
+  useEffect(() => {
+    const id = focusRowIdRef.current;
+    if (id === null || !jobs.data) return;
+    focusRowIdRef.current = null;
+    if (document.activeElement !== document.body) return;
+    const toggle = document
+      .getElementById(`job-row-${id}`)
+      ?.closest(".job-row")
+      ?.querySelector<HTMLButtonElement>(".review-toggle");
+    if (toggle && document.contains(toggle)) toggle.focus();
+    else resultsHeadingRef.current?.focus();
+  }, [jobs.data, resultsHeadingRef]);
 
   // Recover a stale out-of-range page via URL replacement: reload at the last
   // valid page; an empty result set resets to page one.

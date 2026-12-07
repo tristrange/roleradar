@@ -62,7 +62,7 @@ uv run pytest -p no:cacheprovider "${IGNORES[@]}"
 cd frontend
 npx tsc --noEmit -p tsconfig.json   # only pre-existing errors in untracked "src/App.test 2.tsx"
 npx vitest run --exclude '**/App.test 2.tsx' --exclude '**/node_modules/**'
-# → 95 passed (82 existing + 13 Review tests)
+# → 96 passed (82 existing + 14 Review tests)
 npm run build               # ✓ built (index-mFkGyGn8.js, 305.45 kB)
 ```
 
@@ -137,7 +137,7 @@ A third Codex pass raised two more P2s, also fixed:
 | A committed reference restore whose response was lost returned 404 on an identical retry instead of the prior success + receipt | `_apply_decision` recognizes a retry of the latest identical committed request (`request_key` match with a held receipt) and returns the prior success with the receipt; test `test_reference_restore_retry_after_lost_response_returns_prior_receipt` covers retry + Undo |
 | A successful Restore in the Review list unmounted the focused row and dropped focus to `<body>` | `ReviewView` recovers focus to the results heading after list reconciliation when focus fell to the body; test asserts focus lands on the heading after the row is removed |
 
-After all fixes: backend 964 passed (ruff format/check, mypy clean), frontend 95 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
+After all fixes: backend 964 passed (ruff format/check, mypy clean), frontend 96 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
 
 ## 7. Remaining review gates
 
@@ -152,3 +152,5 @@ After all fixes: backend 964 passed (ruff format/check, mypy clean), frontend 95
 - `tests/test_m07a_lifecycle.py` (10): availability labels on review rows, writer-lock 503 with working reads, no ingestion-run side effects, full rollback on failure, stale rejection on interleaved merge, persistence across restart with forgotten receipts, stale undo after identity change, decision-kind undo stale after the captured occurrence moves groups, decision-kind undo control with unchanged association, reference-restore retry after a lost response returns the prior receipt.
 - `tests/test_m07a_ops.py` (5): loopback bind validation, lawful claims after partial erasure, linkless/stale rows stay reviewable, counts/now/page fields, no provider content in decision rows.
 - `tests/test_migration_m07a.py` (3): clean upgrade to head twice + table shape, upgrade from `0007` preserving the catalog, consistent backup restored into an isolated DB preserving decisions.
+
+Round four (one P2, fixed): `DiscoveryView` now recovers focus to the acted-on row's review toggle after a non-removing Save/Restore reconciles (results-heading fallback), and refocuses immediately on a definite rejection; test asserts focus returns to the row's toggle. Final state: backend 964 passed, frontend 96 passed, ruff/mypy/tsc clean, PR CI 6/6 green.
