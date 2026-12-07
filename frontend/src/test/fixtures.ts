@@ -105,6 +105,9 @@ function job(partial: Partial<Job> & { id: number; title: string }): Job {
     created_at: "2026-12-02T10:00:00+00:00",
     availability: partial.availability ?? ACTIVE_AVAILABILITY,
     relevance: null,
+    // M07A: every catalog row carries personal state + an action basis.
+    personal_state: "unreviewed",
+    action_basis: `basis-${partial.id}`,
     ...partial,
     workplace: partial.workplace ?? workplaceFor(partial.location_text ?? null, partial.geography_text ?? null),
     occurrences: partial.occurrences ?? [occ],

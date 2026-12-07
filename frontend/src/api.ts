@@ -13,6 +13,9 @@ import type {
   LiveSearchResult,
   LiveSearchSourceList,
   Order,
+  ReviewActionResult,
+  ReviewList,
+  ReviewTab,
   RoleFamily,
   SenioritySignal,
   SourceHealthList,
@@ -149,4 +152,37 @@ export const searchLive = (req: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
+  });
+
+// --- M07A personal vacancy review (ADR 0008) ---------------------------------
+// Review reads plus the three mutation endpoints. Mutations always send the
+// server-issued opaque basis / undo receipt in a JSON body; they never touch
+// the URL, browser history or browser storage.
+
+export const fetchReview = (tab: ReviewTab, limit: number, offset: number): Promise<ReviewList> =>
+  getJson<ReviewList>(`/review?tab=${tab}&limit=${limit}&offset=${offset}`);
+
+export const putVacancyDecision = (
+  jobId: number,
+  state: "saved" | "dismissed" | "unreviewed",
+  basis: string,
+): Promise<ReviewActionResult> =>
+  requestJson<ReviewActionResult>(`/review/vacancies/${jobId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ state, basis }),
+  });
+
+export const putDecisionRestore = (decisionId: number, basis: string): Promise<ReviewActionResult> =>
+  requestJson<ReviewActionResult>(`/review/decisions/${decisionId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ state: "unreviewed", basis }),
+  });
+
+export const postReviewUndo = (receipt: string): Promise<ReviewActionResult> =>
+  requestJson<ReviewActionResult>("/review/undo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ receipt }),
   });

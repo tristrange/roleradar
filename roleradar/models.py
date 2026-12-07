@@ -595,6 +595,52 @@ class BoardBinding(Base):
     bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class DecisionState(enum.StrEnum):
+    """Personal decision state (ADR 0008, M07A). An absent decision row means
+    unreviewed; there is no persisted "unreviewed" state."""
+
+    SAVED = "saved"
+    DISMISSED = "dismissed"
+
+
+class VacancyDecision(Base):
+    """One personal decision on a retained vacancy (ADR 0008, M07A).
+
+    One row per decision: a unique never-reused ID, a state of `saved` or
+    `dismissed` (database constraint), the UTC decision time, the original
+    RoleRadar vacancy HANDLE as requested, and the internal occurrence ID
+    captured at decision time. The handle is a polymorphic reference (active,
+    content-free or aliased handle), so it deliberately has NO foreign key to
+    `vacancies` — a merge deletes the absorbed handle row and leaves an alias,
+    which would break such a key. It is validated when the decision is created.
+
+    The captured occurrence is the only basis for automatically following the
+    decision to a current group; its pointer is cleared (ON DELETE SET NULL)
+    in the same transaction as the retention purge that erases the occurrence.
+    No title, employer, provider identifier, URL, description, rank,
+    eligibility or availability is ever stored here — user-owned decision
+    data stays separate from provider-owned content.
+    """
+
+    __tablename__ = "vacancy_decisions"
+    __table_args__ = (
+        CheckConstraint("state IN ('saved', 'dismissed')", name="ck_vacancy_decision_state"),
+        Index("ix_vacancy_decision_vacancy", "vacancy_id"),
+        Index("ix_vacancy_decision_occurrence", "occurrence_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Original requested handle (polymorphic: active / content-free / alias).
+    vacancy_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Captured occurrence anchor; NULL after the anchoring occurrence was
+    # erased (the decision then stays as a detached reference).
+    occurrence_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("source_occurrences.id", ondelete="SET NULL")
+    )
+
+
 class LiveEmbargo(Base):
     """Durable, sanitized provider-enforced embargo (M04F, ADR 0007 C).
 

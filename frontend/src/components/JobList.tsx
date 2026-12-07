@@ -13,6 +13,7 @@ import {
   workplaceBadge,
 } from "../format";
 import type { Job } from "../types";
+import { ReviewActions } from "./ReviewActions";
 
 /**
  * M05B: one semantic list of compact vacancy rows. Reading order per row:
@@ -20,13 +21,21 @@ import type { Job } from "../types";
  * eligibility or workplace uncertainty as relevant, plus one explicit date
  * and the source credit. On narrow screens the same order stacks. Raw claims
  * and further dates live in the detail surface, not here.
+ *
+ * M07A: each retained row also carries one compact "Review actions" button
+ * next to the title (Save / Dismiss / Restore) and a short Saved label for
+ * saved rows.
  */
 export function JobList({
   jobs,
   onSelect,
+  onReviewAction,
+  pendingReview,
 }: {
   jobs: Job[];
   onSelect: (id: number) => void;
+  onReviewAction?: (job: Job, state: "saved" | "dismissed" | "unreviewed") => void;
+  pendingReview?: boolean;
 }) {
   return (
     <ul className="job-list">
@@ -41,14 +50,23 @@ export function JobList({
           : `Discovered ${formatDateTime(firstDiscoveredAt(job))}`;
         return (
           <li key={job.id} className="job-row">
-            <button
-              type="button"
-              id={`job-row-${job.id}`}
-              className="job-title"
-              onClick={() => onSelect(job.id)}
-            >
-              {job.title ?? "(content removed)"}
-            </button>
+            <div className="job-title-row">
+              <button
+                type="button"
+                id={`job-row-${job.id}`}
+                className="job-title"
+                onClick={() => onSelect(job.id)}
+              >
+                {job.title ?? "(content removed)"}
+              </button>
+              {onReviewAction && (
+                <ReviewActions
+                  job={job}
+                  pending={pendingReview ?? false}
+                  onAct={(state) => onReviewAction(job, state)}
+                />
+              )}
+            </div>
             <div className="job-sub">
               <span className="job-employer">{job.employer_label ?? "Unknown employer"}</span>
               <span className="job-sep" aria-hidden="true">

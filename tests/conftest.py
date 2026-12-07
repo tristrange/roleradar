@@ -59,7 +59,8 @@ def session_factory(engine: Engine) -> sessionmaker:
                 "TRUNCATE ingestion_runs, provider_requests, occurrence_removals, "
                 "match_edges, match_rejections, vacancy_aliases, board_coverage, "
                 "vacancy_closure_facts, source_policies, board_bindings, "
-                "source_occurrences, vacancies, live_embargoes RESTART IDENTITY CASCADE"
+                "vacancy_decisions, source_occurrences, vacancies, live_embargoes "
+                "RESTART IDENTITY CASCADE"
             )
         )
     return sessionmaker(bind=engine, expire_on_commit=False)

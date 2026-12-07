@@ -6,10 +6,14 @@ import { defineConfig } from "vitest/config";
 // origin, so the app always uses relative API paths.
 const apiTarget = process.env.ROLERADAR_API_TARGET ?? "http://127.0.0.1:8000";
 const apiProxy = Object.fromEntries(
-  ["/jobs", "/catalog", "/ingestion-runs", "/health", "/docs", "/openapi.json"].map((p) => [
-    p,
-    { target: apiTarget, changeOrigin: true },
-  ]),
+  // M07A: /review mutations are proxied too. NO changeOrigin: the backend
+  // review guard requires the browser Origin to equal http://<Host> exactly,
+  // so the proxy forwards the browser's own loopback pair (e.g. Host
+  // "localhost:5173" + Origin "http://localhost:5173") unchanged instead of
+  // rewriting Host to the API target, which would 403 every dev-proxy mutation.
+  ["/jobs", "/review", "/catalog", "/ingestion-runs", "/health", "/docs", "/openapi.json"].map(
+    (p) => [p, { target: apiTarget }],
+  ),
 );
 
 export default defineConfig({

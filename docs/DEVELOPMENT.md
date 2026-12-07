@@ -520,6 +520,61 @@ remove sample data, drop and recreate the database
 (`docker compose exec db psql -U roleradar -d postgres -c "DROP DATABASE roleradar" -c "CREATE DATABASE roleradar"`)
 and re-run `uv run alembic upgrade head`.
 
+## Personal vacancy review (M07A)
+
+M07A adds personal save/dismiss/restore decisions on retained catalog
+vacancies (ADR 0008). Decisions live in the `vacancy_decisions` table added by
+migration `0008_vacancy_decisions`; apply it with the usual
+`uv run alembic upgrade head`. Each row stores only the decision state
+(`saved`/`dismissed`), the UTC decision time, the original requested vacancy
+handle (no foreign key — handles can be merged away into aliases), and the
+captured occurrence anchor (`ON DELETE SET NULL`, cleared by the retention
+purge in the same transaction). Provider content is never copied into decision
+rows.
+
+API (all responses `Cache-Control: no-store`; mutations require a loopback
+Host, an exact same Origin when one is sent, a ≤ 16 KiB JSON body):
+
+- `GET /review?tab=saved|dismissed|conflicts&limit=25&offset=0` — one
+  snapshot clock; `counts` for all three tabs plus `total/limit/offset/now`.
+- `PUT /review/vacancies/{job_id}` — `{state, basis}`; `basis` is the opaque
+  `action_basis` issued on a read (`v1.<payload>.<HMAC>`). Re-derived under the
+  writer lock; a stale basis returns 409.
+- `PUT /review/decisions/{decision_id}` — clear one reference-only decision.
+- `POST /review/undo` — `{receipt}`; reverts the last committed change within
+  ten minutes. Receipts are in-process only and are forgotten on restart; the
+  decision itself persists across restarts.
+- `GET /jobs` / `GET /jobs/{id}` carry `personal_state` and `action_basis` per
+  row; effective dismissals are excluded before total, ordering and
+  pagination. The Vite dev proxy forwards `/review` as well as `/jobs`.
+
+Restore semantics: Restore clears the personal decision (it does not reopen a
+vacancy); on a conflict it clears the whole group atomically. Undo recreates
+cleared decisions with fresh IDs and their original decision time; an Undo
+never overwrites a newer decision and is rejected stale if identity changed
+since. Mode-C live results stay transient — no decisions, provider references,
+canonical vacancies or identity edges are created from them.
+
+`serve` validates that the bind host is loopback and exits 2 otherwise:
+`uv run python -m roleradar serve --host 127.0.0.1 --port 8000`.
+
+Private backup and restore (local only, never commit dumps): take a consistent
+same-catalog dump and restore it into a fresh isolated database, then reapply
+current obligations before serving:
+
+```sh
+docker compose exec -T db pg_dump -U roleradar -d roleradar --no-owner --no-privileges -f /tmp/roleradar_backup.sql
+docker compose exec -T db psql -U roleradar -d postgres -c "CREATE DATABASE roleradar_restore OWNER roleradar"
+docker compose exec -T db psql -U roleradar -d roleradar_restore -v ON_ERROR_STOP=1 -f /tmp/roleradar_backup.sql
+# verify: alembic_version, vacancy_decisions rows, then serve with
+# ROLERADAR_DATABASE_URL=...roleradar_restore uv run python -m roleradar serve --host 127.0.0.1 --port 8001
+```
+
+Keep the restore offline (or scrub it) when it could resurrect restricted
+content; a purged anchor stays safely detached after restore. See the
+[M07A completion report](milestones/07a-personal-vacancy-review-report-2026-12-07.md)
+for the verified procedure and results.
+
 ## Verify a change
 
 ```sh

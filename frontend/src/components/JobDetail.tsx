@@ -14,6 +14,8 @@ import {
   workplaceLabel,
 } from "../format";
 import type { Job, Occurrence } from "../types";
+import type { ReviewFx } from "../reviewActions";
+import { ReviewActions } from "./ReviewActions";
 import { ErrorBox, Loading } from "./Status";
 
 /** Collect distinct supported action URLs across the presented occurrences.
@@ -167,6 +169,7 @@ export function JobDetail({
   onClose,
   onInspect,
   fallbackFocus,
+  reviewFx,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
@@ -177,11 +180,30 @@ export function JobDetail({
   // Results heading: focus fallback when the detail was opened from a direct
   // link (no originating row button exists).
   fallbackFocus?: RefObject<HTMLElement | null>;
+  // M07A: personal review actions + Undo, kept inside the dialog's focus trap
+  // while it is open.
+  reviewFx?: ReviewFx;
 }) {
   const { data: job, error, loading, reload } = state;
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  // Set when a review action is initiated: the post-mutation refetch may
+  // temporarily unmount the detail body and drop focus to <body>, so focus is
+  // restored to a surviving dialog control (the review toggle) afterwards.
+  const reviewActedRef = useRef(false);
   const notInFeed = error !== null && error.includes("not in the current discovery feed");
+
+  // Restore focus inside the dialog across a review-action reconciliation.
+  // Wait for the refetched job to be present again: during the loading gap the
+  // review toggle is unmounted and focus would fall back to the dialog shell.
+  useEffect(() => {
+    if (!reviewActedRef.current || !job) return;
+    reviewActedRef.current = false;
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.contains(document.activeElement)) return;
+    const target = dialog.querySelector<HTMLElement>(".review-toggle") ?? dialog;
+    target.focus();
+  }, [job]);
 
   // Focus management: take focus on open; restore it on close/unmount.
   useEffect(() => {
@@ -284,6 +306,70 @@ export function JobDetail({
         {job && (
           <div className="detail-body">
             <ActionLinks job={job} />
+            {reviewFx && job.action_basis && (
+              <section className="detail-review" aria-labelledby="detail-review-h">
+                <h3 id="detail-review-h">Review</h3>
+                <div className="detail-review-row">
+                  <span className={`badge ${job.personal_state === "saved" ? "badge-ok" : job.personal_state === "conflict" ? "badge-warn" : job.personal_state === "dismissed" ? "badge-unknown" : "badge-unknown"}`}>
+                    {job.personal_state === "saved"
+                      ? "Saved"
+                      : job.personal_state === "dismissed"
+                        ? "Dismissed"
+                        : job.personal_state === "conflict"
+                          ? "Needs review (conflicting decisions)"
+                          : "Unreviewed"}
+                  </span>
+                  <ReviewActions
+                    job={job}
+                    pending={reviewFx.pending}
+                    variant="detail"
+                    onAct={(next) => {
+                      reviewActedRef.current = true;
+                      void reviewFx.act(
+                        // The action basis is bound to the originally requested
+                        // handle: when this detail was served through an absorbed
+                        // alias, mutate that handle, not the canonical job.id.
+                        {
+                          kind: "vacancy",
+                          id: job.resolved_from ?? job.id,
+                          state: next,
+                          basis: job.action_basis ?? "",
+                        },
+                        { label: job.title ?? `vacancy #${job.id}` },
+                      );
+                    }}
+                  />
+                </div>
+                {reviewFx.undo && (
+                  <div className="undo-bar undo-bar-modal">
+                    <span>{reviewFx.undo.label}.</span>
+                    <button
+                      type="button"
+                      className="tab undo-btn"
+                      onClick={() => {
+                        // Same reconciliation focus handling as a review
+                        // action: the refetch unmounts this button and may
+                        // drop focus outside the dialog.
+                        reviewActedRef.current = true;
+                        void reviewFx.undoNow();
+                      }}
+                      disabled={reviewFx.pending}
+                      aria-label={`Undo ${reviewFx.undo.label}`}
+                    >
+                      Undo
+                    </button>
+                  </div>
+                )}
+                {reviewFx.error && (
+                  <p className="filter-note" role="alert">
+                    {reviewFx.error}{" "}
+                    <button type="button" className="tab" onClick={reviewFx.clearError}>
+                      Dismiss
+                    </button>
+                  </p>
+                )}
+              </section>
+            )}
             <section aria-labelledby="detail-why">
               <h3 id="detail-why">
                 {job.relevance ? "Why ranked here" : "Why this appears"}

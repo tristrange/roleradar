@@ -29,7 +29,8 @@ rejection), `matches reverse MATCH_ID` (records the durable rejection and
 replans), and `matches split --vacancy ID SIDE_A SIDE_B [--dry-run]` (reviewed
 two-way partition, SIDE_* = comma-separated `source:external_id` lists).
 `probe-mcp` performs a scripted no-LLM MCP lookup (initialize/tools/list/
-search_jobs) and persists nothing. HTTP remains read-only.
+search_jobs) and persists nothing. Catalog HTTP reads stay read-only; M07A adds
+the loopback-only /review mutation endpoints (personal save/dismiss/restore).
 
 M04A adds `roleradar boards list` (registry + durable binding state, read-only)
 and `roleradar boards verify` (under the writer lock, read-only: the reviewed
@@ -165,8 +166,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--days", type=float, default=7.0, help="Evaluation window in days (default 7)"
     )
 
-    serve = sub.add_parser("serve", help="Serve the read-only inspection API on loopback")
-    serve.add_argument("--host", default=None, help="Bind host (default: config api.host)")
+    serve = sub.add_parser(
+        "serve",
+        help="Serve the local API on loopback (read-only catalog reads plus the local "
+        "M07A review actions; loopback bind enforced)",
+    )
+    serve.add_argument(
+        "--host",
+        default=None,
+        help="Bind host (default: config api.host); only loopback hosts are accepted "
+        "(127.0.0.1, localhost, ::1)",
+    )
     serve.add_argument(
         "--port", type=int, default=None, help="Bind port (default: config api.port)"
     )
@@ -554,6 +564,18 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port
+    # M07A: the API now also serves review mutations, so the bind host is
+    # validated (config default AND command-line override) to stay on loopback.
+    normalized_host = host.strip().lower()
+    if normalized_host.startswith("[") and normalized_host.endswith("]"):
+        normalized_host = normalized_host[1:-1]
+    if normalized_host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"error: refusing to bind non-loopback host {host!r}; the API (including review "
+            "mutations) is loopback-only (127.0.0.1, localhost, ::1)",
+            file=sys.stderr,
+        )
+        return 2
     serving_ui = args.static_dir.is_dir()
     live_note = ""
     if live_service is not None:
@@ -563,7 +585,7 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
             else ""
         )
     print(
-        f"serving read-only API on http://{host}:{port} (loopback only)"
+        f"serving local API on http://{host}:{port} (loopback only; review mutations included)"
         + (" with dashboard at /" if serving_ui else "")
         + live_note
     )

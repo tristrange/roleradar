@@ -35,7 +35,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from roleradar.catalog.planner import MatchingConfig, reconcile
@@ -125,6 +125,18 @@ def purge_occurrences(
             session.delete(rejection)
             rejections_scrubbed += 1
 
+    # M07A (ADR 0008): erasure clears the personal-decision occurrence pointer
+    # in the SAME transaction as the purge and replan (the FK's ON DELETE SET
+    # NULL also fires at the database level; this makes it explicit). The
+    # decision itself survives as a detached reference — never provider content.
+    if occurrences:
+        from roleradar.models import VacancyDecision
+
+        session.execute(
+            update(VacancyDecision)
+            .where(VacancyDecision.occurrence_id.in_([o.id for o in occurrences]))
+            .values(occurrence_id=None)
+        )
     for occurrence in occurrences:
         session.delete(occurrence)
     session.flush()
