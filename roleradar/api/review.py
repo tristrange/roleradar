@@ -244,8 +244,13 @@ class ReviewWriter:
         # A retry of the latest IDENTICAL committed request returns the prior
         # success and receipt when the committed state still matches the
         # requested desired state — even though the stored basis predates the
-        # change (its affected set no longer matches the current one).
-        is_latest_retry = request_key == self._last_request_key and self._receipt is not None
+        # change (its affected set no longer matches the current one). A
+        # consumed receipt (its Undo already ran) is never handed out again.
+        is_latest_retry = (
+            request_key == self._last_request_key
+            and self._receipt is not None
+            and not self._receipt.consumed
+        )
         state_matches = (not affected and state == "unreviewed") or (
             bool(affected) and states == {state}
         )
@@ -428,8 +433,14 @@ class ReviewWriter:
             # A retry of the latest IDENTICAL committed reference restore: the
             # row was deleted by that very request (e.g. its success response
             # was lost). Return the prior success and its receipt instead of
-            # 404, while the receipt is still held.
-            if request_key == self._last_request_key and self._receipt is not None:
+            # 404 — but only while that receipt is still unconsumed; after its
+            # Undo ran, the reference was recreated and the stale request must
+            # be rejected so the caller refreshes.
+            if (
+                request_key == self._last_request_key
+                and self._receipt is not None
+                and not self._receipt.consumed
+            ):
                 return (
                     ReviewActionResult(
                         changed=False,

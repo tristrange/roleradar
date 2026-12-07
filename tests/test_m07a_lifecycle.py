@@ -464,3 +464,10 @@ def test_reference_restore_retry_after_lost_response_returns_prior_receipt(
     assert u.status_code == 200, u.text
     rows = decisions(session_factory)
     assert len(rows) == 1 and rows[0].state == "saved"
+    # After the Undo consumed the receipt, the reference was recreated with a
+    # FRESH id: replaying the original restore is stale and rejected (404),
+    # never a cached success with a consumed receipt.
+    replay = client.put(f"/review/decisions/{item['decision_id']}", json=body, headers=hdrs)
+    assert replay.status_code == 404
+    assert replay.json()["detail"]["error"] == "unknown_target"
+    assert len(decisions(session_factory)) == 1
