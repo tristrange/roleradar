@@ -5,7 +5,7 @@
 - Commits: `fa1ce19` (approved planning docs preserved from `docs/m07a-personal-vacancy-review`), `a1a8c92` (backend, ADR 0008), `c85581b` (frontend), `cd9e838` (320px wrap fix + detail badge dedup), plus this report and docs commit
 - Design: [brief](07a-personal-vacancy-review.md) · [ADR 0008](../decisions/0008-personal-vacancy-decisions.md)
 - Migration revision: `0008_vacancy_decisions` (after `0007_live_embargoes`), verified on fresh install, upgrade from `0007`, and a second upgrade to head
-- Status: **not merged** — prepared for Codex review; scheduled acquisition untouched, zero provider requests, no LLM inference
+- Status: **merged on main at `97c6961`** (PR [#25](https://github.com/tristrange/roleradar/pull/25)); both post-merge CI workflows passed. Post-merge focused correctness closeout: [07a-focused-correctness-closeout-2026-12-07.md](07a-focused-correctness-closeout-2026-12-07.md). Scheduled acquisition untouched, zero provider requests, no LLM inference
 
 ## 1. Data model and migration
 
@@ -141,9 +141,9 @@ After all fixes: backend 964 passed (ruff format/check, mypy clean), frontend 96
 
 ## 7. Remaining review gates
 
-1. Codex review findings resolved on the branch (see above); PR [#25](https://github.com/tristrange/roleradar/pull/25) remains open for final review sign-off.
-2. Owner acceptance of ADR 0008 status change to "implemented".
-3. **Not merged.** No scheduled acquisition started, no provider requests made, no LLM inference added. The seven-day scheduler evaluation remains a separate owner-approved activity.
+1. Codex review findings resolved on the branch (see above); PR [#25](https://github.com/tristrange/roleradar/pull/25) was merged at `97c6961` after review.
+2. Owner acceptance of ADR 0008 status change to "implemented" — recorded in [ADR 0008](../decisions/0008-personal-vacancy-decisions.md).
+3. **Merged at `97c6961`.** No scheduled acquisition started, no provider requests made, no LLM inference added. The seven-day scheduler evaluation remains a separate owner-approved activity. The post-merge focused correctness closeout is recorded separately: [07a-focused-correctness-closeout-2026-12-07.md](07a-focused-correctness-closeout-2026-12-07.md).
 
 ## Appendix A — M07A test inventory (42 tests, all passing)
 

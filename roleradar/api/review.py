@@ -17,12 +17,19 @@ durable state intact. Review reads and writes make zero provider requests.
 Semantics are desired-state: a repeat with the current basis when the state
 already matches succeeds with no write, no timestamp change, no duplicate and
 no fresh undo receipt; a retry of the latest identical committed request
-returns the prior success and receipt while the committed state still matches.
+returns the prior success and receipt while the committed state still matches —
+but only while the receipt is still live (unconsumed, within its ten-minute
+life) and its recorded post-action context (identity, affected set, or the
+captured occurrence association) still matches under the lock, so a changed
+identity or association is never bypassed by a matching displayed state.
 Stale state/identity/invalid transitions answer typed `409`s; unknown targets
 `404`; malformed input a sanitized `422`. Only one recent undo receipt is kept
 in this local API process (ten-minute maximum life, replaced on the next
-committed review change, forgotten on restart) — never in browser storage, the
-URL or the database.
+committed review change, consumed by Undo, forgotten on restart) — never in
+browser storage, the URL or the database. An Undo revalidates the receipt's
+identity, current ownership, consumption state and expiration under the writer
+lock before applying anything, so an interleaved committed change or a
+concurrent duplicate Undo can neither replace nor double-apply it.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ from roleradar.api.schemas import ReviewActionResult
 from roleradar.catalog.decisions import (
     MAX_RECEIPT_LENGTH,
     UNDO_RECEIPT_MAX_AGE_SECONDS,
+    ActionTarget,
     ActionTargetError,
     ResolvedDecision,
     affected_entries,
@@ -161,8 +169,53 @@ class ReviewWriter:
         affected = affected_entries(resolutions, target.vacancy.id)
         return issue_basis(self._key, vacancy_basis_payload(target, affected))
 
-    def issue_decision_basis(self, resolved: ResolvedDecision) -> str:
-        return issue_basis(self._key, decision_basis_payload(resolved))
+    def issue_decision_basis(self, session: Session, resolved: ResolvedDecision) -> str:
+        return issue_basis(self._key, decision_basis_payload(session, resolved))
+
+    # -- retry preconditions (under the writer lock) ---------------------------
+
+    def _live_receipt(self, now: datetime) -> UndoRecord | None:
+        """The held receipt while it is still owned, unconsumed and unexpired.
+        Consumption and the ten-minute life are respected on every path that
+        would hand the receipt out again."""
+        receipt = self._receipt
+        if (
+            receipt is None
+            or receipt.consumed
+            or (now - receipt.created_at).total_seconds() > UNDO_RECEIPT_MAX_AGE_SECONDS
+        ):
+            return None
+        return receipt
+
+    @staticmethod
+    def _vacancy_context_intact(
+        record: UndoRecord, target: ActionTarget, affected: list[list[Any]]
+    ) -> bool:
+        """Whether a vacancy-kind receipt's recorded post-action context still
+        matches the current committed state: the resolved identity (handle,
+        canonical ID, member IDs, action anchor) and the expected affected
+        decision set after the original action."""
+        identity = {
+            "handle": target.handle,
+            "canon": target.vacancy.id,
+            "members": list(target.member_ids),
+            "anchor": target.anchor.id,
+        }
+        return identity == record.identity and affected == record.post_affected
+
+    def _reference_context_intact(self, session: Session, record: UndoRecord) -> bool:
+        """Whether a decision-kind receipt's recorded association context still
+        matches the current catalog: the coarse handle status plus the captured
+        occurrence's current canonical group and member set (a merge, split or
+        retention purge + replan that moved the occurrence changes it even when
+        the handle status alone does not)."""
+        if not record.prior:
+            return False
+        p = record.prior[0]
+        if handle_status(session, record.handle) != record.identity.get("handle_status"):
+            return False
+        current = decision_association_context(session, p["vacancy_id"], p.get("occurrence_id"))
+        return current == record.identity.get("association")
 
     # -- lock ----------------------------------------------------------------
 
@@ -244,25 +297,31 @@ class ReviewWriter:
         # A retry of the latest IDENTICAL committed request returns the prior
         # success and receipt when the committed state still matches the
         # requested desired state — even though the stored basis predates the
-        # change (its affected set no longer matches the current one). A
-        # consumed receipt (its Undo already ran) is never handed out again.
-        is_latest_retry = (
-            request_key == self._last_request_key
-            and self._receipt is not None
-            and not self._receipt.consumed
+        # change (its affected set no longer matches the current one). The
+        # receipt must still be live (unconsumed, unexpired) AND its recorded
+        # post-action context must still match under the lock: a changed
+        # identity, membership, anchor or affected decision set (merge, split,
+        # retention change) is a typed stale, never a cached success.
+        receipt = self._live_receipt(now)
+        is_latest_retry = request_key == self._last_request_key and receipt is not None
+        retry_context_ok = (
+            is_latest_retry
+            and receipt is not None
+            and receipt.action == "vacancy"
+            and self._vacancy_context_intact(receipt, target, affected)
         )
         state_matches = (not affected and state == "unreviewed") or (
             bool(affected) and states == {state}
         )
         if current != payload:
-            if is_latest_retry and state_matches:
+            if retry_context_ok and state_matches and receipt is not None:
                 return (
                     ReviewActionResult(
                         changed=False,
                         target={"kind": "vacancy", "id": job_id},
                         state=state,
                         decision_id=affected[0][0] if affected else None,
-                        undo_receipt=self._receipt_token,
+                        undo_receipt=receipt.token,
                     ),
                     None,
                 )
@@ -284,7 +343,7 @@ class ReviewWriter:
             "members": list(target.member_ids),
             "anchor": target.anchor.id,
         }
-        prior_receipt = self._receipt_token if is_latest_retry else None
+        prior_receipt = self._receipt_token if retry_context_ok else None
         if state == "unreviewed":
             if not affected:
                 # Desired state already matches: no write, no fresh receipt.
@@ -433,20 +492,24 @@ class ReviewWriter:
             # A retry of the latest IDENTICAL committed reference restore: the
             # row was deleted by that very request (e.g. its success response
             # was lost). Return the prior success and its receipt instead of
-            # 404 — but only while that receipt is still unconsumed; after its
-            # Undo ran, the reference was recreated and the stale request must
-            # be rejected so the caller refreshes.
+            # 404 — but only while that receipt is still live (unconsumed,
+            # unexpired) AND its recorded association context still matches the
+            # current catalog under the lock. After its Undo ran, or after a
+            # merge/split/retention change moved the captured occurrence, the
+            # stale request is rejected so the caller refreshes.
+            receipt = self._live_receipt(now)
             if (
                 request_key == self._last_request_key
-                and self._receipt is not None
-                and not self._receipt.consumed
+                and receipt is not None
+                and receipt.action == "decision"
+                and self._reference_context_intact(session, receipt)
             ):
                 return (
                     ReviewActionResult(
                         changed=False,
                         target={"kind": "decision", "id": decision_id},
                         state="unreviewed",
-                        undo_receipt=self._receipt_token,
+                        undo_receipt=receipt.token,
                     ),
                     None,
                 )
@@ -459,7 +522,7 @@ class ReviewWriter:
                 "invalid_transition",
                 "this action cannot clear a resolved group; use the vacancy restore action",
             )
-        current = decision_basis_payload(match)
+        current = decision_basis_payload(session, match)
         if current != payload:
             raise ReviewError(
                 409,
@@ -504,36 +567,40 @@ class ReviewWriter:
     def undo(self, receipt: str) -> ReviewActionResult:
         if not isinstance(receipt, str) or not receipt or len(receipt) > MAX_RECEIPT_LENGTH:
             raise ReviewError(422, "invalid_request", "the undo receipt is malformed")
-        record = (
-            self._receipt
-            if (self._receipt is not None and self._receipt_token == receipt)
-            else None
-        )
-        if record is None:
-            raise ReviewError(
-                409,
-                "unknown_receipt",
-                "no undo receipt is held (it expired, was replaced by a newer change, or the "
-                "process restarted); durable Restore stays available in the Saved/Dismissed views",
-            )
-        if record.consumed:
-            # A repeated successful undo has no further effect.
-            return ReviewActionResult(
-                changed=False,
-                target={"kind": record.action, "id": record.decision_id or record.handle},
-                state="unreviewed",
-                undo_receipt=None,
-            )
-        now = self._now()
-        if (now - record.created_at).total_seconds() > UNDO_RECEIPT_MAX_AGE_SECONDS:
-            raise ReviewError(
-                409,
-                "receipt_expired",
-                "the undo receipt has exceeded its ten-minute life; use Restore in the "
-                "Saved/Dismissed views",
-            )
         lock = self._acquire()
         try:
+            # The receipt is revalidated UNDER the lock: an interleaved
+            # committed review change may have replaced it, or a concurrent
+            # duplicate Undo consumed it, since this request arrived.
+            now = self._now()
+            record = (
+                self._receipt
+                if (self._receipt is not None and self._receipt_token == receipt)
+                else None
+            )
+            if record is None:
+                raise ReviewError(
+                    409,
+                    "unknown_receipt",
+                    "no undo receipt is held (it expired, was replaced by a newer change, or the "
+                    "process restarted); durable Restore stays available in the "
+                    "Saved/Dismissed views",
+                )
+            if record.consumed:
+                # A repeated successful undo has no further effect.
+                return ReviewActionResult(
+                    changed=False,
+                    target={"kind": record.action, "id": record.decision_id or record.handle},
+                    state="unreviewed",
+                    undo_receipt=None,
+                )
+            if (now - record.created_at).total_seconds() > UNDO_RECEIPT_MAX_AGE_SECONDS:
+                raise ReviewError(
+                    409,
+                    "receipt_expired",
+                    "the undo receipt has exceeded its ten-minute life; use Restore in the "
+                    "Saved/Dismissed views",
+                )
             session = self._factory()
             try:
                 session.begin()
