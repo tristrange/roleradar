@@ -31,12 +31,16 @@ export function ReviewActions({
     setOpen(false);
   };
 
+  // The panel is a SIBLING of the .review-actions box (both children of the
+  // wrapping row container), so its flex-basis:100% resolves against the row
+  // width — never against its own content (no horizontal overflow at 320px).
   return (
+    <>
     <div className={`review-actions review-actions-${variant}`}>
-      {state === "saved" && !open && (
+      {state === "saved" && !open && variant !== "detail" && (
         <span className="badge badge-ok review-state-label">Saved</span>
       )}
-      {state === "conflict" && (
+      {state === "conflict" && variant !== "detail" && (
         <span className="badge badge-warn review-state-label">Needs review</span>
       )}
       <button
@@ -50,7 +54,8 @@ export function ReviewActions({
       >
         Review actions
       </button>
-      {open && (
+    </div>
+    {open && (
         <div className="review-panel" id={`review-panel-${job.id}`} role="group" aria-label={`Review actions for ${rowLabel}`}>
           {state === "unreviewed" || state === null ? (
             <>
@@ -73,6 +78,6 @@ export function ReviewActions({
           </p>
         </div>
       )}
-    </div>
+    </>
   );
 }
