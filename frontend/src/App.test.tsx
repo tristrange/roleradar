@@ -168,7 +168,7 @@ let liveSearchScript:
 // M06A.1 synthetic transient assessments attached to live rows (mirror the
 // API shape; never persisted).
 const LIVE_RELEVANCE_LOOKUP = {
-  rules_version: "m06a.7-2026-12-05",
+  rules_version: "m06a.8-2026-12-06",
   profile_version: 1,
   profile_source: "file",
   order: "relevance",
@@ -1115,7 +1115,7 @@ describe("M04E live lookup (Live search destination)", () => {
   it("M06A.1: sorts and filters live rows in place (returned/relevance, in-my-area) with zero extra calls", async () => {
     const { calls } = await renderOnLive();
     const rel = (sortKey: number[], geoValue: string, geoRank: number) => ({
-      rules_version: "m06a.7-2026-12-05",
+      rules_version: "m06a.8-2026-12-06",
       profile_version: 1,
       profile_source: "file",
       order: "relevance",
@@ -2240,7 +2240,7 @@ describe("M05D live workspace presentation", () => {
   it("distinguishes locally filtered rows from returned rows with zero extra requests", async () => {
     const { calls } = await renderOnLive();
     const rel = (ordinal: number) => ({
-      rules_version: "m06a.7-2026-12-05",
+      rules_version: "m06a.8-2026-12-06",
       profile_version: 1,
       profile_source: "file",
       order: "relevance",

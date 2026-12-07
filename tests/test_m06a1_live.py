@@ -320,7 +320,7 @@ def test_lookup_attaches_ordinal_and_transient_relevance(engine, session_factory
         rel = item["relevance"]
         assert rel is not None and rel["scope"] == "live"
         assert rel["sort_key"][-1] == i
-        assert rel["rules_version"] == "m06a.7-2026-12-05"
+        assert rel["rules_version"] == "m06a.8-2026-12-06"
     # Evidence names the provider field behind each claim.
     senior = items[0]
     assert dims(senior)["occupation"]["value"] == "software"

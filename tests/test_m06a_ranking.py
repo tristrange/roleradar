@@ -107,7 +107,9 @@ def item(
         ("Backend Engineer", RoleFamily.SOFTWARE),
         ("Softwareudvikler", RoleFamily.SOFTWARE),
         ("Backendudvikler", RoleFamily.SOFTWARE),
-        ("Udvikler", RoleFamily.SOFTWARE),
+        # m06a.8: a BARE "udvikler" with no supported technical context
+        # abstains instead of claiming the software family.
+        ("Udvikler", RoleFamily.UNKNOWN),
         ("AI Engineer", RoleFamily.AI_ML),
         ("Machine Learning Engineer", RoleFamily.AI_ML),
         ("LLM Engineer", RoleFamily.AI_ML),
@@ -143,10 +145,12 @@ def item(
         # Abstain when nothing is supported.
         ("Konsulent AI", RoleFamily.UNKNOWN),
         ("Mystery Role", RoleFamily.UNKNOWN),
-        # A graduate engineering role stays in its engineering family; the
-        # graduate marker is seniority evidence, not the family.
+        # A graduate engineering role with positive software evidence stays
+        # software; the graduate marker is seniority evidence, not the family.
         ("Graduate Software Engineer", RoleFamily.SOFTWARE),
-        ("Nyuddannet udvikler", RoleFamily.SOFTWARE),
+        # A bare "udvikler" without technical context abstains on the role
+        # word and falls through to the graduate marker -> adjacent.
+        ("Nyuddannet udvikler", RoleFamily.ADJACENT),
     ],
 )
 def test_occupation_classification_bilingual_and_negatives(title: str, family: RoleFamily) -> None:
