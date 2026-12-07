@@ -425,6 +425,20 @@ class ReviewWriter:
         restricted = restricted_sources(session, self._sources)
         decision = session.get(VacancyDecision, decision_id)
         if decision is None:
+            # A retry of the latest IDENTICAL committed reference restore: the
+            # row was deleted by that very request (e.g. its success response
+            # was lost). Return the prior success and its receipt instead of
+            # 404, while the receipt is still held.
+            if request_key == self._last_request_key and self._receipt is not None:
+                return (
+                    ReviewActionResult(
+                        changed=False,
+                        target={"kind": "decision", "id": decision_id},
+                        state="unreviewed",
+                        undo_receipt=self._receipt_token,
+                    ),
+                    None,
+                )
             raise ReviewError(404, "unknown_target", f"unknown decision: {decision_id}")
         resolved = resolve_all(session, now, restricted)
         match = next((r for r in resolved if r.decision.id == decision_id), None)

@@ -488,6 +488,18 @@ describe("M07A review-action review fixes (Codex findings)", () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  it("moves keyboard focus to the results heading after a successful Review-row restore", async () => {
+    installMockApi({ withReference: true });
+    renderAppAt("/?dest=review");
+    const restore = await screen.findByRole("button", { name: /Restore decision 900/ });
+    restore.focus();
+    await userEvent.click(restore);
+    // The row is removed by the committed restore; focus must not fall to <body>.
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Restore decision 900/ })).toBeNull());
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement?.classList.contains("results-heading")).toBe(true);
+  });
+
   it("releases the Review row's pending state after a rejected restore so it can be retried", async () => {
     installMockApi({ withReference: true, failNextWrite: true });
     renderAppAt("/?dest=review");

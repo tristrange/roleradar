@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { fetchReview } from "../api";
 import { availabilityClass, availabilityLabel, formatDateTime, workModeLabel } from "../format";
@@ -230,6 +230,9 @@ export function ReviewView({
   // flight; a known failure restores it (the refetch after commit is the
   // authoritative list — never a client-side total).
   const markPending = (key: string) => setHiddenKeys((prev) => new Set(prev).add(key));
+  // A successful Restore unmounts the focused row on refetch; focus is then
+  // recovered to the results heading (also covers the last row/page going away).
+  const focusAfterActRef = useRef(false);
   // A failed (or superseded) action must release its pending key, otherwise
   // the row's Restore stays disabled and a retry is impossible.
   const unmarkPending = (key: string) =>
@@ -261,7 +264,13 @@ export function ReviewView({
       const next = new Set([...prev].filter((k) => present.has(k)));
       return next.size === prev.size ? prev : next;
     });
-  }, [review.data]);
+    // The acted-on row was removed by a committed action: if focus fell to the
+    // body, move it to the results heading so keyboard users keep context.
+    if (focusAfterActRef.current) {
+      focusAfterActRef.current = false;
+      if (document.activeElement === document.body) resultsHeadingRef.current?.focus();
+    }
+  }, [review.data, resultsHeadingRef]);
 
   const data = review.data;
   return (
@@ -324,7 +333,10 @@ export function ReviewView({
                   row={row}
                   reviewFx={reviewFx}
                   hidden={hiddenKeys.has(key)}
-                  onActStart={() => markPending(key)}
+                  onActStart={() => {
+                    markPending(key);
+                    focusAfterActRef.current = true;
+                  }}
                   onActEnd={() => unmarkPending(key)}
                   onSelect={(id) => update({ job: String(id) })}
                 />

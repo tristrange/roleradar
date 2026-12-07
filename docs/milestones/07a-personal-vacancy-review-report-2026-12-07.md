@@ -58,11 +58,11 @@ uv run mypy                  # Success: no issues found in 51 source files
 IGNORES=(--ignore="tests/test_m03c_availability 2.py" --ignore="tests/test_m03c_failures 2.py" \
          --ignore="tests/test_m03c_ops 2.py" --ignore="tests/test_m03c_report 2.py")
 uv run pytest -p no:cacheprovider "${IGNORES[@]}"
-# → 963 passed, 32 warnings in 34.34s  (41 new M07A tests, listed in Appendix A)
+# → 964 passed, 32 warnings in 29.72s  (42 new M07A tests, listed in Appendix A)
 cd frontend
 npx tsc --noEmit -p tsconfig.json   # only pre-existing errors in untracked "src/App.test 2.tsx"
 npx vitest run --exclude '**/App.test 2.tsx' --exclude '**/node_modules/**'
-# → 94 passed (82 existing + 12 Review tests)
+# → 95 passed (82 existing + 13 Review tests)
 npm run build               # ✓ built (index-mFkGyGn8.js, 305.45 kB)
 ```
 
@@ -130,7 +130,14 @@ Codex re-reviewed `c79b87a` and raised two further P2s, also fixed:
 | A stale/invalid-basis 409 never triggered a refetch, so retrying repeated the same 409 indefinitely | `reviewActions.ts` calls `bump()` on any 409 `ApiError` (act and undo), refreshing the issued bases; test: stale-409 → refetch → retry succeeds with the fresh basis |
 | Collapsing the detail disclosure unmounted the focused action button and the post-mutation refetch could drop focus to `<body>`, outside the dialog's trap | `ReviewActions` moves focus to the surviving toggle on collapse (detail variant), and `JobDetail` restores focus to the review toggle after the reconciliation refetch (waiting for the refetched job so the toggle exists); test asserts focus is the toggle inside the dialog |
 
-After all fixes: backend 963 passed (ruff format/check, mypy clean), frontend 94 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
+A third Codex pass raised two more P2s, also fixed:
+
+| Finding | Resolution |
+| --- | --- |
+| A committed reference restore whose response was lost returned 404 on an identical retry instead of the prior success + receipt | `_apply_decision` recognizes a retry of the latest identical committed request (`request_key` match with a held receipt) and returns the prior success with the receipt; test `test_reference_restore_retry_after_lost_response_returns_prior_receipt` covers retry + Undo |
+| A successful Restore in the Review list unmounted the focused row and dropped focus to `<body>` | `ReviewView` recovers focus to the results heading after list reconciliation when focus fell to the body; test asserts focus lands on the heading after the row is removed |
+
+After all fixes: backend 964 passed (ruff format/check, mypy clean), frontend 95 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript). The stale untracked `" 2"` duplicate files that were briefly committed by accident are removed from the branch again and excluded locally via `.git/info/exclude`; they remain untracked on disk exactly as on main.
 
 ## 7. Remaining review gates
 
@@ -138,10 +145,10 @@ After all fixes: backend 963 passed (ruff format/check, mypy clean), frontend 94
 2. Owner acceptance of ADR 0008 status change to "implemented".
 3. **Not merged.** No scheduled acquisition started, no provider requests made, no LLM inference added. The seven-day scheduler evaluation remains a separate owner-approved activity.
 
-## Appendix A — M07A test inventory (41 tests, all passing)
+## Appendix A — M07A test inventory (42 tests, all passing)
 
 - `tests/test_m07a_review.py` (15): row state/basis, save from row+detail keeping discovery position, dismiss hiding from both discovery modes, restore + undo of save/dismiss, idempotent repeats and identical-retry receipts, undo never overwrites a newer decision, receipt expiry, stable counts/pagination, dismissal on page boundary, origin/loopback/size/body guard rejections, no-store + forgery rejection, zero provider requests + no live persistence, live-ordinal targeting blocked.
 - `tests/test_m07a_identity.py` (9): merges (both handle orders, agreeing decisions, saved+dismissed conflict), split with conflict, alias action/anchor capture, ambiguous alias block, anchor never replaced, purged anchor detach + purge pointer clear, content-free reference rendering.
-- `tests/test_m07a_lifecycle.py` (9): availability labels on review rows, writer-lock 503 with working reads, no ingestion-run side effects, full rollback on failure, stale rejection on interleaved merge, persistence across restart with forgotten receipts, stale undo after identity change, decision-kind undo stale after the captured occurrence moves groups, decision-kind undo control with unchanged association.
+- `tests/test_m07a_lifecycle.py` (10): availability labels on review rows, writer-lock 503 with working reads, no ingestion-run side effects, full rollback on failure, stale rejection on interleaved merge, persistence across restart with forgotten receipts, stale undo after identity change, decision-kind undo stale after the captured occurrence moves groups, decision-kind undo control with unchanged association, reference-restore retry after a lost response returns the prior receipt.
 - `tests/test_m07a_ops.py` (5): loopback bind validation, lawful claims after partial erasure, linkless/stale rows stay reviewable, counts/now/page fields, no provider content in decision rows.
 - `tests/test_migration_m07a.py` (3): clean upgrade to head twice + table shape, upgrade from `0007` preserving the catalog, consistent backup restored into an isolated DB preserving decisions.

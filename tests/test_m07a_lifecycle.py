@@ -426,3 +426,41 @@ def test_decision_undo_with_unchanged_association_still_works(
     assert u.status_code == 200, u.text
     rows = decisions(session_factory)
     assert len(rows) == 1 and rows[0].state == "saved" and rows[0].vacancy_id == ids["fh-1"]
+
+
+def test_reference_restore_retry_after_lost_response_returns_prior_receipt(
+    client: TestClient, session_factory: sessionmaker, seeded
+) -> None:
+    """A committed reference restore whose success response was lost must be
+    recognized on an identical retry: return the prior success and receipt
+    (not 404 unknown_target), and the receipt stays usable for Undo."""
+    ids = seeded
+    put_vacancy(client, ids["fh-1"], "saved", get_basis(client, ids["fh-1"]))
+    with session_factory() as session:
+        occ1 = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-1")
+        ).scalar_one()
+        group_b = session.execute(
+            select(SourceOccurrence.vacancy_id).where(SourceOccurrence.external_id == "jc-1")
+        ).scalar_one()
+        occ1.vacancy_id = group_b
+        session.get(Vacancy, group_b).state = VacancyState.CONTENT_FREE
+        session.commit()
+    review = client.get("/review", params={"tab": "saved"}).json()
+    item = review["items"][0]
+    assert item["kind"] == "reference" and item["basis"]
+    body = {"state": "unreviewed", "basis": item["basis"]}
+    hdrs = {"Origin": LOOPBACK_ORIGIN}
+    first = client.put(f"/review/decisions/{item['decision_id']}", json=body, headers=hdrs)
+    assert first.status_code == 200 and first.json()["changed"] is True
+    receipt = first.json()["undo_receipt"]
+    assert decisions(session_factory) == []
+    retry = client.put(f"/review/decisions/{item['decision_id']}", json=body, headers=hdrs)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["changed"] is False
+    assert retry.json()["undo_receipt"] == receipt
+    assert decisions(session_factory) == []
+    u = undo(client, receipt)
+    assert u.status_code == 200, u.text
+    rows = decisions(session_factory)
+    assert len(rows) == 1 and rows[0].state == "saved"
