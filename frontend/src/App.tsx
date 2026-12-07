@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { fetchJob } from "./api";
 import { useAppearance } from "./appearance";
 import { useBrowseOrder } from "./browseOrder";
@@ -6,8 +6,18 @@ import { DiscoveryView } from "./components/DiscoveryView";
 import { JobDetail } from "./components/JobDetail";
 import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
+import { ReviewView } from "./components/ReviewView";
 import { useFetch, useQueryState } from "./hooks";
-import type { AvailabilityMode, Destination, DiscoveryAge, Order, View, WorkMode } from "./types";
+import { useReviewActions } from "./reviewActions";
+import type {
+  AvailabilityMode,
+  Destination,
+  DiscoveryAge,
+  Order,
+  ReviewTab,
+  View,
+  WorkMode,
+} from "./types";
 
 const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
   { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
@@ -16,7 +26,16 @@ const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
     label: "For You",
     hint: "Combined scope in deterministic relevance order (your private profile, read-time only)",
   },
-  { id: "live", label: "Live search", hint: "explicit, transient provider lookups — nothing is saved" },
+  {
+    id: "review",
+    label: "Review",
+    hint: "your saved, dismissed and conflicting vacancies (personal decisions, ADR 0008)",
+  },
+  {
+    id: "live",
+    label: "Live search",
+    hint: "explicit, transient provider lookups — nothing is saved",
+  },
   {
     id: "ops",
     label: "Operations",
@@ -25,7 +44,7 @@ const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
 ];
 
 function parseDest(raw: string | null): Destination {
-  return raw === "foryou" || raw === "live" || raw === "ops" ? raw : "browse";
+  return raw === "foryou" || raw === "review" || raw === "live" || raw === "ops" ? raw : "browse";
 }
 
 function parseView(raw: string | null, dest: Destination): View {
@@ -33,6 +52,11 @@ function parseView(raw: string | null, dest: Destination): View {
   // M05B: For You is initially scoped to Combined; Browse keeps the bare-URL
   // All view. An explicit view value always overrides the destination default.
   return dest === "foryou" ? "combined" : "all";
+}
+
+// M07A: the bounded Review tab parameter (Saved is the default when absent).
+function parseTab(raw: string | null): ReviewTab {
+  return raw === "dismissed" || raw === "conflicts" ? raw : "saved";
 }
 
 // `as const` so the literal unions are the single source of truth for the
@@ -70,6 +94,11 @@ export default function App() {
   const [appearance, setAppearance] = useAppearance();
   const [browsePref, setBrowsePref, resetBrowsePref] = useBrowseOrder();
   const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  // M07A: one refetch nonce for list/detail/Review counts after a committed
+  // review change or undo; review actions themselves never touch the URL or
+  // browser history.
+  const [reviewNonce, setReviewNonce] = useState(0);
+  const reviewFx = useReviewActions(() => setReviewNonce((n) => n + 1));
 
   const dest = parseDest(params.get("dest"));
   const view = parseView(params.get("view"), dest);
@@ -88,14 +117,22 @@ export default function App() {
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
   const availability: AvailabilityMode = params.get("inspect") === "1" ? "inspect" : "discoverable";
   const order = parseOrder(params.get("order"), dest, browsePref);
+  const reviewTab = parseTab(params.get("tab"));
   const jobParam = params.get("job");
   const jobId = jobParam !== null && /^\d+$/.test(jobParam) ? Number(jobParam) : null;
 
   // M05A: the detail opened from a list row uses presentation=list, carrying
   // the originating order and availability so list and detail agree.
+  // M07A: a detail opened from the Review destination uses the inspection
+  // presentation.
   const detail = useFetch(
-    () => (jobId === null ? Promise.resolve(null) : fetchJob(jobId, order, availability, "list")),
-    [jobId, order, availability],
+    () =>
+      jobId === null
+        ? Promise.resolve(null)
+        : dest === "review"
+          ? fetchJob(jobId, order, "inspect", "inspect")
+          : fetchJob(jobId, order, availability, "list"),
+    [jobId, order, availability, dest, reviewNonce],
   );
 
   const hrefFor = (d: Destination): string => {
@@ -197,6 +234,19 @@ export default function App() {
           replace={replace}
           navNonce={navNonce}
           resultsHeadingRef={resultsHeadingRef}
+          reviewFx={reviewFx}
+          reviewNonce={reviewNonce}
+        />
+      )}
+      {dest === "review" && (
+        <ReviewView
+          tab={reviewTab}
+          page={page}
+          update={update}
+          replace={replace}
+          reviewFx={reviewFx}
+          reviewNonce={reviewNonce}
+          resultsHeadingRef={resultsHeadingRef}
         />
       )}
       {dest === "live" && <LiveView params={params} />}
@@ -212,6 +262,35 @@ export default function App() {
 
       </div>
 
+      {/* M07A: committed review changes are announced without moving focus,
+          and Undo stays reachable (in the page, or inside the open detail
+          dialog) while the receipt lives in this page session. */}
+      <div className="sr-only" aria-live="polite" role="status">
+        {reviewFx.announce}
+      </div>
+      {reviewFx.error && jobId === null && (
+        <div className="undo-bar" role="alert">
+          <span>{reviewFx.error}</span>
+          <button type="button" className="tab" onClick={reviewFx.clearError}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {reviewFx.undo && jobId === null && (
+        <div className="undo-bar">
+          <span>{reviewFx.undo.label}.</span>
+          <button
+            type="button"
+            className="tab undo-btn"
+            onClick={() => void reviewFx.undoNow()}
+            disabled={reviewFx.pending}
+            aria-label={`Undo ${reviewFx.undo.label}`}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
       {jobId !== null && (
         <JobDetail
           jobId={jobId}
@@ -219,6 +298,7 @@ export default function App() {
           onClose={() => update({ job: null })}
           onInspect={() => update({ inspect: "1" })}
           fallbackFocus={resultsHeadingRef}
+          reviewFx={reviewFx}
         />
       )}
     </>

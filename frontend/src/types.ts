@@ -11,8 +11,9 @@ export type AvailabilityMode = "discoverable" | "inspect";
 // order; "relevance" is the deterministic read-time relevance order.
 export type Order = "newest" | "relevance";
 // M05B destinations. Browse is the bare URL (no `dest` param); the others are
-// explicit `dest` query values on the same root.
-export type Destination = "browse" | "foryou" | "live" | "ops";
+// explicit `dest` query values on the same root. M07A adds Review
+// (`dest=review`, with a bounded `tab` parameter).
+export type Destination = "browse" | "foryou" | "review" | "live" | "ops";
 // M05B appearance preference: the only value stored in the browser.
 export type Appearance = "system" | "light" | "dark";
 
@@ -153,6 +154,10 @@ export interface Job {
   availability: Availability | null;
   // M06A read-time relevance explanation (present only with order=relevance).
   relevance: Relevance | null;
+  // M07A: personal review state of this row's resolved group, and the opaque
+  // server-issued action basis on retained rows that can take a decision.
+  personal_state: PersonalState | null;
+  action_basis: string | null;
 }
 
 export interface JobList {
@@ -381,4 +386,74 @@ export interface LiveSearchResult {
   dispatched: boolean;
   // How a recorded provider embargo was persisted — see LiveLookupResult.
   embargo_persistence: "durable" | "recovery_marker" | "unresolved" | null;
+}
+
+// --- M07A personal vacancy review (ADR 0008) --------------------------------
+// Mirror of the /review API (roleradar/api/schemas.py). `personal_state` and
+// `action_basis` ride on every /jobs row; decisions are changed only through
+// the /review mutation endpoints with the server-issued basis.
+
+export type ReviewTab = "saved" | "dismissed" | "conflicts";
+export type PersonalState = "unreviewed" | "saved" | "dismissed" | "conflict";
+
+export interface ReviewCounts {
+  saved: number;
+  dismissed: number;
+  conflicts: number;
+}
+
+export interface ReviewConflict {
+  states: string[];
+  decided_at: string[];
+}
+
+export interface ReviewPersonal {
+  state: string; // "saved" | "dismissed" | "conflict"
+  decision_ids: number[];
+  decided_at: string;
+  conflict: ReviewConflict | null;
+  basis: string | null;
+}
+
+export interface ReviewReference {
+  vacancy_id: number;
+  resolution: string; // "Details unavailable" | "Reference needs review" | "Awaiting retention cleanup"
+  reason: string;
+}
+
+export interface ReviewVacancyRow {
+  kind: "vacancy";
+  job: Job;
+  personal: ReviewPersonal;
+}
+
+export interface ReviewReferenceRow {
+  kind: "reference";
+  decision_id: number;
+  state: string; // "saved" | "dismissed"
+  decided_at: string;
+  reference: ReviewReference;
+  basis: string;
+}
+
+export type ReviewRow = ReviewVacancyRow | ReviewReferenceRow;
+
+export interface ReviewList {
+  items: ReviewRow[];
+  tab: ReviewTab;
+  limit: number;
+  offset: number;
+  total: number;
+  counts: ReviewCounts;
+  now: string;
+}
+
+export interface ReviewActionResult {
+  ok: boolean;
+  changed: boolean;
+  target: { kind: string; id: number };
+  state: string;
+  decision_id: number | null;
+  decided_at: string | null;
+  undo_receipt: string | null;
 }

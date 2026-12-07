@@ -218,6 +218,12 @@ export function LiveResultSet({
             <> · {search.pages_fetched} page{search.pages_fetched === 1 ? "" : "s"} fetched</>
           )}
         </p>
+        {/* M07A: live (mode C) results are transient and carry no review
+            action — save/dismiss exist only for catalog vacancies. Shown
+            once per result set, near the header. */}
+        <p className="live-meta live-note">
+          Live results are temporary. Save and dismiss are available for vacancies in your catalog.
+        </p>
         <button type="button" className="tab" onClick={onClear}>
           Clear live results
         </button>

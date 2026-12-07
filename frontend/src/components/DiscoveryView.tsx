@@ -2,12 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import type { RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
 import { useFetch } from "../hooks";
+import type { ReviewFx } from "../reviewActions";
 import type {
   AvailabilityMode,
   DenmarkEligibility,
   DiscoveryAge,
   EmploymentSignal,
+  Job,
   Order,
+  PersonalState,
   RoleFamily,
   SenioritySignal,
   View,
@@ -124,6 +127,8 @@ export function DiscoveryView({
   replace,
   navNonce,
   resultsHeadingRef,
+  reviewFx,
+  reviewNonce,
 }: {
   dest: "browse" | "foryou";
   view: View;
@@ -147,6 +152,9 @@ export function DiscoveryView({
   replace: (updates: Record<string, string | null>) => void;
   navNonce: number;
   resultsHeadingRef: RefObject<HTMLHeadingElement | null>;
+  // M07A: personal review actions shared with the detail dialog and Review.
+  reviewFx: ReviewFx;
+  reviewNonce: number;
 }) {
   // Local search-box state. The URL `q` is the source of truth: browser
   // back/forward mirrors it back into the input, and a debounced timer pushes
@@ -190,7 +198,11 @@ export function DiscoveryView({
     }),
     [view, q, source, mode, eligibility, family, seniority, employment, age, offset, availability, order],
   );
-  const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery]);
+  const jobs = useFetch(() => fetchJobs(jobsQuery), [jobsQuery, reviewNonce]);
+  // M07A: optimistic pending overlay per row (personal state override while a
+  // mutation is in flight; a dismissal hides the row optimistically and a
+  // known failure restores it at its prior position).
+  const [overlay, setOverlay] = useState<Record<number, PersonalState>>({});
   // The summary endpoint supplies the browse source names and the
   // municipality list; it is NOT an operational-diagnostics endpoint.
   const summary = useFetch(fetchSummary, []);
@@ -315,6 +327,47 @@ export function DiscoveryView({
     // The result query changes, so pagination and selection reset as usual.
     replace({ mode: "remote", page: null, job: null });
   }, [eligibilityNeedsRemote, mode, replace]);
+  // M07A: perform a review action on a row with a small optimistic pending
+  // update. The server refetch after commit is authoritative; focus moves to
+  // the next surviving row (or the results heading) when the focused row
+  // disappears.
+  const handleReviewAction = (job: Job, state: "saved" | "dismissed" | "unreviewed") => {
+    const basis = job.action_basis;
+    if (!basis) return;
+    const rowEl = document.getElementById(`job-row-${job.id}`)?.closest(".job-row") ?? null;
+    const focusedRow = rowEl !== null && rowEl.contains(document.activeElement);
+    const label = job.title ?? `vacancy #${job.id}`;
+    setOverlay((prev) => ({ ...prev, [job.id]: state }));
+    void reviewFx
+      .act({ kind: "vacancy", id: job.id, state, basis }, { label })
+      .then((result) => {
+        if (result === null) {
+          // Known failure: restore the row at its prior position.
+          setOverlay((prev) => {
+            const next = { ...prev };
+            delete next[job.id];
+            return next;
+          });
+        } else {
+          setOverlay((prev) => {
+            const next = { ...prev };
+            delete next[job.id];
+            return next;
+          });
+          if (focusedRow && state === "dismissed") {
+            // The focused row disappeared optimistically: move focus to the
+            // next surviving row's title or the results heading.
+            requestAnimationFrame(() => {
+              const rows = Array.from(document.querySelectorAll<HTMLButtonElement>(".job-list .job-title"));
+              const next = rows.find((b) => b.id !== `job-row-${job.id}`);
+              if (next && document.contains(next)) next.focus();
+              else resultsHeadingRef.current?.focus();
+            });
+          }
+        }
+      });
+  };
+
   const setPage = (p: number) => {
     update({ page: p <= 1 ? null : String(p) });
     // Move focus to the results heading after an explicit page change —
@@ -548,7 +601,16 @@ export function DiscoveryView({
       )}
       {!jobs.loading && !jobs.error && jobs.data && jobs.data.items.length > 0 && (
         <>
-          <JobList jobs={jobs.data.items} onSelect={(id) => update({ job: String(id) })} />
+          <JobList
+            jobs={jobs.data.items
+              .map((item) =>
+                overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item,
+              )
+              .filter((item) => overlay[item.id] !== "dismissed")}
+            onSelect={(id) => update({ job: String(id) })}
+            onReviewAction={handleReviewAction}
+            pendingReview={reviewFx.pending}
+          />
           <Pagination
             total={jobs.data.total}
             limit={jobs.data.limit}

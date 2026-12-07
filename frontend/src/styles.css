@@ -1184,3 +1184,225 @@ table.sources-table tbody tr:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* --- M07A personal vacancy review (ADR 0008) ------------------------------ */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Row layout: the title stays the main entry to detail; one compact
+   "Review actions" button sits next to it. */
+.job-title-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.job-title-row .job-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.review-toggle {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.review-toggle:hover {
+  border-color: var(--accent);
+}
+
+.review-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.review-state-label {
+  flex-shrink: 0;
+}
+
+.review-panel {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.review-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.review-btn:hover {
+  text-decoration: underline;
+}
+
+.review-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.review-btn-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.review-hint {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.review-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+}
+
+.review-row-pending {
+  opacity: 0.55;
+}
+
+.review-reference-title {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.tab-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--unknown-bg);
+  color: var(--unknown-text);
+  font-size: 12px;
+}
+
+.tab-active .tab-count {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Undo bar: a reachable control for the last committed change, kept for the
+   current page session (never in the URL/history/storage). */
+.undo-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px auto 0;
+  max-width: 640px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+
+.undo-btn {
+  margin-left: auto;
+  min-height: 40px;
+}
+
+.undo-bar-modal {
+  position: static;
+  box-shadow: none;
+  max-width: none;
+  margin-top: 10px;
+}
+
+.detail-review {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.detail-review h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.detail-review-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-note {
+  margin-top: 2px;
+}
+
+/* Narrow screens (down to 320 CSS px): everything stacks, no horizontal
+   scrolling, touch targets stay >= 44px. */
+@media (max-width: 420px) {
+  .job-title-row {
+    gap: 2px 6px;
+  }
+
+  .review-actions {
+    margin-left: auto;
+  }
+
+  .review-panel {
+    gap: 6px;
+  }
+
+  .review-btn,
+  .review-toggle {
+    flex: 1 1 auto;
+  }
+
+  .undo-bar {
+    flex-wrap: wrap;
+  }
+
+  .undo-btn {
+    margin-left: 0;
+  }
+}

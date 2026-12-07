@@ -14,6 +14,8 @@ import {
   workplaceLabel,
 } from "../format";
 import type { Job, Occurrence } from "../types";
+import type { ReviewFx } from "../reviewActions";
+import { ReviewActions } from "./ReviewActions";
 import { ErrorBox, Loading } from "./Status";
 
 /** Collect distinct supported action URLs across the presented occurrences.
@@ -167,6 +169,7 @@ export function JobDetail({
   onClose,
   onInspect,
   fallbackFocus,
+  reviewFx,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
@@ -177,6 +180,9 @@ export function JobDetail({
   // Results heading: focus fallback when the detail was opened from a direct
   // link (no originating row button exists).
   fallbackFocus?: RefObject<HTMLElement | null>;
+  // M07A: personal review actions + Undo, kept inside the dialog's focus trap
+  // while it is open.
+  reviewFx?: ReviewFx;
 }) {
   const { data: job, error, loading, reload } = state;
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -284,6 +290,55 @@ export function JobDetail({
         {job && (
           <div className="detail-body">
             <ActionLinks job={job} />
+            {reviewFx && job.action_basis && (
+              <section className="detail-review" aria-labelledby="detail-review-h">
+                <h3 id="detail-review-h">Review</h3>
+                <div className="detail-review-row">
+                  <span className={`badge ${job.personal_state === "saved" ? "badge-ok" : job.personal_state === "conflict" ? "badge-warn" : job.personal_state === "dismissed" ? "badge-unknown" : "badge-unknown"}`}>
+                    {job.personal_state === "saved"
+                      ? "Saved"
+                      : job.personal_state === "dismissed"
+                        ? "Dismissed"
+                        : job.personal_state === "conflict"
+                          ? "Needs review (conflicting decisions)"
+                          : "Unreviewed"}
+                  </span>
+                  <ReviewActions
+                    job={job}
+                    pending={reviewFx.pending}
+                    variant="detail"
+                    onAct={(next) =>
+                      void reviewFx.act(
+                        { kind: "vacancy", id: job.id, state: next, basis: job.action_basis ?? "" },
+                        { label: job.title ?? `vacancy #${job.id}` },
+                      )
+                    }
+                  />
+                </div>
+                {reviewFx.undo && (
+                  <div className="undo-bar undo-bar-modal">
+                    <span>{reviewFx.undo.label}.</span>
+                    <button
+                      type="button"
+                      className="tab undo-btn"
+                      onClick={() => void reviewFx.undoNow()}
+                      disabled={reviewFx.pending}
+                      aria-label={`Undo ${reviewFx.undo.label}`}
+                    >
+                      Undo
+                    </button>
+                  </div>
+                )}
+                {reviewFx.error && (
+                  <p className="filter-note" role="alert">
+                    {reviewFx.error}{" "}
+                    <button type="button" className="tab" onClick={reviewFx.clearError}>
+                      Dismiss
+                    </button>
+                  </p>
+                )}
+              </section>
+            )}
             <section aria-labelledby="detail-why">
               <h3 id="detail-why">
                 {job.relevance ? "Why ranked here" : "Why this appears"}
