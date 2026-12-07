@@ -1,0 +1,89 @@
+# Set up private RoleRadar on your Mac and iPhone
+
+This guide describes the proposed M09 deployment. Use it after the relevant implementation is reviewed and you approve each activation. The `ops/host.sh` commands and private app settings below are the proposed interface. Use the released commands once the implementation brief is complete.
+
+## Prepare the Mac
+
+1. Record your current PostgreSQL database, Compose project, named volume, Alembic revision, and previous RoleRadar release. Keep the existing database so saved and dismissed vacancies follow you to the phone. Check that the release's backup and source-use rules cover your actual sources before making a copy.
+2. Prepare the reviewed RoleRadar release. Follow [DEVELOPMENT](DEVELOPMENT.md#run-locally) for locked Python and frontend dependencies and the build. Set the private database and app config outside the checkout. Use a separate disposable PostgreSQL database with synthetic records for the first check. Verify `127.0.0.1:5432` and `127.0.0.1:8000` before enabling Serve. Use the release instructions to inspect and apply any migration explicitly to the intended database.
+3. Enable **Start Docker Desktop when you sign in to your computer** for automatic operation. Install Tailscale on the Mac and iPhone only after approval. Reuse an up-to-date supported Mac client if installed, or use Tailscale's Standalone variant. Use the CLI supplied with that variant. Sign in with your owner account on both devices, and authorize only your personal endpoints. Keep Tailscale connected on the Mac. [Docker Desktop settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/) · [Mac client variants](https://tailscale.com/docs/concepts/macos-variants) · [Tailscale CLI on macOS](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
+4. Check MagicDNS and enable HTTPS certificates for the tailnet. Pick a neutral machine name and record the full `https://<machine>.<tailnet>.ts.net` origin. The hostname becomes public certificate metadata. Use the same exact URL on Mac and phone. [MagicDNS](https://tailscale.com/docs/features/magicdns) · [Tailscale HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)
+
+## Review tailnet access
+
+Use a personal tailnet you administer. Enable device approval and review existing devices, shares, grants, ACLs, and Funnel eligibility before saving the policy. Save the previous version privately. Replace any blanket allowance to this Mac and `tcp:443`, including a default allow-all rule. Grants and ACLs add together. A narrow grant cannot cancel a broader one. Keep other necessary grants scoped to their intended destination or use a dedicated personal tailnet if the existing policy cannot be narrowed safely. [Device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval) · [Grants](https://tailscale.com/docs/reference/syntax/grants) · [Policy tests](https://tailscale.com/docs/reference/syntax/policy-file#tests)
+
+The following synthetic example is a policy fragment. Replace the addresses with the actual Tailscale addresses of your devices. Include exact aliases and equivalent policy tests for both address families when in use, or verify exclusion for the unlisted family. A node replacement can change its addresses. Review the selectors before reauthorizing it. The Mac alias in `src` supports the host owner's use of the same HTTPS origin. Confirm that use in the device check.
+
+```json
+{
+  "hosts": {
+    "rr-mac": "100.64.0.10",
+    "rr-iphone": "100.64.0.11",
+    "rr-unapproved": "100.64.0.12"
+  },
+  "grants": [
+    {"src": ["rr-iphone", "rr-mac"], "dst": ["rr-mac"], "ip": ["tcp:443"]}
+  ],
+  "tests": [
+    {"src": "rr-iphone", "proto": "tcp", "accept": ["rr-mac:443"], "deny": ["rr-mac:8000", "rr-mac:5432"]},
+    {"src": "rr-unapproved", "proto": "tcp", "deny": ["rr-mac:443", "rr-mac:8000", "rr-mac:5432"]}
+  ]
+}
+```
+
+Run the tests and approve the effective device list and policy before routing RoleRadar. Remove any share and Funnel permission affecting RoleRadar, and verify that no router port forwarding or public reverse proxy applies. If you lose a device, revoke it in Tailscale, remove its selectors, and repeat the negative test. If the account is compromised, take the Serve mapping down while you regain control.
+
+## Enable the private origin for a synthetic check
+
+1. In the reviewed release set the app's `tailscale-serve` mode, exact `private_origin` and `tailscale_owner_login`. Prepare the built frontend, disposable database and stub provider transport. Keep the regular scheduler stopped.
+2. Confirm port 443 is available for this mapping. Stop any previous app server and start one instance with the proposed private configuration with the existing CLI from the release directory. The private config file in this example points to the disposable database.
+
+   ```sh
+   uv run --locked python -m roleradar --config /path/to/private-test.toml serve \
+     --host 127.0.0.1 --port 8000 --static-dir frontend/dist
+   ```
+
+    Configure Serve only after you approve the policy and the synthetic verification. Use the Mac's Tailscale CLI for the exact commands below. If offered, confirm the prompt for Serve and HTTPS. [Serve CLI reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+   ```sh
+   tailscale serve --bg --https=443 http://127.0.0.1:8000
+   tailscale serve status --json
+   ```
+
+3. Confirm one private root mapping to `127.0.0.1:8000` and no public mapping. If the status, target or origin differs, turn the mapping off and review it before proceeding.
+
+## Verify private access before using live data
+
+Approve the test window and a disposable catalog. Record the build and client versions, test path, expected result and observed result. Keep full hostnames, login names, addresses, tokens, screenshots with real content and private policy files out of shared reports.
+
+| Test | Expected result |
+| --- | --- |
+| Authorized Mac and iPhone on Wi-Fi | Open the exact HTTPS URL in Safari without a certificate warning. Browse and open a synthetic vacancy. Confirm the iPhone is using the tailnet and that the Mac can use the same origin. |
+| Authorized iPhone on cellular | Turn off Wi-Fi. Leave Tailscale connected, relaunch Safari, and read the same catalog and decision state. Use the exact URL. |
+| Unauthorized access | On cellular, disconnect Tailscale and retry with a fresh navigation. From a tailnet peer outside the grant, try the same origin. Both fail before receiving protected content. With Tailscale off on the local network, verify port 8000 and 5432 are unreachable via the Mac's LAN address. Also check those ports from an authorized tailnet client. Record any unavailable test peer as pending. Do not treat the cellular VPN-off test as proof that the tailnet policy denies a peer. |
+| Proxy behavior | Use the implementation's temporary synthetic header test on the installed Mac version to compare raw socket peer, Host, and Origin with expected values. Check that Safari sends exact Origin on private PUT/POST. Supply synthetic spoofed identity and forwarded values from an approved probe client. Verify Serve replaces identity with the actual login and mismatched Host or Origin fails. Use the automated tests for missing, foreign, or duplicate assertion and Funnel cases. Record only match status or synthetic values. Remove the temporary probe before live use. |
+| Review mutations | Save, dismiss, restore and Undo synthetic decisions over HTTPS from the phone. Confirm one source of truth on desktop after refresh. Try a stale action after a desktop edit and check it does not overwrite the edit. Verify a rejected cross-origin action makes no changes. |
+| Live actions | Perform a board lookup and Careers Denmark search with fixtures. Check explicit submit, cache headers, empty and throttled behavior, navigation and expiry. Confirm only expected accounting changes, and no result or query markers in persistent storage or logs. Confirm denied requests never reach the provider. |
+
+Get owner approval of the source register review and a bounded live smoke before switching to the existing catalog. Repeat the ordinary reads and confirm the same decisions. Use the approved smoke-test budget for one allowlisted board lookup and one bounded Careers Denmark search. Record sanitized counts and applicable cooldowns. Keep scheduler authorization separate. Roll back the mapping on any access or data-handling failure.
+
+## Install RoleRadar on the iPhone
+
+After M09B is released, keep Tailscale connected and open the exact HTTPS URL in Safari. Tap **Share**, or **Page Menu** then **Share**. Tap **Add to Home Screen**. If the action is hidden, add it through **Edit Actions**. Enable **Open as Web App** when shown, tap **Add**, and use the new RoleRadar icon. Verify it opens without browser chrome and repeat a read over cellular. Optional VPN On Demand can connect on `.ts.net` domain access if it fits your VPN setup. Check that behavior on your phone before relying on it. [Apple installation steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27) · [VPN On Demand](https://tailscale.com/docs/features/client/ios-vpn-on-demand?tab=ios)
+
+If RoleRadar was open when the Mac became unreachable, use **Try again** after restoring the connection. For a cold launch, the iPhone can show its own network error. Wake the Mac, confirm the owner is signed in, and verify Docker, RoleRadar, and Tailscale before reopening the icon. If the app offers **Reload RoleRadar** after an update, use it when the current action has settled. Keep the same HTTPS origin across releases. A hostname change requires a new installation from the new URL.
+
+## Operate and update
+
+| Task | Control after M09A.2 |
+| --- | --- |
+| Start or check the web app | `ops/host.sh start` arms the reviewed web service for login. Use `ops/host.sh status` to check the listener, database and Serve. An actual HTTPS request checks the phone's path. |
+| Start or stop acquisition | Use the released `ops/scheduler.sh` start and stop controls. Review sources and approve the scheduler's login behavior explicitly. Start the seven-day observation only after authorization. [Evaluation procedure](milestones/09a.2-automatic-operation.md#seven-day-operational-evaluation) |
+| Stop private access | Disable the specific Serve mapping with `tailscale serve --https=443 off` and verify remote denial. Use `ops/host.sh stop` to disarm the web job. Stop the scheduler separately when needed. |
+| Update | Review the target release and migrations, prepare the build, verify backups and stop both jobs and any manual writers. Follow the released `ops/host.sh update` procedure. Restore Serve only after startup, migration and retention checks. Resume approved acquisition explicitly. |
+| Recover | Restore to an isolated database, apply current removal and rate-limit requirements, validate decisions and resume by explicit cutover. Keep the original database until recovery is verified. [Backup and restore](milestones/09a.2-automatic-operation.md#backup-and-restore) |
+
+RoleRadar depends on the Mac being awake, logged in, and connected with dependencies ready. Closing the lid, sleep, logout, and reboot can interrupt it. On power, macOS has a setting to prevent automatic sleep while the display is off. Check how your Mac behaves with its lid closed. Keep your normal login protection. Wake or sign in locally as needed and verify the service on the phone. Neither an installed icon nor a persistent Serve mapping indicates the app is online. [Apple sleep and wake settings](https://support.apple.com/en-ie/guide/mac-help/mchle41a6ccd/mac)
+
+To return to local use, turn off the Serve mapping and verify the URL fails. Stop the private server and select `local` mode. Resume the normal loopback workflow on the same database. Remove only RoleRadar's policy grant if appropriate. Leave unrelated tailnet rules or services in place. Remove the iPhone icon if you no longer use it.

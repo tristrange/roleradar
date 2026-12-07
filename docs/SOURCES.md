@@ -26,6 +26,12 @@ Earlier checks retain their original dates. The [2026-12-04 adoption review](mil
 
 The [adoption review](milestones/04-source-adoption-review-2026-12-04.md#board-decisions) records per-employer rights, current technical evidence, yield and the exact contacts and requests. Earlier M04 entries below retain their batch history.
 
+## M09 private viewing review (2026-12-07)
+
+[ADR 0009](decisions/0009-private-mac-deployment.md#source-use) proposes access by the same owner from approved devices. The Mac remains the provider client. The private HTTPS origin and installed app may display the approved fields while connected. The proposed deployment adds no recipients, acquisition modes, or persistent phone cache. Review the sources actually present in the catalog and both live allowlists before activation. Record the evidence for private phone display, links, deletion and backup copies by source. If an applicable term is unresolved, hold that content out of the private rollout until it can be lawfully included or safely excluded.
+
+The current Himalayas API documentation allows display in an app the operator runs under its link, expiry and redistribution rules. It requires removal on expiry and gives a `410` signal for jobs that close early. Device or backup copies still need a workable removal policy. The existing Careers Denmark and Lever approvals cover bounded interactive mode C. Keep both out of scheduling and caches. This review changes no source adoption state. [Himalayas API](https://himalayas.app/api) · [Himalayas API terms](https://himalayas.app/terms#terms-and-conditions-for-api-users) · [Careers Denmark policies](https://careersdenmark.dk/policies) · [Lever Postings API](https://github.com/Lever/postings-api#introduction)
+
 ## Milestone 01 sources
 
 ### Freehire
