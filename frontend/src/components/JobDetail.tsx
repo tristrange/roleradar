@@ -309,7 +309,15 @@ export function JobDetail({
                     variant="detail"
                     onAct={(next) =>
                       void reviewFx.act(
-                        { kind: "vacancy", id: job.id, state: next, basis: job.action_basis ?? "" },
+                        // The action basis is bound to the originally requested
+                        // handle: when this detail was served through an absorbed
+                        // alias, mutate that handle, not the canonical job.id.
+                        {
+                          kind: "vacancy",
+                          id: job.resolved_from ?? job.id,
+                          state: next,
+                          basis: job.action_basis ?? "",
+                        },
                         { label: job.title ?? `vacancy #${job.id}` },
                       )
                     }

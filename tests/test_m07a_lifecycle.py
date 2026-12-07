@@ -17,11 +17,14 @@ from roleradar.ingestion.lock import IngestionLock
 from roleradar.models import (
     ListingStatus,
     SourceOccurrence,
+    Vacancy,
     VacancyClosureFact,
     VacancyDecision,
+    VacancyState,
 )
 from tests.m07a_helpers import (
     LATER,
+    LOOPBACK_ORIGIN,
     MC,
     NOW,
     apply,
@@ -339,3 +342,87 @@ def test_undo_with_changed_identity_is_stale(
     assert u.json()["detail"]["error"] == "stale_receipt"
     # The decision itself is intact.
     assert len(decisions(session_factory)) == 1
+
+
+def test_decision_undo_after_association_move_is_stale(
+    client: TestClient, session_factory: sessionmaker, seeded
+) -> None:
+    """A decision-kind Undo must revalidate the reference's full catalog
+    association under the lock, not just the coarse handle status. After the
+    reference is cleared and a replan moves the captured occurrence to another
+    group, the receipt is stale (409) instead of silently recreating the
+    decision against the changed group."""
+    ids = seeded
+    put_vacancy(client, ids["fh-1"], "saved", get_basis(client, ids["fh-1"]))
+    with session_factory() as session:
+        occ1 = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-1")
+        ).scalar_one()
+        group_a = occ1.vacancy_id
+        group_b = session.execute(
+            select(SourceOccurrence.vacancy_id).where(SourceOccurrence.external_id == "jc-1")
+        ).scalar_one()
+        # Move the captured occurrence into jc-1's group and make that group
+        # content-free: the decision becomes reference-only while the fh-1
+        # handle itself stays "vacancy:active".
+        occ1.vacancy_id = group_b
+        session.get(Vacancy, group_b).state = VacancyState.CONTENT_FREE
+        session.commit()
+    review = client.get("/review", params={"tab": "saved"}).json()
+    item = review["items"][0]
+    assert item["kind"] == "reference"
+    assert item["reference"]["resolution"] == "Details unavailable"
+    assert item["state"] == "saved" and item["basis"]
+    resp = client.put(
+        f"/review/decisions/{item['decision_id']}",
+        json={"state": "unreviewed", "basis": item["basis"]},
+        headers={"Origin": LOOPBACK_ORIGIN},
+    )
+    assert resp.status_code == 200 and resp.json()["changed"] is True
+    receipt = resp.json()["undo_receipt"]
+    assert decisions(session_factory) == []
+    # A replan moves the captured occurrence back to its original group: the
+    # recorded association (canon + members) no longer matches.
+    with session_factory() as session:
+        occ1 = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-1")
+        ).scalar_one()
+        occ1.vacancy_id = group_a
+        session.commit()
+    u = undo(client, receipt)
+    assert u.status_code == 409
+    assert u.json()["detail"]["error"] == "stale_receipt"
+    # Nothing was silently recreated against the changed group.
+    assert decisions(session_factory) == []
+
+
+def test_decision_undo_with_unchanged_association_still_works(
+    client: TestClient, session_factory: sessionmaker, seeded
+) -> None:
+    """Control case: clearing a reference decision and undoing with no
+    association change still recreates it (detached when the anchor is gone)."""
+    ids = seeded
+    put_vacancy(client, ids["fh-1"], "saved", get_basis(client, ids["fh-1"]))
+    with session_factory() as session:
+        occ1 = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-1")
+        ).scalar_one()
+        group_b = session.execute(
+            select(SourceOccurrence.vacancy_id).where(SourceOccurrence.external_id == "jc-1")
+        ).scalar_one()
+        occ1.vacancy_id = group_b
+        session.get(Vacancy, group_b).state = VacancyState.CONTENT_FREE
+        session.commit()
+    review = client.get("/review", params={"tab": "saved"}).json()
+    item = review["items"][0]
+    assert item["kind"] == "reference"
+    resp = client.put(
+        f"/review/decisions/{item['decision_id']}",
+        json={"state": "unreviewed", "basis": item["basis"]},
+        headers={"Origin": LOOPBACK_ORIGIN},
+    )
+    assert resp.status_code == 200
+    u = undo(client, resp.json()["undo_receipt"])
+    assert u.status_code == 200, u.text
+    rows = decisions(session_factory)
+    assert len(rows) == 1 and rows[0].state == "saved" and rows[0].vacancy_id == ids["fh-1"]

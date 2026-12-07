@@ -23,7 +23,13 @@ interface MockDecision {
 }
 
 function installMockApi(
-  options: { failNextWrite?: boolean; withReference?: boolean; seedSaved?: number[]; holdNextWrite?: boolean } = {},
+  options: {
+    failNextWrite?: boolean;
+    transportFailNextWrite?: boolean;
+    withReference?: boolean;
+    seedSaved?: number[];
+    holdNextWrite?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
   const bodies: string[] = [];
@@ -123,6 +129,10 @@ function installMockApi(
     }
     const vacMatch = url.match(/^\/review\/vacancies\/(\d+)$/);
     if (vacMatch && init?.method === "PUT") {
+      if (options.transportFailNextWrite) {
+        // A lost response: the fetch itself rejects (no HTTP status at all).
+        throw new TypeError("fetch failed");
+      }
       if (options.holdNextWrite && releaseWrite === null) {
         await new Promise<void>((resolve) => {
           releaseWrite = resolve;
@@ -163,6 +173,9 @@ function installMockApi(
     }
     const decMatch = url.match(/^\/review\/decisions\/(\d+)$/);
     if (decMatch && init?.method === "PUT") {
+      if (options.failNextWrite) {
+        return jsonResponse({ detail: { error: "writer_busy", message: "another catalog writer holds the database lock; retry shortly" } }, 503);
+      }
       const id = Number(decMatch[1]);
       const d = decisions.get(id);
       if (!d) return jsonResponse({ detail: { error: "unknown_target", message: "unknown decision" } }, 404);
@@ -184,6 +197,12 @@ function installMockApi(
     if (url.startsWith("/sources")) return jsonResponse({ items: [], now: "2026-12-07T12:00:00+00:00" });
     if (url.startsWith("/jobs/")) {
       const id = Number(url.slice("/jobs/".length).split("?")[0]);
+      // 9999 simulates an absorbed-handle alias: the detail serves the
+      // canonical vacancy but binds the action basis to the requested handle.
+      if (id === 9999) {
+        const found = ALL_JOBS[0];
+        return jsonResponse({ ...jobWithPersonal(found), resolved_from: 9999, action_basis: "basis-9999" });
+      }
       const found = ALL_JOBS.find((j) => j.id === id);
       if (!found) return jsonResponse({ detail: "unknown job id" }, 404);
       return jsonResponse(jobWithPersonal(found));
@@ -369,6 +388,50 @@ describe("M07A review actions on discovery rows", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     await userEvent.click(undo);
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: /Undo / })).toBeNull());
+  });
+});
+
+describe("M07A review-action review fixes (Codex findings)", () => {
+  it("sends detail actions to the originally requested alias handle, not the canonical id", async () => {
+    const mock = installMockApi();
+    renderAppAt("/?job=9999");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.calls.some((c) => c.startsWith("/review/vacancies/9999 ") && c.includes('"state":"saved"'))).toBe(true),
+    );
+    expect(mock.calls.some((c) => c.startsWith("/review/vacancies/1 "))).toBe(false);
+  });
+
+  it("treats a transport failure as uncertain: rereads server state before reporting", async () => {
+    const mock = installMockApi({ transportFailNextWrite: true });
+    renderAppAt("/");
+    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+    const rowEl = title.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
+    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
+    // The fetch rejected with a TypeError (no HTTP status): the hook reports an
+    // uncertain outcome, not a definitive failure.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not be confirmed|refreshed from the server/i);
+    // ... and it refetched the list AFTER the failed PUT (server state wins).
+    await waitFor(() => {
+      const putIdx = mock.calls.findIndex((c) => c.startsWith("/review/vacancies/"));
+      expect(putIdx).toBeGreaterThanOrEqual(0);
+      expect(mock.calls.slice(putIdx + 1).some((c) => c.startsWith("/jobs?"))).toBe(true);
+    });
+  });
+
+  it("releases the Review row's pending state after a rejected restore so it can be retried", async () => {
+    installMockApi({ withReference: true, failNextWrite: true });
+    renderAppAt("/?dest=review");
+    const restore = await screen.findByRole("button", { name: /Restore decision 900/ });
+    await userEvent.click(restore);
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((a) => /lock|busy/i.test(a.textContent ?? ""))).toBe(true);
+    // The pending key was released: the button is enabled again for a retry.
+    await waitFor(() => expect(restore).not.toBeDisabled());
   });
 });
 

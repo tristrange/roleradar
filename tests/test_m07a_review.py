@@ -335,6 +335,36 @@ def test_review_mutations_reject_cross_site_null_and_foreign_origins(
     assert resp.status_code == 200, resp.text
 
 
+def test_review_mutation_accepts_matching_loopback_dev_proxy_pair(
+    client: TestClient, seeded
+) -> None:
+    """The local Vite dev proxy forwards the browser's own loopback Host/Origin
+    pair unchanged (no changeOrigin rewrite), so Host "localhost:5173" with
+    Origin "http://localhost:5173" is a valid same-origin loopback pair — while
+    a rewritten Host with the untouched browser Origin stays rejected."""
+    ids = seeded
+    basis = get_basis(client, ids["fh-1"])
+    resp = put_vacancy(
+        client,
+        ids["fh-1"],
+        "saved",
+        basis,
+        headers={"Host": "localhost:5173", "Origin": "http://localhost:5173"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["changed"] is True
+    basis2 = get_basis(client, ids["fh-2"])
+    resp2 = put_vacancy(
+        client,
+        ids["fh-2"],
+        "saved",
+        basis2,
+        headers={"Host": "127.0.0.1:8000", "Origin": "http://localhost:5173"},
+    )
+    assert resp2.status_code == 403
+    assert resp2.json()["detail"]["error"] == "cross_origin"
+
+
 def test_review_mutations_reject_oversized_and_malformed_bodies(client: TestClient, seeded) -> None:
     ids = seeded
     basis = get_basis(client, ids["fh-1"])

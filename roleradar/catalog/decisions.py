@@ -508,6 +508,31 @@ def handle_status(session: Session, handle_id: int) -> str:
     return "gone"
 
 
+def decision_association_context(
+    session: Session, handle_id: int, occurrence_id: int | None
+) -> dict[str, Any]:
+    """Full identity context of one decision reference for undo validation:
+    the coarse handle status plus, when a captured occurrence anchor exists,
+    that anchor's current canonical group and member set. A merge, split or
+    retention purge + replan that moves the occurrence to another group
+    changes this context even when the handle status alone does not."""
+    ctx: dict[str, Any] = {"handle_status": handle_status(session, handle_id)}
+    if occurrence_id is None:
+        ctx["occurrence"] = None
+        return ctx
+    anchor = session.get(SourceOccurrence, occurrence_id)
+    if anchor is None:
+        ctx["occurrence"] = {"anchor": occurrence_id, "canon": None, "members": None}
+        return ctx
+    group = _vacancy_with_occurrences(session, anchor.vacancy_id)
+    ctx["occurrence"] = {
+        "anchor": occurrence_id,
+        "canon": anchor.vacancy_id,
+        "members": sorted(o.id for o in group.occurrences) if group is not None else None,
+    }
+    return ctx
+
+
 def occurrence_reference_lawful(
     session: Session, occurrence_id: int | None, now: datetime, restricted: frozenset[str]
 ) -> int | None:

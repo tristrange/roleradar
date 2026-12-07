@@ -30,13 +30,18 @@ function ReviewRowItem({
   onSelect,
   hidden,
   onActStart,
+  onActEnd,
 }: {
   row: ReviewRow;
   reviewFx: ReviewFx;
   onSelect: (id: number) => void;
   hidden: boolean;
   onActStart: () => void;
+  onActEnd: () => void;
 }) {
+  // act() resolves to null on a rejected/failed mutation: release the
+  // optimistic pending key so the row's Restore can be retried.
+  const settle = (p: Promise<unknown>) => void p.then((r) => { if (r === null) onActEnd(); });
   if (row.kind === "reference") {
     return (
       <li className={`job-row review-row review-row-reference${hidden ? " review-row-pending" : ""}`}>
@@ -64,9 +69,11 @@ function ReviewRowItem({
             aria-label={`Restore decision ${row.decision_id} (clears the personal decision)`}
             onClick={() => {
               onActStart();
-              void reviewFx.act(
-                { kind: "decision", id: row.decision_id, basis: row.basis },
-                { label: `decision #${row.decision_id}` },
+              settle(
+                reviewFx.act(
+                  { kind: "decision", id: row.decision_id, basis: row.basis },
+                  { label: `decision #${row.decision_id}` },
+                ),
               );
             }}
           >
@@ -126,6 +133,7 @@ function ReviewRowItem({
             reviewFx={reviewFx}
             hidden={hidden}
             onActStart={onActStart}
+            onActEnd={onActEnd}
           />
         )}
         <span className="job-source">
@@ -144,6 +152,7 @@ function RestoreButton({
   reviewFx,
   hidden,
   onActStart,
+  onActEnd,
 }: {
   basis: string;
   jobId: number;
@@ -152,6 +161,7 @@ function RestoreButton({
   reviewFx: ReviewFx;
   hidden: boolean;
   onActStart: () => void;
+  onActEnd: () => void;
 }) {
   return (
     <button
@@ -161,7 +171,11 @@ function RestoreButton({
       aria-label={`Restore ${title} (clears the personal decision${conflict ? "s" : ""})`}
       onClick={() => {
         onActStart();
-        void reviewFx.act({ kind: "vacancy", id: jobId, state: "unreviewed", basis }, { label: title });
+        void reviewFx
+          .act({ kind: "vacancy", id: jobId, state: "unreviewed", basis }, { label: title })
+          .then((r) => {
+            if (r === null) onActEnd();
+          });
       }}
     >
       {conflict ? "Restore both decisions" : "Restore"}
@@ -216,6 +230,15 @@ export function ReviewView({
   // flight; a known failure restores it (the refetch after commit is the
   // authoritative list — never a client-side total).
   const markPending = (key: string) => setHiddenKeys((prev) => new Set(prev).add(key));
+  // A failed (or superseded) action must release its pending key, otherwise
+  // the row's Restore stays disabled and a retry is impossible.
+  const unmarkPending = (key: string) =>
+    setHiddenKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
 
   // Clamp a stale out-of-range page via URL replacement (like discovery).
   useEffect(() => {
@@ -302,6 +325,7 @@ export function ReviewView({
                   reviewFx={reviewFx}
                   hidden={hiddenKeys.has(key)}
                   onActStart={() => markPending(key)}
+                  onActEnd={() => unmarkPending(key)}
                   onSelect={(id) => update({ job: String(id) })}
                 />
               );

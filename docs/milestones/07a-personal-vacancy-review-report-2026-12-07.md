@@ -58,11 +58,11 @@ uv run mypy                  # Success: no issues found in 51 source files
 IGNORES=(--ignore="tests/test_m03c_availability 2.py" --ignore="tests/test_m03c_failures 2.py" \
          --ignore="tests/test_m03c_ops 2.py" --ignore="tests/test_m03c_report 2.py")
 uv run pytest -p no:cacheprovider "${IGNORES[@]}"
-# → 960 passed, 32 warnings in 28.37s  (38 new M07A tests, listed in Appendix A)
+# → 963 passed, 32 warnings in 34.34s  (41 new M07A tests, listed in Appendix A)
 cd frontend
 npx tsc --noEmit -p tsconfig.json   # only pre-existing errors in untracked "src/App.test 2.tsx"
 npx vitest run --exclude '**/App.test 2.tsx' --exclude '**/node_modules/**'
-# → 88 passed (82 existing + 6 new Review tests)
+# → 91 passed (82 existing + 9 Review tests)
 npm run build               # ✓ built (index-mFkGyGn8.js, 305.45 kB)
 ```
 
@@ -111,16 +111,30 @@ Live search shows the note "Live results are temporary. Save and dismiss are ava
 - The Review list sorts by latest `decided_at`; within one group the tiebreak is stable (state, handle) but not user-configurable.
 - The four untracked `tests/test_m03c_* 2.py` duplicates predate this branch, are broken on main, and were left untouched (not committed).
 
-## 6. Remaining review gates
+## 6. Codex review findings and resolutions
 
-1. Codex review of the focused PR for this branch — substantive findings to be resolved before handback.
+PR [#25](https://github.com/tristrange/roleradar/pull/25) was reviewed by Codex (five P2 findings, all substantive, all fixed on the branch):
+
+| Finding | Resolution |
+| --- | --- |
+| Dev proxy rewrote Host (`changeOrigin`) while the browser Origin stayed at `localhost:5173`, so every dev-proxy review mutation 403'd | `frontend/vite.config.ts` no longer sets `changeOrigin`; the browser's own loopback Host/Origin pair is forwarded unchanged and matches the backend guard. Regression test `test_review_mutation_accepts_matching_loopback_dev_proxy_pair` encodes the accepted dev-proxy pair and the still-rejected mismatched pair |
+| Detail actions posted to the canonical `job.id` while the basis is bound to the requested alias handle → 409 on aliased detail links | `JobDetail.tsx` now mutates `job.resolved_from ?? job.id`; test asserts the PUT targets the alias handle |
+| Review pending keys stayed set after a rejected restore, disabling the row's Restore permanently | `ReviewView.tsx` releases the pending key when the action settles with a failure (`onActEnd`); test asserts the button is re-enabled after a 503 |
+| A lost success response was treated as a definitive failure without rereading server state | `reviewActions.ts` distinguishes `ApiError` (definite rejection) from transport errors (uncertain): on uncertain it refetches list/detail (`bump()`) before announcing; same for Undo. Test asserts a refetch follows the failed PUT |
+| Decision-kind Undo revalidated only the coarse `handle_status`, so a purge+replan moving the captured occurrence could silently recreate the decision against a changed group | `decision_association_context()` (catalog/decisions.py) captures handle status + anchor's current canon/members at action time; `_apply_undo` revalidates it under the writer lock and returns 409 `stale_receipt` on mismatch. Tests: `test_decision_undo_after_association_move_is_stale` (409, nothing recreated) and `test_decision_undo_with_unchanged_association_still_works` (control) |
+
+After the fixes: backend 963 passed (ruff format/check, mypy clean), frontend 91 passed (tsc clean apart from the pre-existing untracked `App.test 2.tsx` junk), production build OK, and PR CI is green (6/6 checks: ci test, ci frontend, CodeQL python/actions/javascript-typescript).
+
+## 7. Remaining review gates
+
+1. Codex review findings resolved on the branch (see above); PR [#25](https://github.com/tristrange/roleradar/pull/25) remains open for final review sign-off.
 2. Owner acceptance of ADR 0008 status change to "implemented".
 3. **Not merged.** No scheduled acquisition started, no provider requests made, no LLM inference added. The seven-day scheduler evaluation remains a separate owner-approved activity.
 
-## Appendix A — M07A test inventory (38 tests, all passing)
+## Appendix A — M07A test inventory (41 tests, all passing)
 
-- `tests/test_m07a_review.py` (14): row state/basis, save from row+detail keeping discovery position, dismiss hiding from both discovery modes, restore + undo of save/dismiss, idempotent repeats and identical-retry receipts, undo never overwrites a newer decision, receipt expiry, stable counts/pagination, dismissal on page boundary, origin/loopback/size/body guard rejections, no-store + forgery rejection, zero provider requests + no live persistence, live-ordinal targeting blocked.
+- `tests/test_m07a_review.py` (15): row state/basis, save from row+detail keeping discovery position, dismiss hiding from both discovery modes, restore + undo of save/dismiss, idempotent repeats and identical-retry receipts, undo never overwrites a newer decision, receipt expiry, stable counts/pagination, dismissal on page boundary, origin/loopback/size/body guard rejections, no-store + forgery rejection, zero provider requests + no live persistence, live-ordinal targeting blocked.
 - `tests/test_m07a_identity.py` (9): merges (both handle orders, agreeing decisions, saved+dismissed conflict), split with conflict, alias action/anchor capture, ambiguous alias block, anchor never replaced, purged anchor detach + purge pointer clear, content-free reference rendering.
-- `tests/test_m07a_lifecycle.py` (7): availability labels on review rows, writer-lock 503 with working reads, no ingestion-run side effects, full rollback on failure, stale rejection on interleaved merge, persistence across restart with forgotten receipts, stale undo after identity change.
+- `tests/test_m07a_lifecycle.py` (9): availability labels on review rows, writer-lock 503 with working reads, no ingestion-run side effects, full rollback on failure, stale rejection on interleaved merge, persistence across restart with forgotten receipts, stale undo after identity change, decision-kind undo stale after the captured occurrence moves groups, decision-kind undo control with unchanged association.
 - `tests/test_m07a_ops.py` (5): loopback bind validation, lawful claims after partial erasure, linkless/stale rows stay reviewable, counts/now/page fields, no provider content in decision rows.
 - `tests/test_migration_m07a.py` (3): clean upgrade to head twice + table shape, upgrade from `0007` preserving the catalog, consistent backup restored into an isolated DB preserving decisions.

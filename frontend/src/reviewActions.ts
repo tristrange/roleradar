@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { postReviewUndo, putDecisionRestore, putVacancyDecision } from "./api";
+import { ApiError, postReviewUndo, putDecisionRestore, putVacancyDecision } from "./api";
 import type { ReviewActionResult } from "./types";
 
 /**
@@ -80,9 +80,20 @@ export function useReviewActions(bump: () => void): ReviewFx {
           return result;
         } catch (err) {
           if (myNonce !== nonce.current) return null;
-          const message = err instanceof Error ? err.message : String(err);
+          if (err instanceof ApiError) {
+            // A known HTTP rejection is definitive: the server did not commit.
+            const message = err.message;
+            setError(message);
+            setAnnounce(`Review action failed: ${message}`);
+            return null;
+          }
+          // Uncertain transport failure (e.g. a lost success response): the
+          // server may have committed. Reread the affected list/detail before
+          // announcing an outcome — the refetched server state is authoritative.
+          bump();
+          const message = "the review action could not be confirmed (network); refreshed from the server";
           setError(message);
-          setAnnounce(`Review action failed: ${message}`);
+          setAnnounce(`Review action uncertain — ${message}.`);
           return null;
         } finally {
           if (myNonce === nonce.current) setPending(false);
@@ -113,11 +124,18 @@ export function useReviewActions(bump: () => void): ReviewFx {
       void result;
     } catch (err) {
       if (myNonce !== nonce.current) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      setAnnounce(`Undo failed: ${message}`);
-      // A stale/expired/unknown receipt is no longer usable.
-      if (/receipt|409/.test(message)) setUndo(null);
+      if (err instanceof ApiError) {
+        const message = err.message;
+        setError(message);
+        setAnnounce(`Undo failed: ${message}`);
+        // A stale/expired/unknown receipt is no longer usable.
+        if (/receipt|409/.test(message)) setUndo(null);
+        return;
+      }
+      // Uncertain transport failure: reread server state before announcing.
+      bump();
+      setError("the undo could not be confirmed (network); refreshed from the server");
+      setAnnounce("Undo uncertain — refreshed from the server.");
     } finally {
       if (myNonce === nonce.current) setPending(false);
     }

@@ -44,6 +44,7 @@ from roleradar.catalog.decisions import (
     ActionTargetError,
     ResolvedDecision,
     affected_entries,
+    decision_association_context,
     decision_basis_payload,
     handle_status,
     issue_basis,
@@ -456,6 +457,12 @@ class ReviewWriter:
             identity={
                 "handle": decision.vacancy_id,
                 "handle_status": handle_status(session, decision.vacancy_id),
+                # Full association context: a later merge/split or retention
+                # purge + replan can move the captured occurrence's group
+                # while the coarse handle status stays the same.
+                "association": decision_association_context(
+                    session, decision.vacancy_id, decision.occurrence_id
+                ),
             },
             post_affected=[],
         )
@@ -609,6 +616,19 @@ class ReviewWriter:
                 409, "stale_receipt", "the handle's identity changed after the original action"
             )
         p = record.prior[0]
+        # Revalidate the reference's full catalog association under the lock:
+        # recreating against an occurrence whose group has since moved would
+        # silently transfer the decision to a different vacancy.
+        current_assoc = decision_association_context(
+            session, p["vacancy_id"], p.get("occurrence_id")
+        )
+        if current_assoc != record.identity.get("association"):
+            raise ReviewError(
+                409,
+                "stale_receipt",
+                "the reference's catalog association changed after the original action "
+                "(merge, split or retention replan); the undo receipt no longer applies",
+            )
         occ_ref = occurrence_reference_lawful(session, p.get("occurrence_id"), now, restricted)
         session.add(
             VacancyDecision(
