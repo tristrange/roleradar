@@ -558,6 +558,72 @@ canonical vacancies or identity edges are created from them.
 `serve` validates that the bind host is loopback and exits 2 otherwise:
 `uv run python -m roleradar serve --host 127.0.0.1 --port 8000`.
 
+## Private HTTPS access (M09A.1, ADR 0009 — implemented; activation is an owner gate)
+
+M09A.1 adds the opt-in private deployment mode beside the default `local`
+mode. Configuration lives under the existing `[api]` table (real hostnames and
+logins only in the git-ignored `config.toml`; `config.example.toml` carries
+placeholder-only values):
+
+```toml
+[api]
+host = "127.0.0.1"          # deployment default, unchanged
+port = 8000
+deployment_mode = "tailscale-serve"        # omission selects "local"
+private_origin = "https://<machine>.<tailnet>.ts.net"   # implicit port 443 only
+tailscale_owner_login = "<owner-login>"                  # one exact Serve login
+```
+
+Startup rejects invalid modes, partial private configuration, private
+settings in `local` mode, and invalid shapes: the origin must be one
+canonical `https://<machine>.<tailnet>.ts.net` (no wildcard, port, IP,
+trailing dot, credentials, query, fragment or path), and the login must be one
+printable value without commas or control characters
+(`roleradar/deployment.py`).
+
+`roleradar serve` in private mode enforces a startup preflight before
+binding: bind exactly `127.0.0.1` (the `127.0.0.1:8000` default stands),
+the reviewed loopback PostgreSQL DSN, and the built frontend artifacts
+(`frontend/dist/index.html` must exist). It then runs one Uvicorn worker with
+`proxy_headers=False` and no URL access logs. The loopback bind guard still
+applies to config and `--host` overrides in both modes (exit 2 on any
+non-loopback host).
+
+The app itself applies a fail-closed boundary before every route and static
+mount (`roleradar/api/private.py`): raw loopback socket peer, exactly one
+`Host` equal to the configured authority, exactly one `Tailscale-User-Login`
+equal to the configured owner login (missing/duplicate/foreign/underscore
+variants rejected), and no `Tailscale-Funnel-Request` marker. Forwarded
+host/scheme/IP/port headers carry no authority. Review writes (`PUT`/`POST`
+under `/review/`) and live POSTs (`/live/lookup`, `/live/search`) additionally
+require exactly one `Origin` equal to the configured origin,
+`Sec-Fetch-Site: same-origin` when present, a single `application/json`
+content type, and a 16 KiB body cap enforced while streaming (absent
+`Content-Length` included) before any JSON parsing. The scope scheme is forced
+to `https`, so links and trailing-slash redirects stay on the configured
+origin and can never downgrade to HTTP or another host. Private responses are
+`Cache-Control: no-store` (except hashed `/assets/*`), `Referrer-Policy:
+no-referrer`, and frame-blocked (`X-Frame-Options: DENY` + CSP
+`frame-ancestors 'none'`); the `roleradar.private` logger records only method,
+a route category and status. Local mode is unchanged (loopback Host, exact
+same Origin when supplied, Origin-less CLI review clients still work).
+
+```sh
+# synthetic private-mode check against a disposable database (scheduler stopped):
+uv run python -m roleradar --config /path/to/private-test.toml serve \
+  --host 127.0.0.1 --port 8000 --static-dir frontend/dist
+# then drive it with the boundary headers, e.g.:
+curl -H "Host: <machine>.<tailnet>.ts.net" -H "Tailscale-User-Login: <owner-login>" \
+  https://<machine>.<tailnet>.ts.net/jobs   # via Tailscale Serve in real use
+```
+
+Tests: `tests/test_m09a1_private.py` (config validation, raw-ASGI boundary
+cases, fail-closed reads/writes, M07A contracts under the boundary from two
+clients, both live paths with mocked transports). See
+[docs/PRIVATE-HOSTING.md](PRIVATE-HOSTING.md) for the owner activation
+procedure; installed-client verification, source-policy approval and actual
+remote activation remain explicit owner gates.
+
 Private backup and restore (local only, never commit dumps): take a consistent
 same-catalog dump and restore it into a fresh isolated database, then reapply
 current obligations before serving:

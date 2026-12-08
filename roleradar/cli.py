@@ -20,6 +20,14 @@ evaluation metrics (seven-day evaluation recipe in docs/DEVELOPMENT.md).
 
 `serve` also serves the built inspection dashboard at / when --static-dir
 (default frontend/dist) exists; the JSON API routes always take precedence.
+M09A.1 (ADR 0009): with `[api] deployment_mode = "tailscale-serve"` plus the
+validated `private_origin` and `tailscale_owner_login`, `serve` enforces the
+private startup preflight (bind exactly 127.0.0.1, reviewed loopback
+PostgreSQL DSN, built frontend artifacts), runs one worker with
+proxy_headers disabled and no access logs, and the app applies the
+fail-closed private boundary (loopback peer, one Host, one
+Tailscale-User-Login, no Funnel marker; exact Origin + 16 KiB JSON cap on
+review writes and live POSTs). Local mode is the default and unchanged.
 `reconcile-matches` runs one deterministic partition-planner pass over the whole
 catalog under the writer lock (no network; --dry-run previews group and ID
 changes consistently). The `matches` commands are the local operator correction
@@ -62,6 +70,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.engine import Engine
@@ -536,6 +545,41 @@ def _cmd_eval_report(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _private_serve_preflight(config: Config, normalized_host: str, static_dir: Path) -> str | None:
+    """M09A.1 (ADR 0009): startup preflight for `tailscale-serve` mode.
+
+    Returns an error message, or None when the private serve may start:
+    bind exactly 127.0.0.1, the reviewed loopback PostgreSQL DSN, and the
+    built frontend artifacts (index.html present). One worker and
+    proxy_headers=False are enforced by the caller's uvicorn settings.
+    """
+    if normalized_host != "127.0.0.1":
+        return (
+            "deployment_mode 'tailscale-serve' requires binding exactly 127.0.0.1 "
+            f"(got {normalized_host!r})"
+        )
+    try:
+        parts = urlsplit(config.database.url)
+        dsn_host = (parts.hostname or "").strip("[]").lower()
+    except ValueError:
+        return "deployment_mode 'tailscale-serve' requires the reviewed local PostgreSQL DSN"
+    if not config.database.url.startswith("postgresql") or dsn_host not in (
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    ):
+        return (
+            "deployment_mode 'tailscale-serve' requires the reviewed loopback PostgreSQL "
+            "DSN (database.url must point at loopback)"
+        )
+    if not static_dir.is_dir() or not (static_dir / "index.html").is_file():
+        return (
+            "deployment_mode 'tailscale-serve' requires the built frontend artifacts "
+            f"(no {static_dir}/index.html); build the frontend first (cd frontend && npm run build)"
+        )
+    return None
+
+
 def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -561,6 +605,9 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
         # M06A: private preference profile for the opt-in order=relevance
         # read path (neutral default when no profile file exists).
         profile=config.ranking.profile,
+        # M09A.1 (ADR 0009): the validated private deployment, or None in the
+        # default local mode.
+        deployment=config.deployment,
     )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port
@@ -576,6 +623,14 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    # M09A.1: private-mode startup preflight (exact loopback bind, reviewed
+    # loopback DSN, built frontend). Fails closed before binding anything.
+    private = config.deployment
+    if private is not None:
+        preflight_error = _private_serve_preflight(config, normalized_host, args.static_dir)
+        if preflight_error is not None:
+            print(f"error: {preflight_error}", file=sys.stderr)
+            return 2
     serving_ui = args.static_dir.is_dir()
     live_note = ""
     if live_service is not None:
@@ -584,6 +639,26 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
             if live_service.search_sources()
             else ""
         )
+    if private is not None:
+        # Never log the actual origin or owner login.
+        print(
+            f"serving private API on {host}:{port} (tailscale-serve boundary; "
+            "origin and owner login come from config and are not logged)"
+            + (" with dashboard at /" if serving_ui else "")
+            + live_note
+        )
+        # One worker, proxy headers OFF (forwarded headers carry no authority),
+        # and no URL access logs or debug tracebacks in private operation.
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            workers=1,
+            proxy_headers=False,
+            access_log=False,
+            log_level="warning",
+        )
+        return 0
     print(
         f"serving local API on http://{host}:{port} (loopback only; review mutations included)"
         + (" with dashboard at /" if serving_ui else "")

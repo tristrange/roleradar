@@ -9,6 +9,20 @@ url = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar"
 [api]
 host = "127.0.0.1"
 port = 8000
+# M09A.1 (ADR 0009, docs/decisions/0009): deployment mode. Omission (or
+# "local") is the default loopback-only workflow. "tailscale-serve" is the
+# explicit private mode: it REQUIRES both settings below and rejects invalid
+# shapes, partial private configuration, or private settings in local mode at
+# startup. Keep real values in your git-ignored config.toml only — the values
+# below are placeholders and must never be committed with real hostnames or
+# logins. In private mode `roleradar serve` binds exactly 127.0.0.1 (default
+# port 8000), requires the built frontend (frontend/dist) and the reviewed
+# loopback PostgreSQL DSN, and Tailscale Serve maps
+# https://<machine>.<tailnet>.ts.net:443 to 127.0.0.1:8000. See
+# docs/PRIVATE-HOSTING.md; activation is an explicit owner step.
+# deployment_mode = "tailscale-serve"
+# private_origin = "https://<machine>.<tailnet>.ts.net"   # implicit port 443 only
+# tailscale_owner_login = "<owner-login>"                  # one exact Serve login
 
 [http]
 # Finite budgets for one ingestion run.

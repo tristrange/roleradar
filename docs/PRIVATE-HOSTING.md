@@ -1,6 +1,11 @@
 # Set up private RoleRadar on your Mac and iPhone
 
-This guide describes the proposed M09 deployment. Use it after the relevant implementation is reviewed and you approve each activation. The `ops/host.sh` commands and private app settings below are the proposed interface. Use the released commands once the implementation brief is complete.
+This guide describes the M09 private deployment (ADR 0009). The M09A.1
+implementation is in place behind runtime configuration; use this guide only
+after the relevant implementation is reviewed and you approve each activation.
+The `ops/host.sh` commands and the private app settings below are the
+interface. Activation (Tailscale Serve, the installed client, live sources)
+remains an explicit owner decision at each step.
 
 ## Prepare the Mac
 
@@ -36,13 +41,15 @@ Run the tests and approve the effective device list and policy before routing Ro
 
 ## Enable the private origin for a synthetic check
 
-1. In the reviewed release set the app's `tailscale-serve` mode, exact `private_origin` and `tailscale_owner_login`. Prepare the built frontend, disposable database and stub provider transport. Keep the regular scheduler stopped.
-2. Confirm port 443 is available for this mapping. Stop any previous app server and start one instance with the proposed private configuration with the existing CLI from the release directory. The private config file in this example points to the disposable database.
+1. In the reviewed release set the app's private deployment settings in the git-ignored `config.toml` under `[api]`: `deployment_mode = "tailscale-serve"`, the exact `private_origin` (`https://<machine>.<tailnet>.ts.net`, implicit port 443) and the exact `tailscale_owner_login`. Omitting them selects `local`; invalid shapes, partial private configuration, or private settings in `local` mode are config errors at startup. Prepare the built frontend, disposable database and stub provider transport. Keep the regular scheduler stopped.
+2. Confirm port 443 is available for this mapping. Stop any previous app server and start one instance with the private configuration with the existing CLI from the release directory. The private config file in this example points to the disposable database. In private mode `serve` refuses to start unless it binds exactly `127.0.0.1`, the database DSN is loopback, and `frontend/dist` (with `index.html`) exists; it runs one worker with proxy headers disabled and no URL access logs. The deployment default stays `127.0.0.1:8000`.
 
    ```sh
    uv run --locked python -m roleradar --config /path/to/private-test.toml serve \
      --host 127.0.0.1 --port 8000 --static-dir frontend/dist
    ```
+
+   Behind the boundary the app itself requires, on every request, a loopback socket peer, one `Host` equal to the configured authority, one `Tailscale-User-Login` equal to the configured owner login, and no `Tailscale-Funnel-Request` marker; review writes and live POSTs additionally require the exact configured `Origin`, same-origin fetch metadata when present, and a ≤ 16 KiB JSON body. Forwarded headers are ignored.
 
     Configure Serve only after you approve the policy and the synthetic verification. Use the Mac's Tailscale CLI for the exact commands below. If offered, confirm the prompt for Serve and HTTPS. [Serve CLI reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
