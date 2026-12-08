@@ -70,7 +70,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
-from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.engine import Engine
@@ -545,12 +544,45 @@ def _cmd_eval_report(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _loopback_dsn(database_url: str) -> bool:
+    """M09A.1: the EFFECTIVE PostgreSQL destination must be loopback.
+
+    The URL authority is not enough: psycopg honors query-string `host` /
+    `hostaddr` parameters that override it (e.g.
+    `postgresql+psycopg://u:p@127.0.0.1/db?host=10.0.0.9` connects remotely),
+    and `make_engine` forwards the DSN unchanged. Check every host candidate
+    from the parsed URL (authority plus query overrides).
+    """
+    from sqlalchemy.engine import make_url
+
+    try:
+        parsed = make_url(database_url)
+    except Exception:
+        return False
+    if not parsed.drivername.startswith("postgresql"):
+        return False
+    candidates: list[str] = []
+    if parsed.host:
+        candidates.append(parsed.host)
+    for key in ("host", "hostaddr"):
+        value = parsed.query.get(key)
+        values = value if isinstance(value, (list, tuple)) else [value]
+        candidates.extend(str(v) for v in values if v is not None and str(v) != "")
+    if not candidates:
+        return False
+    for host in candidates:
+        if host.strip().strip("[]").lower() not in ("127.0.0.1", "localhost", "::1"):
+            return False
+    return True
+
+
 def _private_serve_preflight(config: Config, normalized_host: str, static_dir: Path) -> str | None:
     """M09A.1 (ADR 0009): startup preflight for `tailscale-serve` mode.
 
     Returns an error message, or None when the private serve may start:
-    bind exactly 127.0.0.1, the reviewed loopback PostgreSQL DSN, and the
-    built frontend artifacts (index.html present). One worker and
+    bind exactly 127.0.0.1, the reviewed loopback PostgreSQL DSN (effective
+    destination, including query-string host overrides), and the built
+    frontend artifacts (index.html present). One worker and
     proxy_headers=False are enforced by the caller's uvicorn settings.
     """
     if normalized_host != "127.0.0.1":
@@ -558,19 +590,11 @@ def _private_serve_preflight(config: Config, normalized_host: str, static_dir: P
             "deployment_mode 'tailscale-serve' requires binding exactly 127.0.0.1 "
             f"(got {normalized_host!r})"
         )
-    try:
-        parts = urlsplit(config.database.url)
-        dsn_host = (parts.hostname or "").strip("[]").lower()
-    except ValueError:
-        return "deployment_mode 'tailscale-serve' requires the reviewed local PostgreSQL DSN"
-    if not config.database.url.startswith("postgresql") or dsn_host not in (
-        "127.0.0.1",
-        "localhost",
-        "::1",
-    ):
+    if not _loopback_dsn(config.database.url):
         return (
             "deployment_mode 'tailscale-serve' requires the reviewed loopback PostgreSQL "
-            "DSN (database.url must point at loopback)"
+            "DSN (the effective database destination, including any query-string host "
+            "override, must be loopback)"
         )
     if not static_dir.is_dir() or not (static_dir / "index.html").is_file():
         return (

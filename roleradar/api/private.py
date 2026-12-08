@@ -219,11 +219,12 @@ class PrivateBoundaryMiddleware:
     async def _dispatch(
         self, scope: Scope, receive: Receive, send: Send, method: str, path: str
     ) -> None:
-        status_box = {"status": 500}
+        status_box = {"status": 500, "started": False}
 
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 status_box["status"] = message["status"]
+                status_box["started"] = True
                 headers = MutableHeaders(scope=message)
                 for name, value in _SECURITY_HEADERS:
                     headers[name.decode()] = value.decode()
@@ -232,7 +233,21 @@ class PrivateBoundaryMiddleware:
                         headers[name.decode()] = value.decode()
             await send(message)
 
-        await self.app(scope, receive, send_wrapper)
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            # Starlette's ServerErrorMiddleware wraps user middleware, so an
+            # unhandled error (e.g. a database failure in /jobs) would unwind
+            # past this middleware and produce a bare 500 without the private
+            # header policy (plus a debug traceback in the server log). Answer
+            # with a sanitized 500 carrying the full policy instead; the
+            # traceback stays out of private-operation logs.
+            if status_box["started"]:
+                raise  # response already underway; nothing safe to add
+            await self._reject(
+                send, (500, "internal_error", "the request could not be completed"), method
+            )
+            return
         _logger.info(
             "request method=%s category=%s status=%d",
             method,

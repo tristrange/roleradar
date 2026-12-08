@@ -1245,3 +1245,99 @@ def test_local_mode_unchanged_without_deployment(
     )
     assert resp.status_code == 403
     assert resp.json()["detail"]["error"] == "non_loopback_host"
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (PR #28): server-generated 500s keep the private header
+# policy; the DSN preflight validates the EFFECTIVE connection destination
+# ---------------------------------------------------------------------------
+
+
+def test_boundary_unhandled_exception_gets_full_header_policy() -> None:
+    """Starlette's ServerErrorMiddleware sits OUTSIDE user middleware, so an
+    unhandled exception must be answered by the boundary itself: sanitized 500
+    with no-store + referrer + framing headers, no traceback in the body."""
+
+    class Boom:
+        async def __call__(self, scope, receive, send) -> None:
+            raise RuntimeError("ZZSECRET-TRACEBACK-DETAIL")
+
+    mw = PrivateBoundaryMiddleware(Boom(), DEPLOYMENT)
+    resp = _run(mw, _scope(), [])
+    assert resp["status"] == 500
+    assert resp["headers"][b"cache-control"] == b"no-store, max-age=0"
+    assert resp["headers"][b"referrer-policy"] == b"no-referrer"
+    assert resp["headers"][b"x-frame-options"] == b"DENY"
+    assert resp["headers"][b"content-security-policy"] == b"frame-ancestors 'none'"
+    assert b"ZZSECRET-TRACEBACK-DETAIL" not in resp["body"]
+    assert json.loads(resp["body"])["detail"]["error"] == "internal_error"
+
+
+def test_private_api_unhandled_db_error_gets_header_policy(
+    engine: Engine, session_factory: sessionmaker
+) -> None:
+    """A database failure inside /jobs (unhandled by any route) still gets the
+    private header policy on the generated 500 — not a bare ServerErrorMiddleware
+    response."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker as sm
+
+    bad_engine = create_engine(
+        "postgresql+psycopg://roleradar:roleradar@127.0.0.1:59999/roleradar_test"
+    )
+    bad_factory = sm(bind=bad_engine)
+    app = create_app(bad_factory, make_sources(), now=lambda: NOW, deployment=DEPLOYMENT)
+    client = TestClient(
+        app, base_url=ORIGIN, client=("127.0.0.1", 50000)
+    )  # raise_server_exceptions=True
+    resp = client.get("/jobs", headers=H())
+    assert resp.status_code == 500
+    assert "no-store" in resp.headers["cache-control"]
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "Traceback" not in resp.text and "OperationalError" not in resp.text
+    bad_engine.dispose()
+
+
+def test_private_preflight_rejects_dsn_query_host_overrides(tmp_path: Path) -> None:
+    """psycopg honors query-string host/hostaddr over the URL authority, so the
+    preflight must validate the EFFECTIVE destination, not just the authority."""
+    import dataclasses
+
+    from roleradar.config import DatabaseSettings
+
+    cfg = load_config(
+        _write_config(
+            tmp_path,
+            'deployment_mode = "tailscale-serve"\n'
+            f'private_origin = "{ORIGIN}"\n'
+            f'tailscale_owner_login = "{OWNER}"\n',
+        )
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>synthetic</html>")
+    base = "postgresql+psycopg://u:p@127.0.0.1:5432/roleradar_test"
+    # query-string host override to a remote server: rejected even though the
+    # URL authority is loopback
+    for dsn in (
+        base + "?host=10.0.0.9",
+        base + "?hostaddr=10.0.0.9",
+        base + "?host=127.0.0.1&host=10.0.0.9",
+        base + "?host=10.0.0.9,127.0.0.1",
+        "postgresql+psycopg://u:p@10.0.0.9:5432/db",
+        "postgresql+psycopg://u:p@127.0.0.1:5432/db?host=/var/run/socket",  # non-TCP destination
+        "mysql://u:p@127.0.0.1/db",
+    ):
+        bad = dataclasses.replace(cfg, database=DatabaseSettings(url=dsn))
+        assert _private_serve_preflight(bad, "127.0.0.1", dist) is not None, dsn
+    # loopback destinations and unrelated params stay accepted
+    for dsn in (
+        base,
+        base + "?connect_timeout=5",
+        base + "?hostaddr=127.0.0.1",
+        "postgresql+psycopg://u:p@localhost:5432/db?host=127.0.0.1",
+    ):
+        ok = dataclasses.replace(cfg, database=DatabaseSettings(url=dsn))
+        assert _private_serve_preflight(ok, "127.0.0.1", dist) is None, dsn
