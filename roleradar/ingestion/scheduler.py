@@ -252,22 +252,47 @@ def run_schedule(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     client_factory: Callable[..., httpx.Client] = httpx.Client,
     log: LogFn = print,
+    approval_check: Callable[[], tuple[bool, str]] | None = None,
 ) -> int:
     """In-process scheduling loop: one `run_all_pass` per tick until stopped.
 
     Clean shutdown: when `stop_event` is set (SIGINT/SIGTERM), the current
     source's run finishes (bounded by the run budget) and the loop exits with
     code 0. `max_ticks` > 0 bounds the loop (0 = run until stopped).
+
+    M09A.2: when `approval_check` is given (the launchd deployment passes the
+    scheduler-approval verifier), it is re-checked before the first pass AND
+    before EVERY pass — after login, restart, or a material config change a
+    missing, revoked, or mismatched approval fails closed (exit 2) with zero
+    provider dispatch.
     """
     stop = stop_event or Event()
     ticks = 0
+
+    def _approval_gate() -> bool:
+        if approval_check is None:
+            return True
+        ok, reason = approval_check()
+        if not ok:
+            log(
+                f"schedule: REFUSING provider dispatch — scheduler approval {reason}; "
+                "fail closed (re-approve the scheduler explicitly to resume); "
+                "no requests were made"
+            )
+            return False
+        return True
+
     log(
         f"schedule: tick={tick_seconds:.0f}s max_pages={max_pages} "
         f"enabled={sorted(k for k, s in config.sources.items() if s.enabled)}"
     )
+    if not _approval_gate():
+        return 2
     while not stop.is_set():
         if max_ticks > 0 and ticks >= max_ticks:
             break
+        if not _approval_gate():
+            return 2
         ticks += 1
         log(f"schedule: tick {ticks} at {now().isoformat()}")
         try:

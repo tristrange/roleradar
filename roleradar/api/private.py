@@ -24,15 +24,20 @@ origin and can never downgrade to HTTP or another host.
 
 Responses get `Referrer-Policy: no-referrer`, framing is blocked
 (`X-Frame-Options: DENY` + CSP `frame-ancestors 'none'`), and every response
-except same-origin hashed assets is `Cache-Control: no-store`. Logs record
-only method, a sanitized route category, and status — never request target,
-query, response, identity, or review tokens.
+except successful, explicitly recognized content-hashed public assets is
+`Cache-Control: no-store` (M09A.2 regression fix: the exemption is limited to
+GET/HEAD requests that answer 200 with a build-generated
+`<name>-<content-hash>.<ext>` basename under `/assets/`; error responses and
+any other asset stay no-store). Logs record only method, a sanitized route
+category, and status — never request target, query, response, identity, or
+review tokens.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -44,14 +49,19 @@ MAX_PRIVATE_BODY_BYTES = 16 * 1024
 _LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
 _REVIEW_WRITE_PREFIX = "/review/"
 _LIVE_POST_PATHS = frozenset({"/live/lookup", "/live/search"})
-# Hashed build assets are the only private-mode responses allowed to cache.
+# Hashed build assets are the only private-mode responses allowed to cache —
+# and only when the response is successful (200) and the basename is a
+# build-generated content-hashed name (`<name>-<hex hash>.<ext>`, as emitted
+# by the Vite build). Error responses and non-hashed files stay no-store.
 _ASSET_PREFIX = "/assets/"
+_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+-[0-9a-f]{8,64}\.[A-Za-z0-9]+$")
 
 _API_PREFIXES = (
     "/jobs",
     "/review",
     "/live",
     "/health",
+    "/ready",
     "/sources",
     "/catalog",
     "/ingestion-runs",
@@ -93,6 +103,19 @@ def _is_protected_write(path: str, method: str) -> bool:
     if method not in ("PUT", "POST"):
         return False
     return path.startswith(_REVIEW_WRITE_PREFIX) or path in _LIVE_POST_PATHS
+
+
+def _is_cacheable_asset(path: str, method: str, status: int) -> bool:
+    """M09A.2 regression fix: the private cache exemption covers only
+    successful (200) GET/HEAD responses whose path is a recognized
+    content-hashed build asset under /assets/. Errors and every other
+    response remain no-store."""
+    if method not in ("GET", "HEAD") or status != 200:
+        return False
+    if not path.startswith(_ASSET_PREFIX):
+        return False
+    basename = path.rsplit("/", 1)[-1]
+    return _ASSET_NAME_RE.match(basename) is not None
 
 
 class PrivateBoundaryMiddleware:
@@ -228,7 +251,7 @@ class PrivateBoundaryMiddleware:
                 headers = MutableHeaders(scope=message)
                 for name, value in _SECURITY_HEADERS:
                     headers[name.decode()] = value.decode()
-                if not path.startswith(_ASSET_PREFIX):
+                if not _is_cacheable_asset(path, method, message["status"]):
                     for name, value in _NO_STORE_HEADERS:
                         headers[name.decode()] = value.decode()
             await send(message)

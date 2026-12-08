@@ -24,31 +24,48 @@
 # The read API stays loopback-only. This wrapper adds no network surface and no
 # automatically starting system service.
 #
+# M09A.2 (ADR 0009): the scheduler is authorized SEPARATELY and explicitly.
+# `approve` records a local non-secret digest of the approved config +
+# tick/page budget (owner-readable file outside the checkout, mode 0600);
+# `start` verifies it and refuses when missing/revoked/mismatched, and the
+# rendered job passes `--approval-file` so the scheduler re-verifies the
+# approval before the first pass and before EVERY pass (fail closed, zero
+# provider dispatch, on any drift). `stop` disarms both restart conditions
+# but REMEMBERS the approval (a maintenance stop leaves the jobs disarmed
+# until an explicit `start`, which re-verifies). `revoke` removes the record.
+#
 # Usage:
 #   ops/scheduler.sh install         render (KeepAlive=false) + register the launchd job (does NOT start it)
-#   ops/scheduler.sh start           explicit owner-approved start (KeepAlive=true + bootstrap); refuses duplicates
-#   ops/scheduler.sh stop            unregister (SIGTERM, clean shutdown after the current source) + render KeepAlive=false
-#   ops/scheduler.sh status          launchd state, pid, duplicate check, last log lines
+#   ops/scheduler.sh approve         record the scheduler authorization (digest of config + tick/pages)
+#   ops/scheduler.sh revoke          remove the authorization (start then fails closed)
+#   ops/scheduler.sh start           explicit owner-approved start (verifies approval; KeepAlive=true + bootstrap); refuses duplicates
+#   ops/scheduler.sh stop            unregister (SIGTERM, clean shutdown after the current source) + render KeepAlive=false; approval is kept
+#   ops/scheduler.sh status          launchd state, pid, approval state, duplicate check, last log lines
 #   ops/scheduler.sh logs [N]        last N log lines (default 50)
 #   ops/scheduler.sh render [true|false] [out]   render the plist for review (default: false, /dev/stdout)
 #   ops/scheduler.sh ensure-stopped  exit 1 if the scheduler is running — run this BEFORE
 #                                    migrations or live catalog writes
 #   ops/scheduler.sh remove          stop + unregister + delete the rendered plist
 #
-# Environment overrides: ROLERADAR_TICK_SECONDS (default 300), ROLERADAR_MAX_PAGES (default 2).
+# Environment overrides: ROLERADAR_TICK_SECONDS (default 300), ROLERADAR_MAX_PAGES (default 2),
+# ROLERADAR_AGENT_DIR, ROLERADAR_STATE_DIR, ROLERADAR_LOG_DIR, ROLERADAR_CONFIG,
+# ROLERADAR_SCHEDULER_APPROVAL (default $ROLERADAR_STATE_DIR/scheduler-approval.json).
 # Logs: ~/Library/Logs/roleradar/scheduler.log (persistent, unbuffered).
 
 set -euo pipefail
 
 LABEL="com.roleradar.scheduler"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AGENT_DIR="$HOME/Library/LaunchAgents"
+AGENT_DIR="${ROLERADAR_AGENT_DIR:-$HOME/Library/LaunchAgents}"
+STATE_DIR="${ROLERADAR_STATE_DIR:-$HOME/.config/roleradar}"
+LOG_DIR="${ROLERADAR_LOG_DIR:-$HOME/Library/Logs/roleradar}"
 PLIST="$AGENT_DIR/$LABEL.plist"
 TEMPLATE="$REPO_DIR/ops/$LABEL.plist"
-LOG_DIR="$HOME/Library/Logs/roleradar"
 LOG_FILE="$LOG_DIR/scheduler.log"
 TICK_SECONDS="${ROLERADAR_TICK_SECONDS:-300}"
 MAX_PAGES="${ROLERADAR_MAX_PAGES:-2}"
+APPROVAL_FILE="${ROLERADAR_SCHEDULER_APPROVAL:-$STATE_DIR/scheduler-approval.json}"
+CONFIG_FILE="${ROLERADAR_CONFIG:-$REPO_DIR/config.toml}"
 UID_DOMAIN="gui/$(id -u)"
 
 scheduler_pids() {
@@ -70,13 +87,37 @@ render_plist() {
     local out="${2:-$PLIST}"
     local uv_bin
     uv_bin="$(command -v uv)"
+    mkdir -p "$(dirname "$out")"
     sed -e "s|__REPO_DIR__|$REPO_DIR|g" \
         -e "s|__UV_BIN__|$uv_bin|g" \
         -e "s|__LOG_DIR__|$LOG_DIR|g" \
         -e "s|__TICK_SECONDS__|$TICK_SECONDS|g" \
         -e "s|__MAX_PAGES__|$MAX_PAGES|g" \
+        -e "s|__APPROVAL_FILE__|$APPROVAL_FILE|g" \
         -e "s|__KEEP_ALIVE__|$keep_alive|g" \
         "$TEMPLATE" > "$out"
+}
+
+approval_verify() {
+    # Fail-closed check of the separate scheduler authorization.
+    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+        schedule-approval verify --file "$APPROVAL_FILE" \
+        --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES")
+}
+
+cmd_approve() {
+    mkdir -p "$STATE_DIR" "$LOG_DIR"
+    chmod 700 "$STATE_DIR" 2>/dev/null || true
+    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+        schedule-approval approve --file "$APPROVAL_FILE" \
+        --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES" \
+        --note "ops/scheduler.sh approve (M09A.2)")
+    echo "approve: the scheduler re-verifies this digest before every provider dispatch"
+}
+
+cmd_revoke() {
+    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+        schedule-approval revoke --file "$APPROVAL_FILE")
 }
 
 cmd_render() {
@@ -89,7 +130,7 @@ cmd_render() {
 }
 
 cmd_install() {
-    mkdir -p "$AGENT_DIR" "$LOG_DIR"
+    mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
     # Register only: KeepAlive=false + RunAtLoad=false => bootstrap starts
     # nothing and no restart condition exists.
     render_plist false "$PLIST"
@@ -108,7 +149,14 @@ cmd_start() {
         echo "start: refused — a 'roleradar schedule' process is already running (pids: $(scheduler_pids | tr '\n' ' ')); the advisory lock would also reject a second instance" >&2
         exit 1
     fi
-    mkdir -p "$AGENT_DIR" "$LOG_DIR"
+    # M09A.2: separate explicit authorization — fail closed on missing,
+    # revoked, or mismatched approval (zero provider dispatch).
+    if ! approval_verify; then
+        echo "start: REFUSED — scheduler approval at $APPROVAL_FILE is missing, revoked, or does not match the current config/tick/pages" >&2
+        echo "start: run 'ops/scheduler.sh approve' after the owner approves source, cadence, scope, request budget, retention and deployment config" >&2
+        exit 1
+    fi
+    mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
     # Explicit start: re-render with KeepAlive=true so a crash is recovered,
     # then (re)bootstrap — bootstrap of this render starts the job now.
     render_plist true "$PLIST"
@@ -166,6 +214,14 @@ cmd_status() {
         launchctl list "$LABEL" || true
     else
         echo "status: $LABEL is not registered (run 'ops/scheduler.sh install' to register)"
+    fi
+    # M09A.2 approval state (digest comparison only; never prints config).
+    if (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+        schedule-approval verify --file "$APPROVAL_FILE" \
+        --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES") >/dev/null 2>&1; then
+        echo "status: scheduler approval at $APPROVAL_FILE is VALID for the current config/tick/pages"
+    else
+        echo "status: scheduler approval at $APPROVAL_FILE is MISSING/REVOKED/MISMATCHED — start would fail closed"
     fi
     local pids
     pids="$(scheduler_pids)"
@@ -238,6 +294,8 @@ cmd_remove() {
 
 case "${1:-}" in
     install) cmd_install ;;
+    approve) cmd_approve ;;
+    revoke) cmd_revoke ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
     status) cmd_status ;;

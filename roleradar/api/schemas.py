@@ -340,6 +340,20 @@ class Health(BaseModel):
     status: str
 
 
+class Ready(BaseModel):
+    """M09A.2 coarse readiness (process + bounded database check).
+
+    `release` is a non-secret release identifier (app version or the
+    ROLERADAR_RELEASE override); `schema_revision` is the installed Alembic
+    revision. While the database check fails the endpoint answers 503
+    `unavailable`.
+    """
+
+    status: str
+    release: str | None = None
+    schema_revision: str | None = None
+
+
 # --- M04E mode-C live lookup (ADR 0007 C) -----------------------------------
 # Transient, user-initiated lookup responses. Served with
 # `Cache-Control: no-store`; results live only in the client's component

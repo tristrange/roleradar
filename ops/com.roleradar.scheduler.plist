@@ -26,6 +26,14 @@
         <string>__TICK_SECONDS__</string>
         <string>--max-pages</string>
         <string>__MAX_PAGES__</string>
+        <!-- M09A.2: separate explicit scheduler authorization. The approval
+             file holds only a non-secret digest of the approved config +
+             tick/page budget (owner-readable, outside the checkout); the
+             scheduler re-verifies it before the first pass and before EVERY
+             pass and fails closed (zero provider dispatch) on missing,
+             revoked, or mismatched approval. -->
+        <string>--approval-file</string>
+        <string>__APPROVAL_FILE__</string>
     </array>
     <key>WorkingDirectory</key>
     <string>__REPO_DIR__</string>
