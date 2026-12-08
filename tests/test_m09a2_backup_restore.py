@@ -17,6 +17,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -200,6 +201,40 @@ def test_backup_restore_drill_on_synthetic_data(drill_db: dict[str, int], tmp_pa
     # the key is NOT stored with the backups
     assert not (dest / "backup.key").exists()
 
+    # post-backup durable state in the ORIGINAL: a newer ledger row (high-water)
+    # and a newer removal audit row for freehire (a completed post-backup purge)
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker as sm
+
+    eng = create_engine(DRILL_DSN, pool_pre_ping=True)
+    fac = sm(bind=eng, expire_on_commit=False)
+    later = datetime.now(UTC) + timedelta(seconds=5)
+    with fac() as s:
+        from roleradar.models import OccurrenceRemoval, ProviderRequest
+
+        s.add(ProviderRequest(source_key="jobicy", group_key=None, requested_at=later))
+        s.add(
+            OccurrenceRemoval(
+                source_key="freehire",
+                reason="expired",
+                removed_at=later,
+                occurrences_removed=2,
+                vacancies_emptied=0,
+                match_edges_removed=0,
+                rejections_scrubbed=0,
+            )
+        )
+        s.execute(text("DELETE FROM source_occurrences WHERE source_key='freehire'"))
+        s.commit()
+        orig_ledger = s.execute(text("SELECT count(*) FROM provider_requests")).scalar_one()
+        orig_freehire = s.execute(
+            text("SELECT count(*) FROM source_occurrences WHERE source_key='freehire'")
+        ).scalar_one()
+    eng.dispose()
+    assert orig_freehire == 0  # the original purged freehire after the backup
+
     # restore into an isolated database (original untouched, writers off)
     r = run(
         [
@@ -215,6 +250,7 @@ def test_backup_restore_drill_on_synthetic_data(drill_db: dict[str, int], tmp_pa
         timeout=300,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    assert "reconcile:" in r.stdout
 
     # verify the restored copy (counts only)
     restored = f"postgresql://roleradar:roleradar@127.0.0.1:5432/{RESTORED}"
@@ -228,17 +264,34 @@ def test_backup_restore_drill_on_synthetic_data(drill_db: dict[str, int], tmp_pa
 
     assert int(q("SELECT count(*) FROM vacancies")) == drill_db["vacancies"]
     assert int(q("SELECT count(*) FROM vacancy_decisions")) == drill_db["decisions"]
-    # request-ledger high-water state carried over conservatively
-    assert int(q("SELECT count(*) FROM provider_requests")) == drill_db["ledger"]
-    # removal audit replayed (and extended by the restore's own purge of the
-    # due expired occurrence — see below)
-    assert int(q("SELECT count(*) FROM occurrence_removals")) >= drill_db["removals"]
+    # request-ledger high-water state never rolls back: the restored copy keeps
+    # the backup rows PLUS everything the original recorded after the backup
+    # (same-second rows around the second-truncated stamp are conservatively
+    # recovered too — over-counting is fail-safe for quotas)
+    assert int(q("SELECT count(*) FROM provider_requests")) >= orig_ledger
+    assert int(q("SELECT count(*) FROM provider_requests WHERE source_key='jobicy'")) == 1
+    # removal audit replayed (backup rows + restore purge + copied newer rows)
+    assert int(q("SELECT count(*) FROM occurrence_removals")) >= drill_db["removals"] + 1
     # schema verified
     assert q("SELECT version_num FROM alembic_version")
     # the due (expired) himalayas occurrence was PURGED on the restored copy
     # by the retention pass, while the source drill DB still holds it
     assert int(q("SELECT count(*) FROM source_occurrences WHERE source_key='himalayas'")) == 0
     assert int(q("SELECT count(*) FROM occurrence_removals WHERE source_key='himalayas'")) >= 1
+    # P1 reconciliation: the post-backup freehire purge is reconciled — the
+    # restored copy must NOT resurrect freehire content (exact erased rows
+    # cannot be re-established from the allowlisted audit, so the namespace is
+    # purged in the copy)
+    assert int(q("SELECT count(*) FROM source_occurrences WHERE source_key='freehire'")) == 0
+    assert (
+        int(
+            q(
+                "SELECT count(*) FROM occurrence_removals "
+                "WHERE source_key='freehire' AND reason='restore_reconciled'"
+            )
+        )
+        == 1
+    )
     src = subprocess.run(
         [
             "psql",
@@ -251,6 +304,66 @@ def test_backup_restore_drill_on_synthetic_data(drill_db: dict[str, int], tmp_pa
         timeout=60,
     )
     assert int(src.stdout.strip()) == drill_db["expired_occ"] == 1  # original untouched
+
+
+def test_restore_refuses_production_and_existing_targets(
+    drill_db: dict[str, int], tmp_path: Path
+) -> None:
+    env = _env(tmp_path)
+    assert run(["bash", str(OPS / "backup.sh"), "approve"], env).returncode == 0
+    assert (
+        run(["bash", str(OPS / "backup.sh"), "run", "--dest", str(tmp_path / "b")], env).returncode
+        == 0
+    )
+    enc = next((tmp_path / "b").glob("*.sql.enc"))
+    # the configured production database is never a valid target
+    r = run(
+        ["bash", str(OPS / "restore.sh"), "run", "--backup", str(enc), "--target-db", DRILL],
+        env,
+    )
+    assert r.returncode == 1
+    assert "production database" in r.stderr
+    # an existing database is never dropped
+    r = subprocess.run(
+        ["psql", ADMIN, "-c", f"CREATE DATABASE {RESTORED}"], capture_output=True, text=True
+    )
+    assert r.returncode == 0
+    r = run(
+        ["bash", str(OPS / "restore.sh"), "run", "--backup", str(enc), "--target-db", RESTORED],
+        env,
+    )
+    assert r.returncode == 1
+    assert "already exists" in r.stderr and "refusing to drop" in r.stderr
+    subprocess.run(["psql", ADMIN, "-c", f"DROP DATABASE {RESTORED}"], capture_output=True)
+
+
+def test_interrupted_backup_leaves_no_plaintext_or_partial_output(
+    drill_db: dict[str, int], tmp_path: Path
+) -> None:
+    # P2 fix: the dump streams straight into encryption; an interrupted run
+    # must not leave a plaintext .sql or a partial .enc behind.
+    env = _env(tmp_path)
+    assert run(["bash", str(OPS / "backup.sh"), "approve"], env).returncode == 0
+    slow_dump = tmp_path / "slow-pg-dump.sh"
+    slow_dump.write_text("#!/usr/bin/env bash\necho 'CREATE TABLE partial;'\nsleep 60\n")
+    slow_dump.chmod(0o755)
+    env["ROLERADAR_PG_DUMP_CMD"] = str(slow_dump)
+    dest = tmp_path / "backups"
+    proc = subprocess.Popen(
+        ["bash", str(OPS / "backup.sh"), "run", "--dest", str(dest)],
+        cwd=REPO,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,  # kill the whole pipeline (dump | openssl)
+    )
+    time.sleep(3)
+    os.killpg(proc.pid, 15)  # SIGTERM the process group
+    proc.wait(timeout=15)
+    assert proc.returncode != 0
+    files = list(dest.glob("*")) if dest.exists() else []
+    assert files == [], f"interrupted backup left files: {files}"
 
 
 def test_restore_refuses_wrong_key(drill_db: dict[str, int], tmp_path: Path) -> None:

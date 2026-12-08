@@ -496,20 +496,34 @@ def _cmd_schedule(config: Config, args: argparse.Namespace) -> int:
         return 2
 
     # M09A.2: the launchd deployment requires the separate scheduler approval.
-    # The digest is recomputed from the ACTUAL config file at every check, so a
-    # material config change after login/restart fails closed mid-loop.
+    # The check is bound to the configuration ACTUALLY EXECUTING: the digest
+    # captured at process start (what `config` was loaded from). A material
+    # on-disk config change after login/restart — even if re-approved on disk
+    # before the next tick — fails closed mid-loop, because the running process
+    # still executes the old config; a restart is required to apply it.
     approval_check = None
     if args.approval_file is not None:
         approval_file = args.approval_file
         config_path = resolve_config_path(args.config)
+        startup_digest = approval_digest(
+            config_path=config_path,
+            tick_seconds=args.tick_seconds,
+            max_pages=args.max_pages,
+        )
 
         def approval_check() -> tuple[bool, str]:
-            expected = approval_digest(
+            current = approval_digest(
                 config_path=config_path,
                 tick_seconds=args.tick_seconds,
                 max_pages=args.max_pages,
             )
-            return verify_approval(approval_file, expected)
+            if current != startup_digest:
+                return False, (
+                    "config file changed since scheduler startup (material config "
+                    "change); the running process still executes the old config — "
+                    "restart required"
+                )
+            return verify_approval(approval_file, startup_digest)
 
     stop = threading.Event()
 

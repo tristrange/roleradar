@@ -21,6 +21,11 @@
         <string>python</string>
         <string>-m</string>
         <string>roleradar</string>
+        <!-- M09A.2: the job runs the SAME explicitly approved config that the
+             approval digest was computed over (ROLERADAR_CONFIG), not the
+             checkout default. -->
+        <string>--config</string>
+        <string>__CONFIG_FILE__</string>
         <string>schedule</string>
         <string>--tick-seconds</string>
         <string>__TICK_SECONDS__</string>

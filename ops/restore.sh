@@ -109,6 +109,19 @@ cmd_run() {
     check_quiescent
     local release_dir="${ROLERADAR_RELEASE_DIR:-$REPO_DIR}"
     local dsn="${ROLERADAR_DATABASE_URL:-}"
+    local orig_db="${dsn##*/}"
+    # P1: NEVER target the production/original database, and never drop an
+    # existing database — the restore target must be a fresh, nonexistent name.
+    if [ "$target" = "${EXPECTED_DATABASE:-$orig_db}" ] || [ "$target" = "$orig_db" ]; then
+        echo "restore: REFUSED — target '$target' is the configured production database; choose an isolated name" >&2
+        exit 1
+    fi
+    local exists
+    exists="$(admin_psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$target'" 2>/dev/null | tr -d '[:space:]')"
+    if [ "$exists" = "1" ]; then
+        echo "restore: REFUSED — target database '$target' already exists; refusing to drop it (choose a fresh isolated name)" >&2
+        exit 1
+    fi
     # Point at the restored database for the CLI steps below.
     local base="${dsn%/*}"  # strip only the last path segment (the db name)
     local target_dsn
@@ -116,23 +129,44 @@ cmd_run() {
     local target_libpq
     target_libpq="$(libpq_dsn "${base}/${target}")"
 
-    echo "== restore: isolated target database '$target' (original untouched) =="
-    admin_psql -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $target" || { echo "restore: DROP failed" >&2; exit 1; }
-    admin_psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $target" || { echo "restore: CREATE failed" >&2; exit 1; }
+    # Backup creation time from the manifest — required to reconcile the
+    # original's newer durable state; without it the high-water state is
+    # uncertain and the copy stays held offline.
+    local manifest stamp
+    manifest="${backup%.sql.enc}.manifest.json"
+    if [ -f "$manifest" ]; then
+        stamp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at_utc"])' "$manifest" 2>/dev/null || true)"
+    fi
+    if [ -z "$stamp" ]; then
+        stamp="$(basename "$backup" | sed -n 's/^roleradar-\([0-9T]*\)Z\..*/\1/p')"
+        # normalize 20261208T041500Z -> 2026-12-08T04:15:00+00:00
+        if [ -n "$stamp" ]; then
+            stamp="$(python3 -c 'import sys,datetime; s=sys.argv[1]; print(datetime.datetime.strptime(s,"%Y%m%dT%H%M%S").replace(tzinfo=datetime.UTC).isoformat())' "$stamp")"
+        fi
+    fi
+    [ -n "$stamp" ] || { echo "restore: REFUSED — no manifest/stamp for the backup; high-water state uncertain, the copy would stay held offline" >&2; exit 1; }
 
-    echo "== restore: decrypt to a private temp file and load =="
+    echo "== restore: decrypt and validate the backup BEFORE creating anything =="
     local tmp
     tmp="$(mktemp "${TMPDIR:-/tmp}/roleradar-restore.XXXXXX.sql")"
-    trap 'rm -f "$tmp"' EXIT
+    cleanup() { rm -f "$tmp"; }
+    trap cleanup EXIT
+    trap 'exit 1' TERM INT HUP
     chmod 600 "$tmp"
     openssl enc -d -aes-256-cbc -pbkdf2 -in "$backup" -out "$tmp" -pass file:"$KEY_FILE" \
-        || { echo "restore: decryption failed (wrong key/corrupt backup)" >&2; exit 1; }
+        || { echo "restore: decryption failed (wrong key/corrupt backup); nothing was created" >&2; exit 1; }
+    [ -s "$tmp" ] || { echo "restore: decrypted backup is empty" >&2; exit 1; }
+
+    echo "== restore: create fresh isolated target '$target' (original untouched) =="
+    admin_psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $target" || { echo "restore: CREATE failed" >&2; exit 1; }
+
+    echo "== restore: load the dump via stdin (the file need not exist inside the container) =="
     if [ -n "${ROLERADAR_PSQL_CMD:-}" ]; then
-        app_psql "$target_libpq" -v ON_ERROR_STOP=1 -f "$tmp" || { echo "restore: load failed" >&2; exit 1; }
+        app_psql "$target_libpq" -v ON_ERROR_STOP=1 < "$tmp" || { echo "restore: load failed" >&2; exit 1; }
     else
-        app_psql -d "$target" -v ON_ERROR_STOP=1 -f "$tmp" || { echo "restore: load failed" >&2; exit 1; }
+        app_psql -d "$target" -v ON_ERROR_STOP=1 < "$tmp" || { echo "restore: load failed" >&2; exit 1; }
     fi
-    rm -f "$tmp"; trap - EXIT
+    rm -f "$tmp"; trap - EXIT; trap - TERM INT HUP
 
     echo "== restore: verify schema =="
     local head
@@ -140,24 +174,31 @@ cmd_run() {
     [ -n "$head" ] || { echo "restore: restored database has no alembic_version" >&2; exit 1; }
     echo "restored schema revision: $head"
 
+    echo "== restore: reconcile the original's newer durable state (policies, removals, ledger, embargoes) =="
+    (cd "$release_dir" && uv run --no-sync python -m roleradar.restore_reconcile \
+        --original "$dsn" --target "$target_dsn" --after "$stamp") \
+        || { echo "restore: reconciliation failed; the copy stays held offline" >&2; exit 1; }
+
     echo "== restore: replay known removals + re-apply current source policies =="
-    # The dump already carries occurrence_removals; re-run retention/purge and
-    # the replan path on the restored copy so current source policies apply.
+    # Re-run retention/purge and the replan path on the restored copy so the
+    # reconciled + current source policies apply before any read.
     (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" uv run --no-sync python -m roleradar retention --all) \
         || { echo "restore: retention/purge on restored copy failed" >&2; exit 1; }
     (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" uv run --no-sync python -m roleradar reconcile-matches) \
         || { echo "restore: replan on restored copy failed" >&2; exit 1; }
 
     echo "== restore: verification queries (counts only, never content) =="
-    local decisions removals ledger vacancies tlibpq
+    local decisions removals ledger vacancies tlibpq embargoes
     tlibpq="$(libpq_dsn "$target_dsn")"
     decisions="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM vacancy_decisions' 2>/dev/null || echo '?')"
     removals="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
     ledger="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM provider_requests' 2>/dev/null || echo '?')"
     vacancies="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM vacancies' 2>/dev/null || echo '?')"
-    echo "vacancies=$vacancies vacancy_decisions=$decisions occurrence_removals=$removals provider_requests=$ledger"
+    embargoes="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM live_embargoes' 2>/dev/null || echo '?')"
+    echo "vacancies=$vacancies vacancy_decisions=$decisions occurrence_removals=$removals provider_requests=$ledger live_embargoes=$embargoes"
     echo "restore: OK — isolated copy at '$target'; original database untouched;"
-    echo "restore: erase check and reference usability are covered by tests/test_m09a2_backup_restore.py (synthetic drill);"
+    echo "restore: erased content reconciliation, ledger high-water and embargo recovery are covered by"
+    echo "restore: tests/test_m09a2_backup_restore.py (synthetic drill);"
     echo "restore: keep the original until the owner approves cutover; start with a FRESH process (new Undo signing key)."
 }
 

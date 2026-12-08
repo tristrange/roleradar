@@ -307,6 +307,48 @@ def test_schedule_rechecks_approval_before_every_pass(
     assert any("REFUSING provider dispatch" in line for line in lines)
 
 
+def test_approval_is_bound_to_the_loaded_config_not_disk(
+    engine: Engine, http_budgets: HttpBudgets, session_factory: sessionmaker, tmp_path: Path
+) -> None:
+    # P2 fix: if the owner edits the config and re-approves it on disk before
+    # the next tick, the running scheduler (still executing the startup config)
+    # must refuse — the approval check is bound to the digest captured at
+    # process start, and disk drift fails closed.
+    cfg = _write_config(tmp_path)
+    appr = tmp_path / "approval.json"
+    startup = approval_digest(config_path=cfg, tick_seconds=10.0, max_pages=1)
+    write_approval(appr, startup)
+    requests: list[httpx.Request] = []
+    transport = two_host_transport(requests)
+    config = make_config({"freehire": fh_config()}, http_budgets)
+    lines: list[str] = []
+    calls = {"n": 0}
+
+    def check() -> tuple[bool, str]:
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            # mid-run: edit the config and record a NEW approval matching it
+            cfg.write_text(cfg.read_text() + "\n# edited and re-approved mid-run\n")
+            write_approval(appr, approval_digest(config_path=cfg, tick_seconds=10.0, max_pages=1))
+            current = approval_digest(config_path=cfg, tick_seconds=10.0, max_pages=1)
+            if current != startup:
+                return False, "config file changed since scheduler startup; restart required"
+        return verify_approval(appr, startup)
+
+    code = run_schedule(
+        engine,
+        http_budgets,
+        config,
+        approval_check=check,
+        **_schedule_kwargs(FakeClock(), transport, lines),
+    )
+    assert code == 2
+    # exactly one pass dispatched (tick 1); tick 2 was refused on disk drift
+    # even though the on-disk approval was re-recorded to match the new file
+    assert len(requests) == 1
+    assert any("REFUSING provider dispatch" in line for line in lines)
+
+
 def test_schedule_cli_with_approval_file(
     engine: Engine, session_factory: sessionmaker, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -200,6 +200,46 @@ print(f"serve: web_mappings={len(web)} targets={targets} funnel={funnel}")
 ' || echo "serve: status unavailable (tailscale disconnected?)"
 }
 
+probe_ready_local() {
+    # Local loopback readiness probe for the update path. In `tailscale-serve`
+    # mode the private boundary (correctly) rejects a bare loopback request, so
+    # the trusted local probe supplies the configured boundary assertions
+    # (Host = private authority, Tailscale-User-Login = owner login, read from
+    # the app config, kept in a 0600 temp file, never printed or logged) — the
+    # endpoint itself is NOT weakened. In local mode no extra headers are sent.
+    local url="$1"
+    local cfg="${ROLERADAR_CONFIG:-}"
+    local hdr
+    hdr="$(mktemp "${TMPDIR:-/tmp}/roleradar-probe-headers.XXXXXX")"
+    chmod 600 "$hdr"
+    if [ -n "$cfg" ] && [ -f "$cfg" ]; then
+        python3 - "$cfg" "$hdr" <<'PY'
+import sys, tomllib
+from urllib.parse import urlsplit
+try:
+    raw = tomllib.load(open(sys.argv[1], "rb"))
+except Exception:
+    raise SystemExit
+api = raw.get("api", {})
+if (
+    api.get("deployment_mode") == "tailscale-serve"
+    and api.get("private_origin")
+    and api.get("tailscale_owner_login")
+):
+    authority = urlsplit(api["private_origin"]).hostname or ""
+    with open(sys.argv[2], "w") as fh:
+        fh.write(f'header = "Host: {authority}"\n')
+        fh.write(f'header = "Tailscale-User-Login: {api["tailscale_owner_login"]}"\n')
+PY
+    fi
+    if [ -s "$hdr" ]; then
+        curl -s -o /dev/null -w '%{http_code}' --max-time 2 -K "$hdr" "$url" 2>/dev/null || true
+    else
+        curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || true
+    fi
+    rm -f "$hdr"
+}
+
 https_ready_probe() {
     # Optional authorized HTTPS health route (opt-in per run). Reads the
     # origin from the app config; prints only the HTTP code + coarse status.
@@ -424,16 +464,24 @@ except Exception: print(-1)')"
     [ "$after_head" = "$new_head" ] || die "post-upgrade head '$after_head' != new head '$new_head'"
     echo "schema now at: $after_head"
 
-    step "point the deployment at the prepared release"
-    # Scripted, printed edit of the owner's host env (outside the checkout).
+    step "point the deployment at the prepared release and record the new expected head"
+    # Scripted, printed edits of the owner's host env (outside the checkout):
+    # the release switch AND the successfully verified new Alembic head, so the
+    # wrapper's schema preflight accepts the migrated release after restart.
     if grep -q '^ROLERADAR_RELEASE_DIR=' "$HOST_ENV"; then
         sed -i.bak "s|^ROLERADAR_RELEASE_DIR=.*|ROLERADAR_RELEASE_DIR=\"$new_release\"|" "$HOST_ENV"
         rm -f "$HOST_ENV.bak"
     else
         printf 'ROLERADAR_RELEASE_DIR="%s"\n' "$new_release" >> "$HOST_ENV"
     fi
+    if grep -q '^EXPECTED_ALEMBIC_HEAD=' "$HOST_ENV"; then
+        sed -i.bak "s|^EXPECTED_ALEMBIC_HEAD=.*|EXPECTED_ALEMBIC_HEAD=\"$new_head\"|" "$HOST_ENV"
+        rm -f "$HOST_ENV.bak"
+    else
+        printf 'EXPECTED_ALEMBIC_HEAD="%s"\n' "$new_head" >> "$HOST_ENV"
+    fi
     chmod 600 "$HOST_ENV"
-    echo "host env now: ROLERADAR_RELEASE_DIR=$new_release"
+    echo "host env now: ROLERADAR_RELEASE_DIR=$new_release EXPECTED_ALEMBIC_HEAD=$new_head"
 
     step "local readiness check of the prepared release (bounded)"
     # Start the prepared release once on the configured loopback port, poll
@@ -445,7 +493,9 @@ except Exception: print(-1)')"
         >/dev/null 2>&1 &)
     local ready_code="" listener_pid="" i
     for i in $(seq 1 30); do
-        ready_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$port/ready" 2>/dev/null || true)"
+        # trusted local probe: supplies the configured boundary assertions in
+        # private mode (the endpoint itself is not weakened)
+        ready_code="$(probe_ready_local "http://127.0.0.1:$port/ready")"
         listener_pid="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
         if [ "$ready_code" = "200" ] && [ -n "$listener_pid" ]; then
             break

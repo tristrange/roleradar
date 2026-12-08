@@ -94,6 +94,7 @@ render_plist() {
         -e "s|__TICK_SECONDS__|$TICK_SECONDS|g" \
         -e "s|__MAX_PAGES__|$MAX_PAGES|g" \
         -e "s|__APPROVAL_FILE__|$APPROVAL_FILE|g" \
+        -e "s|__CONFIG_FILE__|$CONFIG_FILE|g" \
         -e "s|__KEEP_ALIVE__|$keep_alive|g" \
         "$TEMPLATE" > "$out"
 }

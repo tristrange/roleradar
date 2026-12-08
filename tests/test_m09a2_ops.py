@@ -286,6 +286,9 @@ def test_scheduler_plist_render_lint_clean_and_carries_approval_file(
     text = out.read_text()
     assert "--approval-file" in text
     assert str(tmp_path / "state" / "scheduler-approval.json") in text
+    # the job runs the SAME explicitly approved config the approval hashed
+    assert "--config" in text
+    assert str(tmp_path / "config.toml") in text
     assert "<false/>" in text  # KeepAlive=false at install
     lint = run(["plutil", "-lint", str(out)], os.environ.copy())
     assert lint.returncode == 0 and "OK" in lint.stdout
@@ -585,13 +588,56 @@ def test_host_update_happy_path_on_disposable_db(stubs, tmp_path) -> None:
     assert "schema now at:" in out
     assert "/ready answered 200 locally" in out
     assert "scheduler left stopped" in out
-    # host env now points at the prepared release
-    assert f'ROLERADAR_RELEASE_DIR="{rel}"' in host_env.read_text()
+    # host env now points at the prepared release AND records the verified new head
+    env_text = host_env.read_text()
+    assert f'ROLERADAR_RELEASE_DIR="{rel}"' in env_text
+    assert f'EXPECTED_ALEMBIC_HEAD="{HEAD}"' in env_text
     # the web job is armed again after the update
     plist = (tmp_path / "agents" / "com.roleradar.web.plist").read_text()
     assert "<true/>" in plist and "SuccessfulExit" in plist
-    # the disposable database was NOT modified beyond a no-op upgrade
-    assert HEAD  # sanity
+
+
+def _private_config(path: Path, port: int) -> Path:
+    path.write_text(
+        "[database]\n"
+        f'url = "{DSN_TEST}"\n'
+        "\n[api]\n"
+        'host = "127.0.0.1"\n'
+        f"port = {port}\n"
+        'deployment_mode = "tailscale-serve"\n'
+        'private_origin = "https://mac-magic.example.ts.net"\n'
+        'tailscale_owner_login = "owner@example.com"\n'
+        "\n[sources.freehire]\n"
+        "enabled = false\n"
+        'base_url = "https://freehire.test/api/v1/jobs/search"\n'
+        "page_size = 5\n"
+        'display_name = "Freehire"\n'
+        'site_url = "https://freehire.test"\n'
+    )
+    return path
+
+
+def test_host_update_local_probe_is_authenticated_in_private_mode(stubs, tmp_path) -> None:
+    # P1 fix: the update's local /ready probe must supply the configured
+    # boundary assertions in tailscale-serve mode (the endpoint is not
+    # weakened) — otherwise a healthy private release would be killed.
+    port = 18130
+    env = base_env(stubs, tmp_path, port)
+    env["STUB_UV_INTERCEPT_SERVE"] = "0"  # real server for the readiness probe
+    env["ROLERADAR_STOP_GRACE_SECONDS"] = "3"
+    config = _private_config(tmp_path / "private-config.toml", port)
+    write_host_env(Path(env["ROLERADAR_HOST_ENV"]), release=REPO, config=config, port=port)
+    rel = _fake_release(tmp_path)
+    r = run(
+        ["bash", str(OPS / "host.sh"), "update", "--release", str(rel), "--allow-no-backup"],
+        env,
+        timeout=300,
+    )
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    assert "/ready answered 200 locally" in r.stdout
+    # the probe never leaked the configured login/origin into logs or output
+    assert "owner@example.com" not in r.stdout + r.stderr
+    assert "mac-magic.example.ts.net" not in r.stdout + r.stderr
 
 
 def test_host_update_refuses_on_schema_head_mismatch(stubs, tmp_path) -> None:

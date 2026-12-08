@@ -112,19 +112,24 @@ cmd_run() {
     local db="${EXPECTED_DATABASE:-roleradar}"
     mkdir -p "$dest"
     chmod 700 "$dest"
-    local stamp dump enc manifest
+    local stamp enc manifest
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-    dump="$dest/roleradar-$stamp.sql"
-    enc="$dump.enc"
+    enc="$dest/roleradar-$stamp.sql.enc"
     manifest="$dest/roleradar-$stamp.manifest.json"
-    echo "run: taking consistent dump of database '$db' (encrypted at creation; key stays at $KEY_FILE)"
+    echo "run: taking consistent dump of database '$db' (streamed straight into encryption; key stays at $KEY_FILE)"
+    # Encrypted at creation: the plaintext dump is NEVER materialized on disk —
+    # pg_dump streams into openssl, and any interruption removes the partial
+    # encrypted output (an unencrypted leftover would defeat the whole design).
+    cleanup() { rm -f "$enc" "$manifest"; }
+    trap cleanup EXIT
+    trap 'exit 1' TERM INT HUP
     # shellcheck disable=SC2086
-    $(pg_dump_cmd) > "$dump" || { rm -f "$dump"; echo "run: pg_dump failed" >&2; exit 1; }
-    chmod 600 "$dump"
-    openssl enc -aes-256-cbc -pbkdf2 -salt -in "$dump" -out "$enc" -pass file:"$KEY_FILE" \
-        || { rm -f "$dump" "$enc"; echo "run: encryption failed" >&2; exit 1; }
-    rm -f "$dump"  # only the encrypted copy remains
+    if ! $(pg_dump_cmd) | openssl enc -aes-256-cbc -pbkdf2 -salt -out "$enc" -pass file:"$KEY_FILE"; then
+        echo "run: dump/encryption failed; partial output removed" >&2
+        exit 1
+    fi
     chmod 600 "$enc"
+    trap - EXIT
     # Manifest: release, schema, catalog lineage, time, included source
     # policies, outstanding removal obligations. Counts only — no content.
     local release schema removals policies

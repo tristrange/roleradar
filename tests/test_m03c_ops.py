@@ -31,11 +31,17 @@ def test_install_render_never_auto_starts_or_restarts(tmp_path: Path) -> None:
     assert d["RunAtLoad"] is False  # no start at load/login
     assert d["KeepAlive"] is False  # no keep-alive from mere installation
     args = d["ProgramArguments"]
-    # Run from source: `uv run python -m roleradar schedule ...` — the project
-    # is not installed into .venv ([tool.uv] package = false), so the CLI is
-    # imported via the repository root that `python -m` puts on sys.path.
-    assert args[1:6] == ["run", "python", "-m", "roleradar", "schedule"]
+    # Run from source: `uv run python -m roleradar --config <approved> schedule ...`
+    # — the project is not installed into .venv ([tool.uv] package = false), so
+    # the CLI is imported via the repository root that `python -m` puts on
+    # sys.path. M09A.2: the job runs the SAME explicitly approved config that
+    # the scheduler-approval digest was computed over, and re-verifies that
+    # approval (--approval-file) before every provider dispatch.
+    assert args[1:6] == ["run", "python", "-m", "roleradar", "--config"]
+    assert args[6].endswith("config.toml")  # the rendered ROLERADAR_CONFIG path
+    assert "schedule" in args
     assert "--tick-seconds" in args and "--max-pages" in args
+    assert "--approval-file" in args
     # Persistent, unbuffered logs.
     assert d["StandardOutPath"].endswith("/roleradar/scheduler.log")
     assert d["StandardErrorPath"] == d["StandardOutPath"]
