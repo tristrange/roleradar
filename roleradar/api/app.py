@@ -117,17 +117,20 @@ from __future__ import annotations
 
 import enum
 import json
+import os
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
@@ -154,6 +157,7 @@ from roleradar.api.schemas import (
     LiveSearchSourceOut,
     OccurrenceOut,
     ProviderCredit,
+    Ready,
     RelevanceDimensionOut,
     RelevanceOut,
     ReviewActionResult,
@@ -291,6 +295,23 @@ def create_app(
     if isinstance(bind, Engine):
         writer = ReviewWriter(bind, session_factory, sources, now)
 
+    # M09A.2 (ADR 0009): `/ready` needs a BOUNDED database check, so it uses
+    # its own single-connection engine with a short connect timeout and a 3 s
+    # statement timeout (the shared engine's connect is unbounded; a dead
+    # database must answer 503, not hang). Non-secret release identifier.
+    ready_engine: Engine | None = None
+    if isinstance(bind, Engine):
+        ready_connect_args: dict[str, Any] = {}
+        if bind.url.drivername.startswith("postgresql"):
+            ready_connect_args = {
+                "connect_timeout": 3,
+                "options": "-c statement_timeout=3000",
+            }
+        ready_engine = create_engine(
+            bind.url, pool_size=1, max_overflow=0, connect_args=ready_connect_args
+        )
+    release_id = os.environ.get("ROLERADAR_RELEASE") or app.version
+
     # M07A: review-bearing responses (personal state + action basis on /jobs,
     # and everything under /review) are never cached, including errors.
     @app.middleware("http")
@@ -310,6 +331,25 @@ def create_app(
     # the outermost middleware.
     if deployment is not None:
         app.add_middleware(PrivateBoundaryMiddleware, deployment=deployment)
+
+        # M09A.2 regression fix: FastAPI's default RequestValidationError
+        # handler echoes the raw request input (each error's "input" field),
+        # which on the private live endpoints would leak the search query.
+        # Private-mode validation errors are sanitized and never echo input;
+        # the boundary middleware still adds no-store + security headers.
+        @app.exception_handler(RequestValidationError)
+        async def _sanitized_private_validation_error(
+            request: Request, exc: RequestValidationError
+        ) -> JSONResponse:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": {
+                        "error": "invalid_request",
+                        "message": "the request body failed schema validation",
+                    }
+                },
+            )
 
     def to_relevance_out(a: RelevanceAssessment, scope: str = "discoverable") -> RelevanceOut:
         return RelevanceOut(
@@ -429,6 +469,16 @@ def create_app(
         # Live lookup responses must never enter a browser cache/storage.
         response.headers["Cache-Control"] = "no-store, max-age=0"
         response.headers["Pragma"] = "no-cache"
+
+    def _live_source_error_detail(exc: Exception, *, status: int) -> str:
+        """M09A.2 regression fix: in private mode the live-endpoint source
+        errors never echo the body-supplied source key; the messages below
+        are static. Local mode keeps the detailed (pattern-validated) text."""
+        if deployment is not None:
+            if status == 404:
+                return "unknown live source; no requests were made"
+            return "source is not on the reviewed live allowlist; no requests were made"
+        return str(exc)
 
     # ------------------------------------------------------------------
     # M07A review mutation guard: loopback Host, exact same Origin when
@@ -881,6 +931,31 @@ def create_app(
     @app.get("/health", response_model=Health)
     def health() -> Health:
         return Health(status="ok")
+
+    @app.get("/ready", response_model=Ready)
+    def ready(response: Response) -> Ready:
+        """M09A.2 (ADR 0009): coarse readiness — process is up AND one bounded
+        database check (SELECT 1 plus the installed Alembic revision) succeeds.
+        Answers 503 `unavailable` while the database is unreachable or
+        unmigrated; on success it carries a non-secret release identifier and
+        the schema revision. Process-only `/health` is unchanged. Both stay
+        under the private boundary and no-store in private mode."""
+        if ready_engine is None:
+            response.status_code = 503
+            return Ready(status="unavailable")
+        schema_revision: str | None = None
+        try:
+            with ready_engine.connect() as conn:
+                conn.exec_driver_sql("SELECT 1")
+                row = conn.exec_driver_sql("SELECT version_num FROM alembic_version").first()
+                schema_revision = row[0] if row is not None else None
+        except Exception:
+            response.status_code = 503
+            return Ready(status="unavailable")
+        if schema_revision is None:
+            response.status_code = 503
+            return Ready(status="unavailable")
+        return Ready(status="ready", release=release_id, schema_revision=schema_revision)
 
     @app.get("/jobs", response_model=JobList)
     def list_jobs(
@@ -1792,10 +1867,14 @@ def create_app(
             try:
                 outcome = live_service.lookup(payload.source)
             except UnknownLiveSourceError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from None
+                raise HTTPException(
+                    status_code=404, detail=_live_source_error_detail(exc, status=404)
+                ) from None
             except LiveSourceNotAllowedError as exc:
                 # Unapproved board (e.g. SEB): rejected BEFORE network dispatch.
-                raise HTTPException(status_code=403, detail=str(exc)) from None
+                raise HTTPException(
+                    status_code=403, detail=_live_source_error_detail(exc, status=403)
+                ) from None
             # M06A.1: transient deterministic assessment of the accepted rows
             # at the API presentation boundary (after provider validation and
             # filtering). In-memory ordinals from the normalized response
@@ -1886,11 +1965,16 @@ def create_app(
                     payload.source, query=payload.query, area=payload.area, pages=payload.pages
                 )
             except UnknownLiveSourceError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from None
+                raise HTTPException(
+                    status_code=404, detail=_live_source_error_detail(exc, status=404)
+                ) from None
             except LiveSourceNotAllowedError as exc:
                 # Unapproved source: rejected BEFORE network dispatch.
-                raise HTTPException(status_code=403, detail=str(exc)) from None
+                raise HTTPException(
+                    status_code=403, detail=_live_source_error_detail(exc, status=403)
+                ) from None
             except LiveSearchValidationError as exc:
+                # Static, sanitized message (never echoes the query term).
                 raise HTTPException(status_code=422, detail=str(exc)) from None
             # M06A.1: same transient assessment for the search result set;
             # ordinals follow the normalized response order across accepted

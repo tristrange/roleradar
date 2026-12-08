@@ -358,9 +358,12 @@ def test_boundary_passes_valid_request_and_forces_https(mw, echo) -> None:
 
 
 def test_boundary_keeps_hashed_assets_cacheable_but_still_protected(mw) -> None:
-    resp = _run(mw, _scope(path="/assets/app-abc123.js"), [])
+    # M09A.2 tightened rule: only a successful (200) GET of a recognized
+    # content-hashed asset basename is cacheable; see test_m09a2_private_gaps
+    # for the no-store cases (errors, non-hashed names, non-asset paths).
+    resp = _run(mw, _scope(path="/assets/app-1a2b3c4d.js"), [])
     assert resp["status"] == 200
-    assert b"cache-control" not in resp["headers"]  # same-origin assets stay cacheable
+    assert b"cache-control" not in resp["headers"]  # hashed asset stays cacheable
     assert resp["headers"][b"x-frame-options"] == b"DENY"
     assert resp["headers"][b"referrer-policy"] == b"no-referrer"
 
@@ -692,6 +695,7 @@ def static_dir(tmp_path: Path) -> Path:
     (d / "assets").mkdir(parents=True)
     (d / "index.html").write_text("<html><body>synthetic shell ZZSHELL</body></html>")
     (d / "assets" / "app.js").write_text("console.log('synthetic asset')")
+    (d / "assets" / "app-1a2b3c4d.js").write_text("console.log('synthetic hashed asset')")
     (d / "subdir").mkdir()
     (d / "subdir" / "index.html").write_text("<html>synthetic subdir</html>")
     return d
@@ -739,10 +743,19 @@ def test_private_reads_pass_with_full_boundary(client: TestClient, seeded, path:
     assert resp.headers["referrer-policy"] == "no-referrer"
     assert resp.headers["x-frame-options"] == "DENY"
     assert resp.headers["content-security-policy"] == "frame-ancestors 'none'"
-    if path == "/assets/app.js":
-        assert "no-store" not in resp.headers.get("cache-control", "")
-    else:
-        assert "no-store" in resp.headers["cache-control"]
+    # M09A.2: even under /assets/ only recognized content-hashed assets may
+    # cache; a plain app.js is no-store now (see test_m09a2_private_gaps).
+    assert "no-store" in resp.headers["cache-control"]
+
+
+def test_private_hashed_asset_read_stays_cacheable_but_protected(
+    client: TestClient, seeded
+) -> None:
+    resp = client.get("/assets/app-1a2b3c4d.js", headers=H())
+    assert resp.status_code == 200
+    assert "no-store" not in resp.headers.get("cache-control", "")
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["referrer-policy"] == "no-referrer"
 
 
 @pytest.mark.parametrize("path", READ_PATHS)

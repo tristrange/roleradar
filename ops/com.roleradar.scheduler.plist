@@ -21,11 +21,24 @@
         <string>python</string>
         <string>-m</string>
         <string>roleradar</string>
+        <!-- M09A.2: the job runs the SAME explicitly approved config that the
+             approval digest was computed over (ROLERADAR_CONFIG), not the
+             checkout default. -->
+        <string>--config</string>
+        <string>__CONFIG_FILE__</string>
         <string>schedule</string>
         <string>--tick-seconds</string>
         <string>__TICK_SECONDS__</string>
         <string>--max-pages</string>
         <string>__MAX_PAGES__</string>
+        <!-- M09A.2: separate explicit scheduler authorization. The approval
+             file holds only a non-secret digest of the approved config +
+             tick/page budget (owner-readable, outside the checkout); the
+             scheduler re-verifies it before the first pass and before EVERY
+             pass and fails closed (zero provider dispatch) on missing,
+             revoked, or mismatched approval. -->
+        <string>--approval-file</string>
+        <string>__APPROVAL_FILE__</string>
     </array>
     <key>WorkingDirectory</key>
     <string>__REPO_DIR__</string>

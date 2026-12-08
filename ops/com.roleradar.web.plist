@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.roleradar.web</string>
+
+    <!-- M09A.2 (ADR 0009): ONE production web process at owner login. The
+         wrapper (ops/web-wrapper.sh) runs the full preflight (Docker engine,
+         recorded Compose project/container/volume, loopback DB listener,
+         app credentials, schema head, config, built frontend, free port,
+         no duplicate) and then `exec`s the server, so launchd signals reach
+         the process directly. It never migrates, pulls, or starts provider
+         work. Secrets stay in the owner-readable host env OUTSIDE the
+         checkout — never in LaunchAgent arguments or logs. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO_DIR__/ops/web-wrapper.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__REPO_DIR__</string>
+
+    <!-- Paths only (non-secret); rendered by ops/host.sh. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>ROLERADAR_REPO_DIR</key>
+        <string>__REPO_DIR__</string>
+        <key>ROLERADAR_AGENT_DIR</key>
+        <string>__AGENT_DIR__</string>
+        <key>ROLERADAR_STATE_DIR</key>
+        <string>__STATE_DIR__</string>
+        <key>ROLERADAR_LOG_DIR</key>
+        <string>__LOG_DIR__</string>
+        <key>ROLERADAR_HOST_ENV</key>
+        <string>__HOST_ENV__</string>
+    </dict>
+
+    <!-- Preflight/wrapper output. Server stdout/stderr are rotated by the
+         wrapper through ops/log-rotate.sh into web.log / web.err.log. -->
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/web-bootstrap.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/web-bootstrap.log</string>
+
+    <!-- Armed only by an explicit `ops/host.sh start`: RunAtLoad=true then
+         starts the job now AND at every login. At install/stop it is false,
+         so a registered job never starts on its own. -->
+    <key>RunAtLoad</key>
+    <__RUN_AT_LOAD__/>
+
+    <!-- Conditional restart: restart ONLY on unsuccessful exit (temporary
+         preflight failure / server crash). A permanent preflight failure
+         records a blocked status and exits 0, so launchd does not request a
+         same-session restart; an explicit start after repair clears it. -->
+    <key>KeepAlive</key>
+    <__KEEP_ALIVE__/>
+
+    <!-- launchd restart throttle >= 60 s for temporary failures (the brief's
+         proposed default); script-level retries are bounded independently in
+         the wrapper (5-minute startup budget, delays capped at 30 s). -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

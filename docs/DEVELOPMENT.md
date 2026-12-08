@@ -502,6 +502,32 @@ ops/scheduler.sh ensure-stopped
 # equivalent manual check: pgrep -f "roleradar schedule"
 ```
 
+M09A.2 adds the scheduler's SEPARATE, explicit authorization (ADR 0009). The
+owner approves the scheduler's enabled sources, cadence, scope, request budget,
+retention and deployment config once, recorded as a local non-secret digest
+(config file bytes + tick/page budget + launchd label) in an owner-readable
+file outside the checkout (default `~/.config/roleradar/scheduler-approval.json`,
+mode 0600 — never config content or credentials). `start` verifies the approval
+and refuses when it is missing, revoked, or mismatched; the rendered job passes
+`--approval-file`, so the running scheduler re-verifies the approval before the
+first pass and before EVERY pass and fails closed (exit 2, zero provider
+dispatch) on any drift after login, restart, or a material config change.
+`stop` disarms both restart conditions but REMEMBERS the approval (a maintenance
+stop leaves the jobs disarmed until an explicit `start`, which re-verifies).
+
+```sh
+ops/scheduler.sh install        # register disarmed (RunAtLoad=false, KeepAlive=false)
+ops/scheduler.sh approve        # record the approval digest (owner action)
+ops/scheduler.sh start          # verify approval, then arm KeepAlive + bootstrap
+ops/scheduler.sh stop           # unregister + KeepAlive=false; approval kept
+ops/scheduler.sh revoke         # remove the approval (start then fails closed)
+ops/scheduler.sh status         # launchd state + approval validity + pid + log tail
+```
+
+The same record is managed from Python (`uv run python -m roleradar
+schedule-approval approve|revoke|verify|status --file ... --tick-seconds N
+--max-pages M`), which is what `schedule --approval-file F` re-verifies per pass.
+
 A plain in-process loop also remains supported for ad-hoc runs:
 `uv run python -m roleradar schedule --tick-seconds 300 --max-pages 2 --max-ticks N`
 (SIGINT/SIGTERM stops cleanly after the current source), or an OS-level
@@ -641,6 +667,121 @@ content; a purged anchor stays safely detached after restore. See the
 [M07A completion report](milestones/07a-personal-vacancy-review-report-2026-12-07.md)
 for the verified procedure and results.
 
+## Automatic operation on the Mac (M09A.2, ADR 0009 — implemented; activation is an owner gate)
+
+M09A.2 adds the launchd operation layer in `ops/`. Nothing is installed or
+started by this code: installation registers the web job DISARMED, and every
+activation (web start, scheduler approval/start, Serve, backups) is an
+explicit owner action. All host state (approval records, blocked status,
+expected Compose facts, DB DSN, key) lives in owner-readable files OUTSIDE
+the checkout — default `~/.config/roleradar/` (mode 0700, files 0600) — never
+in LaunchAgent arguments, the checkout, or logs.
+
+```sh
+# web service (one process, one worker, no autoreload):
+ops/host.sh install     # register com.roleradar.web DISARMED (RunAtLoad=false, KeepAlive=false)
+ops/host.sh start       # explicit arm: RunAtLoad=true + conditional KeepAlive, bootstrap now
+ops/host.sh stop        # bootout (SIGTERM reaches the exec'd server) + disarm; failed stop = exit 1
+ops/host.sh status      # launchd state, actual loopback listener, startup status, DB + schema
+                        # preflight, sanitized Serve status; ROLERADAR_PROBE_HTTPS=1 adds the
+                        # authorized HTTPS /ready probe
+ops/host.sh update --release DIR [--allow-serve-off] [--allow-no-backup] [--resume-scheduler]
+ops/host.sh render [armed|disarmed] [out]   # review the rendered plist
+ops/host.sh logs [N]
+```
+
+`ops/web-wrapper.sh` runs the preflight before `exec`ing the server (so launchd
+signals reach the process): duplicate-start guard on the exact managed pid
+(never a broad name match), occupied-port refusal, Docker Desktop start at
+login with the expected context + engine waited on with short per-call
+timeouts, recorded Compose project/container/volume/image inspection (never
+pulls, never initializes a volume, brings up only the existing `db` service),
+actual `127.0.0.1:5432` listener verification, real credential check
+(`SELECT 1`, not just `pg_isready`), Alembic head check against the recorded
+expected head, config + built-frontend presence. Failures are bounded per
+attempt: a 5-minute startup budget, retry delays capped at 30 s, and a launchd
+restart throttle of 60 s (`ThrottleInterval`) with conditional
+`KeepAlive {SuccessfulExit=false}` — a permanent preflight failure records a
+`blocked: ...` status and exits 0 (no same-session restart; an explicit
+`host.sh start` after repair clears it), a temporary failure exits 1 and is
+retried by launchd after the throttle, and a dependency that recovers within
+the budget is recovered automatically in the same attempt. Server stdout and
+stderr are piped through `ops/log-rotate.sh` (5 MiB per file + 3 rotations per
+stream, owner-only files, the active descriptor really rotated), and preflight
+output goes to the launchd bootstrap log.
+
+`ops/host.sh update` is the staged, gated release procedure: it records the
+old/new release and actual vs expected Alembic heads, prepares the staged
+release (locked deps + frontend build) BEFORE downtime, quiesces both jobs and
+any manual writers, requires the Serve mapping down for maintenance (or
+`--allow-serve-off`), takes an approved backup (or `--allow-no-backup`),
+applies reviewed migrations explicitly, verifies the new revision and local
+`/ready`, starts ONE prepared release, and leaves serving and acquisition
+STOPPED on any failure. It never continues because a fixed delay elapsed —
+each step verifies its own result.
+
+The app answers `/ready` beside the process-only `/health`: a bounded database
+check (3 s connect + statement timeout) returning `{"status": "ready",
+"release": ..., "schema_revision": ...}` or 503 `{"status": "unavailable"}`.
+Both stay under the private boundary and no-store in private mode.
+
+Private-mode responses cache ONLY successful (200) GET/HEAD responses for
+recognized content-hashed build assets (`/assets/<name>-<hex hash>.<ext>`);
+error responses and every other asset remain `no-store`. Private live-endpoint
+validation errors are sanitized: schema failures never echo the request input
+(so the live-search query cannot leak), and source errors carry static
+messages.
+
+```sh
+# temporary synthetic proxy-header probe for the installed-client check
+# (placeholder values on a disposable catalog; retire before live use):
+uv run python -m roleradar probe-private-boundary \
+  --url http://127.0.0.1:8000 --origin https://<machine>.<tailnet>.ts.net \
+  --login <owner-login>
+```
+
+Encrypted local backup/restore (INERT until the owner approves storage, copy
+scope, erasure and restore):
+
+```sh
+ops/backup.sh approve [--note ...]   # record approval; generate the owner-only key (kept SEPARATE)
+ops/backup.sh run [--dest DIR]       # consistent pg_dump, encrypted at creation, manifest, rotation window
+ops/backup.sh status
+ops/restore.sh run --backup FILE.enc --target-db NAME   # isolated DB, writers off, verify + replay
+```
+
+A whole-database dump contains provider and derived content: the manifest
+records release, schema, included source policies and outstanding removal
+obligations, and affected backups must be retired by the earliest included
+source deadline. The restore path replays known removals, re-applies current
+source policies, runs the retention/purge and replan paths on the isolated
+copy, and never touches the original database (kept until the owner approves
+cutover; start with a fresh process — M07A rotates the Undo signing key).
+
+### Seven-day operational evaluation (M09A.2 procedure)
+
+After separate owner authorization of the scheduler, record seven consecutive
+calendar days on the ACTUAL deployment (including downtime; UTC and local
+start/end). At the start record release, source keys, cadence, scopes, tick
+and the approved policy digest; record any mid-window config edits with
+effective times. Use `uv run python -m roleradar eval-report --days 7` for
+actual attempts, outcomes (including partial/interrupted), freshness, longest
+gaps, scope coverage, retention and request-group counts, plus bounded local
+evidence (tick/skip reasons, run and ledger summaries, an owner diary for
+sleep/wake/logout/reboot/network/maintenance, and separate HTTPS reachability
+samples). Browser availability and provider dispatch have different
+denominators; do not add a remote uptime service or live provider probes for
+measurement. Count due opportunities against the recorded cadence/eligibility
+and latest run start; report skipped ones with their evidenced cause (busy,
+embargo, budget, verified unavailability); count missed nominal intervals as
+ESTIMATES only when enablement, cadence and outage bounds are recorded — they
+contribute zero provider attempts. Record the live start date only when
+authorized and observed. The ready-to-use report template (window/config,
+scheduler and phone coverage, per-source results, after recovery, evidence
+limits) and a simulated downtime/recovery example live in the
+[M09A.2 brief](milestones/09a.2-automatic-operation.md#seven-day-operational-evaluation)
+and the completion report.
+
 ## Verify a change
 
 ```sh
@@ -649,6 +790,10 @@ uv run ruff check
 uv run mypy
 uv run pytest
 cd frontend && npm run typecheck && npm test && npm run build
+# ops tooling (M09A.2): shell syntax + plist lint of the rendered templates
+for f in ops/*.sh; do bash -n "$f"; done
+ops/host.sh render armed /tmp/web.plist && plutil -lint /tmp/web.plist
+ops/scheduler.sh render false /tmp/sched.plist && plutil -lint /tmp/sched.plist
 ```
 
 Tests run against a disposable PostgreSQL database configured with

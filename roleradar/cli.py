@@ -57,6 +57,17 @@ failures surface distinctly and are never reported as ordinary source
 failures. For `ingest --all`, per-source cadence skips are normal operation
 and do not affect the exit code; an infrastructure failure stops the whole
 pass (exit 5) with the remaining sources not started.
+
+M09A.2 (ADR 0009) operation commands: `serve` also answers `/ready` (a bounded
+database check; 503 while unavailable, non-secret release identifier on
+success) beside the process-only `/health`. `schedule --approval-file F`
+re-verifies the separate scheduler authorization (a local non-secret digest
+of the approved config + tick/page budget) before the first pass and before
+EVERY pass — a missing, revoked, or mismatched approval fails closed with
+exit 2 and zero provider dispatch. `schedule-approval approve|revoke|verify|
+status --file F` manages that record. `probe-private-boundary` runs the
+temporary synthetic proxy-header matrix against a running private server for
+the installed-client verification (status-only output).
 """
 
 from __future__ import annotations
@@ -150,6 +161,15 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="Stop after N passes (default 0 = run until interrupted)",
+    )
+    schedule.add_argument(
+        "--approval-file",
+        type=Path,
+        default=None,
+        help="M09A.2: scheduler approval record (roleradar.schedule-approval). "
+        "When given, the approval digest is re-verified before the first pass "
+        "and before EVERY pass; a missing, revoked, or mismatched approval fails "
+        "closed (exit 2) with zero provider requests",
     )
 
     retention = sub.add_parser(
@@ -268,6 +288,50 @@ def _build_parser() -> argparse.ArgumentParser:
         "verify",
         help="Under the writer lock, verify the reviewed registry against the "
         "durable bindings (read-only; exit 2 on conflict)",
+    )
+
+    appr = sub.add_parser(
+        "schedule-approval",
+        help="M09A.2: manage the launchd scheduler's separate explicit "
+        "authorization record (a local non-secret digest of the approved "
+        "config + tick/page budget; the file lives outside the checkout, mode "
+        "0600, and never stores config content or credentials)",
+    )
+    appr_sub = appr.add_subparsers(dest="approval_command", required=True)
+    for name, help_text in (
+        ("approve", "Record the current config + tick/page budget as approved (owner action)"),
+        ("revoke", "Remove the approval record (the scheduler then fails closed)"),
+        ("verify", "Check the record against the current config + budget (exit 0 ok, 1 fail)"),
+        ("status", "Print the approval state (digest prefix only, never content)"),
+    ):
+        p = appr_sub.add_parser(name, help=help_text)
+        p.add_argument("--file", type=Path, required=True, help="Approval record path")
+        if name in ("approve", "verify"):
+            p.add_argument(
+                "--tick-seconds", type=float, default=300.0, help="Approved tick (default 300)"
+            )
+            p.add_argument(
+                "--max-pages", type=int, default=2, help="Approved page budget (default 2)"
+            )
+        if name == "approve":
+            p.add_argument("--note", default="", help="Free-text approval note (non-secret)")
+
+    probe_boundary = sub.add_parser(
+        "probe-private-boundary",
+        help="M09A.2: temporary synthetic proxy-header probe for the installed-client "
+        "verification — drives a running private server with synthetic identity/"
+        "forwarded/Funnel/Host/Origin cases and reports PASS/FAIL + status only "
+        "(never bodies). Use placeholder values on a disposable catalog; retire "
+        "before live use",
+    )
+    probe_boundary.add_argument(
+        "--url", default="http://127.0.0.1:8000", help="Local server base URL to probe"
+    )
+    probe_boundary.add_argument(
+        "--origin", required=True, help="SYNTHETIC private origin the server is configured with"
+    )
+    probe_boundary.add_argument(
+        "--login", required=True, help="SYNTHETIC owner login the server is configured with"
     )
     return parser
 
@@ -420,7 +484,9 @@ def _cmd_ingest_all(config: Config, args: argparse.Namespace) -> int:
 def _cmd_schedule(config: Config, args: argparse.Namespace) -> int:
     import time
 
+    from roleradar.config import resolve_config_path
     from roleradar.ingestion.scheduler import run_schedule
+    from roleradar.scheduler_approval import approval_digest, verify_approval
 
     if args.tick_seconds <= 0:
         print("error: --tick-seconds must be > 0", file=sys.stderr)
@@ -428,6 +494,37 @@ def _cmd_schedule(config: Config, args: argparse.Namespace) -> int:
     if args.max_ticks < 0:
         print("error: --max-ticks must be >= 0", file=sys.stderr)
         return 2
+
+    # M09A.2: the launchd deployment requires the separate scheduler approval.
+    # The check is bound to the configuration ACTUALLY EXECUTING: the digest
+    # captured at process start (what `config` was loaded from). A material
+    # on-disk config change after login/restart — even if re-approved on disk
+    # before the next tick — fails closed mid-loop, because the running process
+    # still executes the old config; a restart is required to apply it.
+    approval_check = None
+    if args.approval_file is not None:
+        approval_file = args.approval_file
+        config_path = resolve_config_path(args.config)
+        startup_digest = approval_digest(
+            config_path=config_path,
+            tick_seconds=args.tick_seconds,
+            max_pages=args.max_pages,
+        )
+
+        def approval_check() -> tuple[bool, str]:
+            current = approval_digest(
+                config_path=config_path,
+                tick_seconds=args.tick_seconds,
+                max_pages=args.max_pages,
+            )
+            if current != startup_digest:
+                return False, (
+                    "config file changed since scheduler startup (material config "
+                    "change); the running process still executes the old config — "
+                    "restart required"
+                )
+            return verify_approval(approval_file, startup_digest)
+
     stop = threading.Event()
 
     def _handle(signum: int, frame: FrameType | None) -> None:
@@ -450,12 +547,73 @@ def _cmd_schedule(config: Config, args: argparse.Namespace) -> int:
             source_tiers=source_tiers(config),
             matching=matching_config(config),
             sleep=time.sleep,
+            approval_check=approval_check,
         )
     finally:
         engine.dispose()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return code
+
+
+def _cmd_schedule_approval(args: argparse.Namespace) -> int:
+    """M09A.2: approve / revoke / verify / status of the scheduler's separate
+    launchd authorization record (non-secret digest only)."""
+    from roleradar.config import resolve_config_path
+    from roleradar.scheduler_approval import (
+        approval_digest,
+        read_approval,
+        revoke_approval,
+        verify_approval,
+        write_approval,
+    )
+
+    path = args.file
+    cmd = args.approval_command
+    if cmd == "approve":
+        config_path = resolve_config_path(args.config)
+        digest = approval_digest(
+            config_path=config_path,
+            tick_seconds=args.tick_seconds,
+            max_pages=args.max_pages,
+        )
+        record = write_approval(path, digest, note=args.note)
+        print(
+            f"approve: recorded scheduler approval at {path} "
+            f"(digest {record.digest[:12]}…, created {record.created_at}); "
+            "the scheduler re-verifies it before every provider dispatch"
+        )
+        return 0
+    if cmd == "revoke":
+        removed = revoke_approval(path)
+        print(
+            f"revoke: {'removed' if removed else 'no'} approval record at {path}; "
+            "the scheduler now fails closed (zero provider dispatch) until re-approved"
+        )
+        return 0
+    if cmd == "verify":
+        config_path = resolve_config_path(args.config)
+        expected = approval_digest(
+            config_path=config_path,
+            tick_seconds=args.tick_seconds,
+            max_pages=args.max_pages,
+        )
+        ok, reason = verify_approval(path, expected)
+        if ok:
+            print(f"verify: OK — approval at {path} matches the current scheduler config")
+            return 0
+        print(f"verify: FAIL — {reason} (no provider dispatch would be authorized)")
+        return 1
+    # status
+    existing = read_approval(path)
+    if existing is None:
+        print(f"status: no valid approval record at {path} (scheduler fails closed)")
+        return 1
+    print(
+        f"status: approval present at {path} (digest {existing.digest[:12]}…, "
+        f"created {existing.created_at})"
+    )
+    return 0
 
 
 def _cmd_retention(config: Config, args: argparse.Namespace) -> int:
@@ -1144,6 +1302,15 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_probe_mcp(config, args)
     if args.command == "boards":
         return _cmd_boards(config, args)
+    if args.command == "schedule-approval":
+        return _cmd_schedule_approval(args)
+    if args.command == "probe-private-boundary":
+        from roleradar.private_probe import probe_with_url
+
+        ok, lines = probe_with_url(url=args.url, origin=args.origin, login=args.login)
+        for line in lines:
+            print(line)
+        return 0 if ok else 1
     return 2
 
 

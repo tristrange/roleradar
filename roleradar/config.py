@@ -982,15 +982,21 @@ def embargo_marker_dir(config: Config) -> Path | None:
     return Path(raw) if raw else None
 
 
+def resolve_config_path(path: Path | None = None) -> Path:
+    """The config file path that `load_config` would use (M09A.2: the
+    scheduler-approval digest is computed over exactly this file)."""
+    if path is not None:
+        return path
+    env_path = os.environ.get(ENV_CONFIG)
+    if env_path:
+        return Path(env_path)
+    if Path(DEFAULT_CONFIG_NAME).exists():
+        return Path(DEFAULT_CONFIG_NAME)
+    return Path(EXAMPLE_CONFIG_NAME)
+
+
 def load_config(path: Path | None = None) -> Config:
-    if path is None:
-        env_path = os.environ.get(ENV_CONFIG)
-        if env_path:
-            path = Path(env_path)
-        elif Path(DEFAULT_CONFIG_NAME).exists():
-            path = Path(DEFAULT_CONFIG_NAME)
-        else:
-            path = Path(EXAMPLE_CONFIG_NAME)
+    path = resolve_config_path(path)
     with path.open("rb") as fh:
         raw = tomllib.load(fh)
 
