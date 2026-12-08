@@ -98,6 +98,19 @@ same Origin when supplied, and a bounded JSON body; review-bearing responses
 (including errors) are `no-store`. Review reads and writes make zero provider
 requests and persist no provider content; mode-C live results get no review
 action and no durable reference.
+
+M09A.1 (ADR 0009) adds the opt-in `tailscale-serve` deployment mode. With
+`deployment` set, a pure-ASGI boundary middleware
+(roleradar.api.private.PrivateBoundaryMiddleware) runs before every route and
+static mount: raw loopback socket peer, exactly one `Host` equal to the
+configured private authority, exactly one `Tailscale-User-Login` equal to the
+configured owner login, no Funnel marker, and — for review writes and live
+POSTs — exactly one `Origin` equal to the configured origin, same-origin fetch
+metadata when present, and a 16 KiB JSON body cap enforced while streaming
+before any parsing. Forwarded headers carry no authority (`proxy_headers` is
+disabled), the scope scheme is forced to https so redirects stay on the
+configured origin, and private responses are no-store (except hashed assets),
+`Referrer-Policy: no-referrer`, and frame-blocked. Local mode is unchanged.
 """
 
 from __future__ import annotations
@@ -118,6 +131,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from roleradar.api.private import PrivateBoundaryMiddleware
 from roleradar.api.review import ReviewError, ReviewWriter
 from roleradar.api.schemas import (
     AvailabilityOut,
@@ -195,6 +209,7 @@ from roleradar.config import (
     AvailabilitySettings,
     SourceConfig,
 )
+from roleradar.deployment import PrivateDeployment
 from roleradar.domain import DenmarkEligibility, WorkMode
 from roleradar.ingestion.service import source_eligibility
 from roleradar.live.ranking import assess_live_rows
@@ -245,6 +260,7 @@ def create_app(
     availability_defaults: AvailabilityDefaults | None = None,
     live_service: LiveLookupService | None = None,
     profile: PreferenceProfile | None = None,
+    deployment: PrivateDeployment | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
@@ -287,6 +303,13 @@ def create_app(
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response
+
+    # M09A.1 (ADR 0009): in `tailscale-serve` mode the fail-closed boundary
+    # runs before every route and static mount. add_middleware inserts at the
+    # head of the stack, so registering it after the decorator above makes it
+    # the outermost middleware.
+    if deployment is not None:
+        app.add_middleware(PrivateBoundaryMiddleware, deployment=deployment)
 
     def to_relevance_out(a: RelevanceAssessment, scope: str = "discoverable") -> RelevanceOut:
         return RelevanceOut(
@@ -372,6 +395,36 @@ def create_app(
         if parts.scheme != "http" or host not in ("127.0.0.1", "localhost", "::1") or not port_ok:
             raise HTTPException(status_code=403, detail="cross-origin request refused")
 
+    def _require_write_origin(request: Request) -> None:
+        """M09A.1: origin protection for a review write or live POST. In
+        private mode exactly one Origin equal to the configured private origin
+        is required (missing/null/malformed/duplicate/mismatched fail), and
+        Sec-Fetch-Site, when present, must be same-origin — the boundary
+        middleware enforces the same before parsing; this re-checks at the
+        route. Local mode keeps the loopback origin-if-present rule, so
+        Origin-less local CLI clients keep working."""
+        if deployment is not None:
+            origins = request.headers.getlist("origin")
+            if len(origins) != 1 or origins[0] != deployment.origin:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "cross_origin",
+                        "message": "private actions require the exact configured origin",
+                    },
+                )
+            sites = request.headers.getlist("sec-fetch-site")
+            if any(v.strip().lower() != "same-origin" for v in sites):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "fetch_metadata",
+                        "message": "conflicting fetch metadata is refused",
+                    },
+                )
+            return
+        _require_local_origin(request)
+
     def _no_store(response: Response) -> None:
         # Live lookup responses must never enter a browser cache/storage.
         response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -402,7 +455,15 @@ def create_app(
 
     async def _review_guard(request: Request) -> None:
         """Enforce the loopback + same-origin + bounded-body contract for a
-        review mutation. Raises a typed HTTPException otherwise."""
+        review mutation. Raises a typed HTTPException otherwise.
+
+        M09A.1: in private mode the boundary middleware has already enforced
+        peer/Host/identity, the exact private Origin, and the pre-parse body
+        cap; `_private_review_guard` re-checks them at the route so the guard
+        stays correct independent of middleware ordering."""
+        if deployment is not None:
+            await _private_review_guard(request)
+            return
         host_header = request.headers.get("host", "")
         hostname = _loopback_hostname(host_header)
         if hostname is None:
@@ -476,6 +537,98 @@ def create_app(
                 detail={
                     "error": "unsupported_media_type",
                     "message": "review mutations require a JSON body",
+                },
+            )
+        try:
+            json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_request",
+                    "message": "the request body is not valid JSON",
+                },
+            ) from None
+
+    async def _private_review_guard(request: Request) -> None:
+        """M09A.1 private-mode review mutation guard (defense in depth beside
+        the boundary middleware): one Host equal to the private authority, one
+        exact private Origin, same-origin fetch metadata when present, a
+        single JSON content type, and the 16 KiB cap on the (already
+        pre-parsed-capped) body. Typed, sanitized errors only."""
+        assert deployment is not None
+        hosts = request.headers.getlist("host")
+        if len(hosts) != 1 or hosts[0].strip().lower() != deployment.authority:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "bad_host",
+                    "message": "the Host must be the one configured private authority",
+                },
+            )
+        origins = request.headers.getlist("origin")
+        if len(origins) != 1 or origins[0] != deployment.origin:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "cross_origin",
+                    "message": "private review actions require the exact configured origin",
+                },
+            )
+        sites = request.headers.getlist("sec-fetch-site")
+        if any(v.strip().lower() != "same-origin" for v in sites):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "fetch_metadata",
+                    "message": "conflicting fetch metadata is refused",
+                },
+            )
+        content_types = request.headers.getlist("content-type")
+        if len(content_types) != 1 or content_types[0].split(";", 1)[0].strip().lower() != (
+            "application/json"
+        ):
+            raise HTTPException(
+                status_code=415,
+                detail={
+                    "error": "unsupported_media_type",
+                    "message": "review mutations require a JSON body",
+                },
+            )
+        lengths = request.headers.getlist("content-length")
+        if len(lengths) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_request",
+                    "message": "malformed Content-Length header",
+                },
+            )
+        if lengths:
+            raw_length = lengths[0].strip()
+            if not raw_length.isdigit():
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "invalid_request",
+                        "message": "malformed Content-Length header",
+                    },
+                )
+            if int(raw_length) > MAX_REVIEW_BODY_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "error": "body_too_large",
+                        "message": "the review request body exceeds the size bound",
+                    },
+                )
+        raw = await request.body()
+        if len(raw) > MAX_REVIEW_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "error": "body_too_large",
+                    "message": "the review request body exceeds the size bound",
                 },
             )
         try:
@@ -1635,7 +1788,7 @@ def create_app(
             state only and are never persisted, cached or logged with content.
             """
             _no_store(response)
-            _require_local_origin(request)
+            _require_write_origin(request)
             try:
                 outcome = live_service.lookup(payload.source)
             except UnknownLiveSourceError as exc:
@@ -1727,7 +1880,7 @@ def create_app(
             with content — queries, cursors, results and session IDs never
             leave memory."""
             _no_store(response)
-            _require_local_origin(request)
+            _require_write_origin(request)
             try:
                 outcome = live_service.search(
                     payload.source, query=payload.query, area=payload.area, pages=payload.pages

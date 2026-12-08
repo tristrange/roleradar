@@ -16,6 +16,11 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from roleradar.deployment import (
+    DEPLOYMENT_LOCAL,
+    PrivateDeployment,
+    private_deployment,
+)
 from roleradar.registry import (
     ADAPTER_KIND_VENDORS,
     VENDOR_PROFILES,
@@ -45,6 +50,14 @@ class HttpBudgets(BaseModel):
 class ApiSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8000
+    # M09A.1 (ADR 0009): deployment mode. Omission selects `local`.
+    # `tailscale-serve` is the explicit private mode with exactly one
+    # canonical HTTPS origin (`private_origin`) and one Serve-asserted owner
+    # login (`tailscale_owner_login`); both are validated at startup
+    # (roleradar.deployment.private_deployment) and rejected in local mode.
+    deployment_mode: str = DEPLOYMENT_LOCAL
+    private_origin: str | None = None
+    tailscale_owner_login: str | None = None
 
 
 # Initial Copenhagen-area workplace definition for the read-side local feed
@@ -381,6 +394,9 @@ class Config:
     live_lookup: LiveLookupSettings = field(default_factory=LiveLookupSettings)
     # M06A: deterministic read-time relevance settings + private profile.
     ranking: RankingSettings = field(default_factory=RankingSettings)
+    # M09A.1 (ADR 0009): the validated private deployment, or None in local
+    # mode (the default). Validated at load; see roleradar.deployment.
+    deployment: PrivateDeployment | None = None
 
     def source(self, source_key: str) -> SourceConfig:
         try:
@@ -441,6 +457,13 @@ def _get_bool(table: dict[str, object], key: str, default: bool) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
         raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _get_str_or_none(table: dict[str, object], key: str) -> str | None:
+    value = table.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
     return value
 
 
@@ -980,6 +1003,15 @@ def load_config(path: Path | None = None) -> Config:
     api = ApiSettings(
         host=_get_str(api_table, "host", ApiSettings().host),
         port=_get_int(api_table, "port", ApiSettings().port),
+        # M09A.1 (ADR 0009): deployment mode + private origin/owner login.
+        # Validated eagerly below so invalid shapes are config errors at
+        # startup, never at request time.
+        deployment_mode=_get_str(api_table, "deployment_mode", DEPLOYMENT_LOCAL),
+        private_origin=_get_str_or_none(api_table, "private_origin"),
+        tailscale_owner_login=_get_str_or_none(api_table, "tailscale_owner_login"),
+    )
+    deployment = private_deployment(
+        api.deployment_mode, api.private_origin, api.tailscale_owner_login
     )
     http_table = _table(raw, "http")
     http = HttpBudgets(
@@ -1145,6 +1177,7 @@ def load_config(path: Path | None = None) -> Config:
         request_groups=request_groups,
         live_lookup=live_lookup,
         ranking=ranking,
+        deployment=deployment,
     )
 
 
