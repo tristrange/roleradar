@@ -349,8 +349,11 @@ def test_log_rotate_caps_files_and_keeps_rotations(tmp_path: Path) -> None:
 def _wrapper_env(stubs, tmp_path, port, **kwargs) -> tuple[dict[str, str], Path, Path]:
     env = base_env(stubs, tmp_path, port)
     config = write_config(tmp_path / "config.toml", port=port)
+    # A fake release dir (symlinks to the repo + a built dist): the checkout's
+    # frontend/dist is git-ignored and absent in the CI test job.
+    rel = _fake_release(tmp_path)
     host_env = write_host_env(
-        Path(env["ROLERADAR_HOST_ENV"]), release=REPO, config=config, port=port, **kwargs
+        Path(env["ROLERADAR_HOST_ENV"]), release=rel, config=config, port=port, **kwargs
     )
     return env, host_env, config
 
@@ -565,13 +568,13 @@ def test_host_stop_fails_when_process_still_draining(stubs, tmp_path) -> None:
 
 def _fake_release(tmp_path: Path) -> Path:
     rel = tmp_path / "release"
-    rel.mkdir()
-    for name in ("roleradar", "alembic", ".venv"):
-        (rel / name).symlink_to(REPO / name)
-    for name in ("alembic.ini", "pyproject.toml", "uv.lock"):
-        (rel / name).symlink_to(REPO / name)
+    rel.mkdir(exist_ok=True)
+    for name in ("roleradar", "alembic", ".venv", "alembic.ini", "pyproject.toml", "uv.lock"):
+        link = rel / name
+        if not link.exists():
+            link.symlink_to(REPO / name)
     dist = rel / "frontend" / "dist"
-    dist.mkdir(parents=True)
+    dist.mkdir(parents=True, exist_ok=True)
     (dist / "index.html").write_text("<html>synthetic</html>")
     import hashlib
 

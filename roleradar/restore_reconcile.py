@@ -188,6 +188,20 @@ def reconcile(original_url: str, target_url: str, after: datetime) -> dict[str, 
                     {"k": scope_key, "e": expires_at},
                 )
 
+            # Explicit-id inserts above must advance the sequences, or the next
+            # ORM insert (e.g. the retention purge) collides with them.
+            tc.execute(
+                text(
+                    "SELECT setval('occurrence_removals_id_seq', "
+                    "(SELECT coalesce(max(id), 1) FROM occurrence_removals))"
+                )
+            )
+            tc.execute(
+                text(
+                    "SELECT setval('provider_requests_id_seq', "
+                    "(SELECT coalesce(max(id), 1) FROM provider_requests))"
+                )
+            )
             tc.commit()
             oc.rollback()  # the original is only ever read
         return {
