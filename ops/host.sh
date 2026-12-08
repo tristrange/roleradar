@@ -53,6 +53,38 @@ load_host_env() {
     fi
 }
 
+# Portable SHA-256 of a file (macOS `sha256 -q`, Linux `sha256sum`, ...).
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v sha256 >/dev/null 2>&1; then
+        sha256 -q "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+    fi
+}
+
+# Portable "is something listening on 127.0.0.1:PORT" check (no lsof needed).
+port_listening() {
+    python3 -c 'import socket,sys
+s = socket.socket()
+s.settimeout(1)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$1" 2>/dev/null
+}
+
+# Best-effort listener PIDs for a port (lsof on macOS, ss on Linux); empty when
+# neither tool exists — callers must treat empty as "unknown", not "none".
+listener_pids() {
+    local port="$1"
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true
+    elif command -v ss >/dev/null 2>&1; then
+        ss -ltnp 2>/dev/null | awk -v p=":$port" '$4 ~ p' | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true
+    fi
+}
+
 required_host_vars() {
     local var
     for var in ROLERADAR_RELEASE_DIR ROLERADAR_CONFIG ROLERADAR_DATABASE_URL \
@@ -288,13 +320,16 @@ cmd_status() {
         echo "status: rendered plist RunAtLoad=$ral KeepAlive=$ka (armed only after explicit start)"
     fi
     echo "== listener =="
-    local pids
-    pids="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)"
-    if [ -n "$pids" ]; then
-        echo "status: LISTENING on port $port (pids: $(echo "$pids" | tr '\n' ' '))"
-        lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print "  " $9}' | sort -u | sed 's/^/  addr: /'
+    if port_listening "$port"; then
+        local pids
+        pids="$(listener_pids "$port")"
+        if [ -n "$pids" ]; then
+            echo "status: LISTENING on 127.0.0.1:$port (pids: $(echo "$pids" | tr '\n' ' '))"
+        else
+            echo "status: LISTENING on 127.0.0.1:$port (pid unknown: no lsof/ss)"
+        fi
     else
-        echo "status: nothing listening on port $port"
+        echo "status: nothing listening on 127.0.0.1:$port"
     fi
     echo "== startup status =="
     if [ -f "$STATUS_FILE" ]; then
@@ -399,7 +434,7 @@ cmd_update() {
     step "prepare the staged release BEFORE downtime (locked deps + frontend build)"
     local marker="$new_release/.m09a2-prepared"
     local lock_hash
-    lock_hash="$(sha256 -q "$new_release/uv.lock" 2>/dev/null || shasum -a 256 "$new_release/uv.lock" | awk '{print $1}')"
+    lock_hash="$(file_sha256 "$new_release/uv.lock")"
     if [ -f "$marker" ] && [ "$(cat "$marker")" = "$lock_hash" ] && [ -f "$new_release/frontend/dist/index.html" ]; then
         echo "release already prepared (marker matches uv.lock and dist exists)"
     else
@@ -486,32 +521,36 @@ except Exception: print(-1)')"
     step "local readiness check of the prepared release (bounded)"
     # Start the prepared release once on the configured loopback port, poll
     # /ready with a bounded loop, then stop the ACTUAL listener pid (precise
-    # match on the port — never a broad name kill).
-    (cd "$new_release" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+    # match on the port — never a broad name kill); fall back to the captured
+    # background pid when no lsof/ss exists.
+    (cd "$new_release" && exec env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
         uv run --no-sync python -m roleradar --config "$ROLERADAR_CONFIG" serve \
         --host 127.0.0.1 --port "$port" --static-dir "$new_release/frontend/dist" \
-        >/dev/null 2>&1 &)
+        >/dev/null 2>&1) &
+    local probe_bg=$!
     local ready_code="" listener_pid="" i
     for i in $(seq 1 30); do
         # trusted local probe: supplies the configured boundary assertions in
         # private mode (the endpoint itself is not weakened)
         ready_code="$(probe_ready_local "http://127.0.0.1:$port/ready")"
-        listener_pid="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
-        if [ "$ready_code" = "200" ] && [ -n "$listener_pid" ]; then
+        listener_pid="$(listener_pids "$port" | head -1 || true)"
+        if [ "$ready_code" = "200" ]; then
             break
         fi
         sleep 1
     done
-    if [ -n "$listener_pid" ]; then
-        kill -TERM "$listener_pid" 2>/dev/null || true
+    local stop_pid="${listener_pid:-$probe_bg}"
+    if [ -n "$stop_pid" ]; then
+        kill -TERM "$stop_pid" 2>/dev/null || true
         for i in $(seq 1 5); do
-            kill -0 "$listener_pid" 2>/dev/null || break
+            kill -0 "$stop_pid" 2>/dev/null || break
             sleep 1
         done
-        kill -KILL "$listener_pid" 2>/dev/null || true
+        kill -KILL "$stop_pid" 2>/dev/null || true
     fi
+    wait "$probe_bg" 2>/dev/null || true
     [ "$ready_code" = "200" ] || die "prepared release did not answer /ready 200 on 127.0.0.1:$port (got '${ready_code:-none}'); serving left stopped"
-    echo "/ready answered 200 locally (listener pid $listener_pid stopped)"
+    echo "/ready answered 200 locally (probe stopped)"
 
     step "start ONE prepared release via the LaunchAgent"
     cmd_start

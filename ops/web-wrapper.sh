@@ -102,21 +102,41 @@ if [ -f "$PID_FILE" ] && [ -f "$CMD_FILE" ]; then
     fi
 fi
 
-# --- occupied listener port -------------------------------------------------
+# --- occupied listener port (portable: no lsof required) --------------------
+port_listening() {
+    python3 -c 'import socket,sys
+s = socket.socket()
+s.settimeout(1)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$1" 2>/dev/null
+}
 listener_pids() {
-    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null || true
+    local port="$1"
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true
+    elif command -v ss >/dev/null 2>&1; then
+        ss -ltnp 2>/dev/null | awk -v p=":$port" '$4 ~ p' | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true
+    fi
 }
 occupied_by_other() {
-    local pid
-    for pid in $(listener_pids); do
+    # The port is occupied unless we can prove every listener is our own
+    # managed pid. When no pid tool exists, "unknown" counts as occupied
+    # (conservative: refuse rather than compete).
+    port_listening "$PORT" || return 1
+    local pid known=0 any_other=0
+    for pid in $(listener_pids "$PORT"); do
+        known=1
         if [ ! -f "$PID_FILE" ] || [ "$pid" != "$(cat "$PID_FILE" 2>/dev/null || true)" ]; then
-            return 0
+            any_other=1
         fi
     done
+    if [ "$known" -eq 0 ]; then
+        return 0
+    fi
+    [ "$any_other" -eq 1 ] && return 0
     return 1
 }
 if occupied_by_other; then
-    blocked "port $PORT is already listened on by another process (pids: $(listener_pids | tr '\n' ' ')); refusing to start a competing deployment"
+    blocked "port $PORT is already listened on by another process (pids: $(listener_pids "$PORT" | tr '\n' ' ')); refusing to start a competing deployment"
 fi
 
 # --- bounded dependency startup ----------------------------------------------

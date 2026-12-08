@@ -29,9 +29,14 @@ chmod 700 "$DIR"
 touch "$FILE"
 chmod 600 "$FILE"
 
+# Portable file size (BSD `stat -f%z` vs GNU `stat -c%s`): wc -c works on both.
+fsize() {
+    wc -c < "$1" 2>/dev/null | tr -d '[:space:]' || echo 0
+}
+
 size=0
 if [ -f "$FILE" ]; then
-    size="$(stat -f%z "$FILE" 2>/dev/null || echo 0)"
+    size="$(fsize "$FILE")"
 fi
 
 rotate() {
@@ -63,7 +68,7 @@ while :; do
         break
     fi
     cat "$TMP" >> "$FILE"
-    size=$((size + $(stat -f%z "$TMP")))
+    size=$((size + $(fsize "$TMP")))
     if [ "$size" -ge "$MAX_BYTES" ]; then
         rotate
     fi

@@ -128,6 +128,42 @@ def drill_db():
     psql_admin(f"DROP DATABASE IF EXISTS {RESTORED}")
 
 
+def _drill_config(path: Path) -> Path:
+    """A real config file (the checkout's config.toml is git-ignored and absent
+    in CI): the restore's retention/replan steps load it via ROLERADAR_CONFIG,
+    and it carries the himalayas remove_expired policy the drill relies on."""
+    path.write_text(
+        "[database]\n"
+        f'url = "{DRILL_DSN}"\n'
+        "\n[api]\n"
+        'host = "127.0.0.1"\n'
+        "port = 8000\n"
+        "\n[sources.freehire]\n"
+        "enabled = true\n"
+        'base_url = "https://freehire.test/api/v1/jobs/search"\n'
+        "page_size = 5\n"
+        'display_name = "Freehire"\n'
+        'site_url = "https://freehire.test"\n'
+        "\n[sources.jobicy]\n"
+        "enabled = true\n"
+        'base_url = "https://jobicy.test/api/jobs"\n'
+        "page_size = 5\n"
+        'display_name = "Jobicy"\n'
+        'site_url = "https://jobicy.test"\n'
+        "\n[sources.himalayas]\n"
+        'kind = "himalayas"\n'
+        "enabled = true\n"
+        'base_url = "https://himalayas.app/jobs/api/search"\n'
+        "page_size = 20\n"
+        'display_name = "Himalayas"\n'
+        'site_url = "https://himalayas.app"\n'
+        "auto_match = false\n"
+        "\n[sources.himalayas.retention]\n"
+        "remove_expired = true\n"
+    )
+    return path
+
+
 def _env(tmp_path: Path, stubs_bin: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
     if stubs_bin is not None:
@@ -144,11 +180,12 @@ def _env(tmp_path: Path, stubs_bin: Path | None = None) -> dict[str, str]:
             "ROLERADAR_PSQL_ADMIN_CMD": f"psql {ADMIN}",
         }
     )
+    config = _drill_config(tmp_path / "config.toml")
     host_env = tmp_path / "state" / "host.env"
     host_env.parent.mkdir(parents=True, exist_ok=True)
     host_env.write_text(
         f'ROLERADAR_RELEASE_DIR="{REPO}"\n'
-        f'ROLERADAR_CONFIG="{REPO / "config.toml"}"\n'
+        f'ROLERADAR_CONFIG="{config}"\n'
         f'ROLERADAR_DATABASE_URL="{DRILL_DSN}"\n'
         f'EXPECTED_DATABASE="{DRILL}"\n'
     )

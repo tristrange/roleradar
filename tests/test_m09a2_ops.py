@@ -11,6 +11,7 @@ or a disposable drill database with synthetic rows only.
 from __future__ import annotations
 
 import os
+import plistlib
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,17 @@ OPS = REPO / "ops"
 DSN_TEST = "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test"
 LIBPQ_TEST = "postgresql://roleradar:roleradar@127.0.0.1:5432/roleradar_test"
 REAL_UV = shutil.which("uv") or "/opt/homebrew/bin/uv"
+
+
+def lint_plist(path: Path) -> None:
+    """Validate a rendered plist cross-platform (plistlib), plus `plutil -lint`
+    when the macOS tool exists (CI runners are Linux)."""
+    with path.open("rb") as fh:
+        data = plistlib.load(fh)
+    assert data["Label"]
+    if shutil.which("plutil"):
+        r = run(["plutil", "-lint", str(path)], os.environ.copy())
+        assert r.returncode == 0 and "OK" in r.stdout, r.stdout + r.stderr
 
 
 def run(
@@ -262,8 +274,7 @@ def test_web_plist_render_disarmed_and_armed_lint_clean(
             assert "<integer>60</integer>" in text  # ThrottleInterval >= 60
         else:
             assert "<key>SuccessfulExit</key>" not in text
-        lint = run(["plutil", "-lint", str(out)], os.environ.copy())
-        assert lint.returncode == 0 and "OK" in lint.stdout, lint.stdout + lint.stderr
+        lint_plist(out)
 
 
 def test_scheduler_plist_render_lint_clean_and_carries_approval_file(
@@ -290,8 +301,7 @@ def test_scheduler_plist_render_lint_clean_and_carries_approval_file(
     assert "--config" in text
     assert str(tmp_path / "config.toml") in text
     assert "<false/>" in text  # KeepAlive=false at install
-    lint = run(["plutil", "-lint", str(out)], os.environ.copy())
-    assert lint.returncode == 0 and "OK" in lint.stdout
+    lint_plist(out)
 
 
 # ---------------------------------------------------------------------------
@@ -483,8 +493,7 @@ def test_host_install_start_stop_status(stubs, tmp_path) -> None:
     assert "<key>RunAtLoad</key>\n    <false/>" in text
     assert "SuccessfulExit" not in text
     assert "postgresql" not in text  # no secrets in LaunchAgent arguments
-    lint = run(["plutil", "-lint", str(plist)], os.environ.copy())
-    assert "OK" in lint.stdout
+    lint_plist(plist)
     # start without host env vars complete? host.env exists here; pre-create a
     # blocked status that start must clear
     (tmp_path / "state").mkdir(parents=True, exist_ok=True)

@@ -44,6 +44,20 @@ libpq_dsn() {
     printf '%s' "${1:-${ROLERADAR_DATABASE_URL:-}}" | sed 's|^postgresql+psycopg://|postgresql://|'
 }
 
+# Portable SHA-256 of a file (macOS `sha256 -q`, Linux `sha256sum`, fallback
+# `shasum`/python3) — used for approval/policy digests, never for secrets.
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v sha256 >/dev/null 2>&1; then
+        sha256 -q "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+    fi
+}
+
 sqlalchemy_dsn() {
     local u
     u="$(printf '%s' "${1:-${ROLERADAR_DATABASE_URL:-}}")"
@@ -80,7 +94,7 @@ cmd_approve() {
         echo "approve: generated the backup key at $KEY_FILE (owner-only; kept SEPARATE from backups; no synced folder, no cloud copy)"
     fi
     local digest
-    digest="$(sha256 -q "$0" 2>/dev/null || shasum -a 256 "$0" | awk '{print $1}')"
+    digest="$(file_sha256 "$0")"
     python3 - "$APPROVAL_FILE" "$digest" "$note" <<'PY'
 import json, os, sys, datetime
 path, digest, note = sys.argv[1], sys.argv[2], sys.argv[3]
