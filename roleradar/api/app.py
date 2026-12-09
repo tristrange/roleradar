@@ -121,6 +121,7 @@ import os
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -133,6 +134,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
+from starlette.responses import FileResponse, HTMLResponse
 
 from roleradar.api.private import PrivateBoundaryMiddleware
 from roleradar.api.review import ReviewError, ReviewWriter
@@ -2051,9 +2053,32 @@ def create_app(
                 embargo_persistence=outcome.embargo_persistence,
             )
 
-    # Serve a built frontend SPA from the same loopback origin when present.
-    # Mounted last so every API route above keeps precedence.
     if static_dir is not None and static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
+        build = static_dir
+
+        @app.get("/manifest.webmanifest", include_in_schema=False)
+        def serve_manifest() -> Response:
+            path = build / "manifest.webmanifest"
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="manifest not found")
+            return FileResponse(
+                path, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"}
+            )
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/index.html", include_in_schema=False)
+        def serve_index() -> Response:
+            path = build / "index.html"
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="index.html not found")
+            mode = "tailscale-serve" if deployment is not None else "local"
+            shell = (
+                path.read_text(encoding="utf-8")
+                .replace("{{ROLERADAR_RELEASE}}", escape(release_id))
+                .replace("{{ROLERADAR_DEPLOYMENT}}", mode)
+            )
+            return HTMLResponse(shell, headers={"Cache-Control": "no-store, max-age=0"})
+
+        app.mount("/", StaticFiles(directory=build, html=True), name="ui")
 
     return app

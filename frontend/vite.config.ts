@@ -11,9 +11,19 @@ const apiProxy = Object.fromEntries(
   // so the proxy forwards the browser's own loopback pair (e.g. Host
   // "localhost:5173" + Origin "http://localhost:5173") unchanged instead of
   // rewriting Host to the API target, which would 403 every dev-proxy mutation.
-  ["/jobs", "/review", "/catalog", "/ingestion-runs", "/health", "/docs", "/openapi.json"].map(
-    (p) => [p, { target: apiTarget }],
-  ),
+  // M09B: add /ready for dev proxy
+  [
+    "/jobs",
+    "/review",
+    "/catalog",
+    "/ingestion-runs",
+    "/health",
+    "/ready",
+    "/live",
+    "/sources",
+    "/docs",
+    "/openapi.json",
+  ].map((p) => [p, { target: apiTarget }]),
 );
 
 export default defineConfig({
@@ -21,6 +31,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: apiProxy,
+  },
+  build: {
+    rolldownOptions: { output: { hashCharacters: "hex" } },
   },
   test: {
     environment: "jsdom",

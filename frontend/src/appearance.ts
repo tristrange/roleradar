@@ -23,7 +23,18 @@ export function useAppearance(): [Appearance, (a: Appearance) => void] {
   const [appearance, setAppearance] = useState<Appearance>(loadAppearance);
 
   useEffect(() => {
-    document.documentElement.dataset.appearance = appearance;
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const syncAppearance = () => {
+      const dark = appearance === "dark" || (appearance === "system" && media?.matches);
+      document.documentElement.dataset.appearance = appearance;
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      if (theme) theme.content = dark ? "#12161b" : "#f6f5f1";
+    };
+    syncAppearance();
+    if (appearance !== "system") return;
+    media?.addEventListener("change", syncAppearance);
+    return () => media?.removeEventListener("change", syncAppearance);
   }, [appearance]);
 
   const set = useCallback((next: Appearance) => {
