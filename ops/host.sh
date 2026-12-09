@@ -18,17 +18,23 @@
 #                           (ROLERADAR_PROBE_HTTPS=1)
 #   ops/host.sh update      staged, gated release update (see cmd_update)
 #   ops/host.sh render [armed|disarmed] [out]   render the plist for review
-#   ops/host.sh logs [N]    tail the bootstrap log (server logs: web.log*)
+#   ops/host.sh logs [N]    tail the (bounded, rotated) logs
 #
 # Configuration: owner-readable env file OUTSIDE the checkout (default
 # ~/.config/roleradar/host.env, mode 0600) — DB password and provider config
 # never appear in LaunchAgent arguments, the checkout, or logs.
 #
+# Executables are resolved to absolute, validated paths (launchd jobs do not
+# inherit the interactive shell's PATH): explicit ROLERADAR_*_BIN in the host
+# env wins; otherwise well-known Apple Silicon locations (Homebrew
+# /opt/homebrew/bin) before PATH. A missing required executable fails clearly.
+#
 # Environment overrides (paths only): ROLERADAR_REPO_DIR, ROLERADAR_AGENT_DIR
 # (default ~/Library/LaunchAgents), ROLERADAR_STATE_DIR (default
 # ~/.config/roleradar), ROLERADAR_LOG_DIR (default ~/Library/Logs/roleradar),
-# ROLERADAR_HOST_ENV. Tests drive this with temporary directories and stub
-# launchctl/docker/tailscale commands (tests/test_m09a2_ops.py).
+# ROLERADAR_HOST_ENV. Tests drive this with temporary
+# directories and stub launchctl/docker/tailscale/open/uv/npm commands
+# (tests/test_m09a2_ops.py, tests/test_m09a2_closeout.py).
 
 set -euo pipefail
 
@@ -45,12 +51,66 @@ UID_DOMAIN="gui/$(id -u)"
 STATUS_FILE="$STATE_DIR/web.status"
 PID_FILE="$STATE_DIR/web.pid"
 BOOTSTRAP_LOG="$LOG_DIR/web-bootstrap.log"
+BOOTSTRAP_ERR_LOG="$LOG_DIR/web-bootstrap.err.log"
+
 
 load_host_env() {
     if [ -f "$HOST_ENV" ]; then
         # shellcheck disable=SC1090
         set -a; source "$HOST_ENV"; set +a
     fi
+}
+
+# --- absolute, validated executables -----------------------------------------
+resolve_bin() {
+    # resolve_bin <ENV_VAR> <name> [well-known dirs...] -> absolute path.
+    # An explicit override is honored as-is (no silent fallback).
+    local var="$1" name="$2"; shift 2
+    local v="${!var:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ]; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local d
+    for d in "$@"; do
+        if [ -x "$d/$name" ]; then printf '%s' "$d/$name"; return 0; fi
+    done
+    command -v "$name" 2>/dev/null
+}
+
+resolve_python() {
+    local v="${ROLERADAR_PYTHON_BIN:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ] && "$v" -c 'import tomllib' 2>/dev/null; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local cand
+    for cand in "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}/.venv/bin/python" \
+                /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 \
+                "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c 'import tomllib' 2>/dev/null; then
+            printf '%s' "$cand"; return 0
+        fi
+    done
+    return 1
+}
+
+BINS_RESOLVED=0
+resolve_bins() {
+    [ "$BINS_RESOLVED" -eq 1 ] && return 0
+    load_host_env
+    LAUNCHCTL_BIN="$(resolve_bin ROLERADAR_LAUNCHCTL_BIN launchctl /bin /usr/bin /usr/sbin)" || LAUNCHCTL_BIN=""
+    UV_BIN="$(resolve_bin ROLERADAR_UV_BIN uv /opt/homebrew/bin /usr/local/bin)" || UV_BIN=""
+    DOCKER_BIN="$(resolve_bin ROLERADAR_DOCKER_BIN docker /opt/homebrew/bin /usr/local/bin /usr/bin)" || DOCKER_BIN=""
+    TAILSCALE_BIN="$(resolve_bin ROLERADAR_TAILSCALE_BIN tailscale /opt/homebrew/bin /usr/local/bin /Applications/Tailscale.app/Contents/MacOS)" || TAILSCALE_BIN=""
+    PSQL_BIN="$(resolve_bin ROLERADAR_PSQL_BIN psql /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PSQL_BIN=""
+    PG_ISREADY_BIN="$(resolve_bin ROLERADAR_PG_ISREADY_BIN pg_isready /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PG_ISREADY_BIN=""
+    CURL_BIN="$(resolve_bin ROLERADAR_CURL_BIN curl /usr/bin /bin)" || CURL_BIN=""
+    PYTHON_BIN="$(resolve_python)" || PYTHON_BIN=""
+    if [ -n "${ROLERADAR_DATABASE_URL:-}" ]; then
+        export DOCKER_CONTEXT="${ROLERADAR_DOCKER_CONTEXT:-desktop-linux}"
+    fi
+    BINS_RESOLVED=1
 }
 
 # Portable SHA-256 of a file (macOS `sha256 -q`, Linux `sha256sum`, ...).
@@ -62,13 +122,47 @@ file_sha256() {
     elif command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | awk '{print $1}'
     else
-        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+        "$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
     fi
+}
+
+# Short per-call timeout (stock macOS has no GNU `timeout`).
+run_with_timeout() {
+    local secs="$1"
+    shift
+    "$@" >/dev/null 2>&1 &
+    local pid=$!
+    # the watcher (and its sleep child) must NOT inherit our stdout pipe —
+    # an orphaned sleep holding the write end would block downstream readers
+    ( sleep "$secs" && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    local watcher=$!
+    wait "$pid"
+    local rc=$?
+    kill -KILL "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
+    return "$rc"
+}
+run_capture_with_timeout() {
+    local secs="$1"
+    shift
+    local out pid watcher rc
+    out="$(mktemp "${TMPDIR:-/tmp}/roleradar-cap.XXXXXX")"
+    "$@" >"$out" 2>/dev/null &
+    pid=$!
+    ( sleep "$secs" && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    wait "$pid"
+    rc=$?
+    kill -KILL "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
+    cat "$out"
+    rm -f "$out"
+    return "$rc"
 }
 
 # Portable "is something listening on 127.0.0.1:PORT" check (no lsof needed).
 port_listening() {
-    python3 -c 'import socket,sys
+    "$PYTHON_BIN" -c 'import socket,sys
 s = socket.socket()
 s.settimeout(1)
 sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$1" 2>/dev/null
@@ -85,6 +179,45 @@ listener_pids() {
     fi
 }
 
+# --- process-tree ownership (update readiness probe) --------------------------
+ppid_of() {
+    ps -o ppid= -p "$1" 2>/dev/null | tr -d '[:space:]'
+}
+pid_is_own_tree() {
+    # pid_is_own_tree <pid> <root>: true when pid is root or a descendant of it
+    local pid="$1" root="$2" cur="$pid" guard=0
+    while [ -n "$cur" ] && [ "$cur" != "0" ] && [ "$guard" -lt 50 ]; do
+        [ "$cur" = "$root" ] && return 0
+        cur="$(ppid_of "$cur")"
+        guard=$((guard + 1))
+    done
+    return 1
+}
+descendants_of() {
+    # all pids whose ancestry includes root (root included)
+    ps -eo pid=,ppid= 2>/dev/null | awk -v r="$1" '
+        { pid[$1] = $2 }
+        END {
+            for (p in pid) {
+                cur = p; g = 0
+                while (cur != "" && cur != "0" && g++ < 50) {
+                    if (cur == r) { print p; break }
+                    cur = pid[cur]
+                }
+            }
+        }'
+}
+kill_tree() {
+    # kill_tree <TERM|KILL> <root>: signal root and its descendants only —
+    # never a broad name match, never an unrelated listener.
+    local sig="$1" root="$2" pids
+    pids="$(descendants_of "$root" | sort -rn)"
+    if [ -n "$pids" ]; then
+        # shellcheck disable=SC2086
+        kill -"$sig" $pids 2>/dev/null || true
+    fi
+}
+
 required_host_vars() {
     local var
     for var in ROLERADAR_RELEASE_DIR ROLERADAR_CONFIG ROLERADAR_DATABASE_URL \
@@ -97,8 +230,26 @@ required_host_vars() {
     done
 }
 
+require_bins() {
+    # require_bins <label:path>... — fail clearly when a required executable is
+    # unavailable (explicit owner override or well-known location).
+    resolve_bins
+    local missing="" spec label path
+    for spec in "$@"; do
+        label="${spec%%:*}"
+        path="${spec#*:}"
+        if [ -z "$path" ] || [ ! -x "$path" ]; then
+            missing="$missing $label(${path:-unset})"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        echo "error: required executable(s) unavailable:$missing — install them (Homebrew on Apple Silicon: /opt/homebrew/bin; see docs/PRIVATE-HOSTING.md) or set the matching ROLERADAR_*_BIN in $HOST_ENV" >&2
+        return 1
+    fi
+}
+
 job_loaded() {
-    launchctl list "$LABEL" >/dev/null 2>&1
+    run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL"
 }
 
 web_pids() {
@@ -144,26 +295,30 @@ cmd_render() {
 }
 
 cmd_install() {
+    resolve_bins
+    require_bins "launchctl:$LAUNCHCTL_BIN" || exit 1
     mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
     chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
     # Register DISARMED: RunAtLoad=false and KeepAlive=false — installation
     # never starts the web process and never arms a restart condition.
     render_plist disarmed "$PLIST"
     if job_loaded; then
-        launchctl bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
     fi
-    launchctl bootstrap "$UID_DOMAIN" "$PLIST"
+    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST"
     echo "install: registered $LABEL disarmed (RunAtLoad=false, KeepAlive=false — NOT started)"
     echo "install: plist: $PLIST"
     echo "next: ops/host.sh start   (explicit, owner-approved arm + start)"
 }
 
 cmd_start() {
+    resolve_bins
     load_host_env
     if ! required_host_vars; then
         echo "error: prepare $HOST_ENV first (see docs/PRIVATE-HOSTING.md); refusing to arm" >&2
         exit 1
     fi
+    require_bins "launchctl:$LAUNCHCTL_BIN" || exit 1
     mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
     # An explicit start after repair clears a previous blocked status.
     if [ -f "$STATUS_FILE" ] && grep -q '^blocked:' "$STATUS_FILE"; then
@@ -176,9 +331,9 @@ cmd_start() {
     fi
     render_plist armed "$PLIST"
     if job_loaded; then
-        launchctl bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
     fi
-    launchctl bootstrap "$UID_DOMAIN" "$PLIST"
+    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST"
     echo "start: $LABEL armed and started (RunAtLoad=true, conditional KeepAlive, ThrottleInterval=60)"
     echo "start: check: ops/host.sh status"
 }
@@ -187,10 +342,12 @@ cmd_stop() {
     # bootout sends SIGTERM (the wrapper exec'd the server, so the signal
     # reaches it) AND removes the restart condition; then re-render disarmed
     # so the job stays off across logout, reboot and crashes.
+    resolve_bins
+    require_bins "launchctl:$LAUNCHCTL_BIN" || exit 1
     local grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
     local bootout_failed=0
     if job_loaded; then
-        launchctl bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || bootout_failed=1
+        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || bootout_failed=1
     fi
     local i pids
     for i in $(seq 1 "$grace"); do
@@ -211,41 +368,137 @@ cmd_stop() {
     echo "stop: $LABEL stopped and disarmed (SIGTERM; RunAtLoad=false, KeepAlive=false)"
 }
 
+# --- Tailscale Serve status (REAL `serve status --json` schema) ---------------
+# `tailscale serve status --json` emits the raw ipn.ServeConfig:
+#   { "TCP": {...},
+#     "Web": { "<host>:<port>": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8000" } } } },
+#     "AllowFunnel": { "<host>:<port>": true },
+#     "Services": { "svc:x": { "Web": {...} } },
+#     "Foreground": { "<session>": <ServeConfig> } }
+# Web mappings are counted across Web, Foreground and Services; Funnel comes
+# from AllowFunnel. Unreadable or shape-ambiguous output is reported as such —
+# the update path fails CLOSED on it.
+serve_status_json() {
+    run_capture_with_timeout "${ROLERADAR_TAILSCALE_TIMEOUT_SECONDS:-15}" "$TAILSCALE_BIN" serve status --json
+}
+
+parse_serve() {
+    # raw JSON arrives in RR_SERVE_JSON (stdin is reserved for this heredoc);
+    # prints "ok <web_count> <targets-csv> <funnel>" or "unreadable" /
+    # "ambiguous: <reason>"
+    RR_SERVE_JSON="${RR_SERVE_JSON:-}" "$PYTHON_BIN" <<'PY'
+import json, os, sys
+try:
+    data = json.loads(os.environ["RR_SERVE_JSON"])
+except Exception:
+    print("unreadable"); raise SystemExit
+if not isinstance(data, dict):
+    print("ambiguous: top level is not an object"); raise SystemExit
+
+def scan(cfg):
+    """-> (count, targets, funnel) or None when the shape is ambiguous."""
+    if not isinstance(cfg, dict):
+        return None
+    web = cfg.get("Web")
+    if web is None:
+        web = {}
+    if not isinstance(web, dict):
+        return None
+    n = 0
+    targets = []
+    for hp, entry in web.items():
+        if not isinstance(entry, dict):
+            return None
+        handlers = entry.get("Handlers")
+        if handlers is None:
+            return None
+        if not isinstance(handlers, dict):
+            return None
+        for mount, h in handlers.items():
+            if not isinstance(h, dict):
+                return None
+            n += 1
+            proxy = h.get("Proxy")
+            if isinstance(proxy, str) and proxy:
+                targets.append(proxy)
+    funnel = False
+    af = cfg.get("AllowFunnel")
+    if af is not None:
+        if not isinstance(af, dict):
+            return None
+        funnel = any(v is True for v in af.values())
+    return n, targets, funnel
+
+top = scan(data)
+if top is None:
+    print("ambiguous: Web/AllowFunnel shape unexpected"); raise SystemExit
+n, targets, funnel = top
+fg = data.get("Foreground")
+if fg is not None:
+    if not isinstance(fg, dict):
+        print("ambiguous: Foreground is not an object"); raise SystemExit
+    for key, cfg in fg.items():
+        r = scan(cfg)
+        if r is None:
+            print("ambiguous: Foreground entry shape unexpected"); raise SystemExit
+        n += r[0]; targets += r[1]; funnel = funnel or r[2]
+svcs = data.get("Services")
+if svcs is not None:
+    if not isinstance(svcs, dict):
+        print("ambiguous: Services is not an object"); raise SystemExit
+    for key, svc in svcs.items():
+        r = scan(svc)
+        if r is None:
+            print("ambiguous: service Web shape unexpected"); raise SystemExit
+        n += r[0]; targets += r[1]; funnel = funnel or r[2]
+t = ",".join(sorted(set(targets))) or "-"
+print(f"ok {n} {t} {'true' if funnel else 'false'}")
+PY
+}
+
 serve_status_sanitized() {
-    # Sanitized Tailscale Serve status: booleans/counts only — never the
-    # hostname, never policy content. Does not rewrite policy or enable Serve.
-    if ! command -v tailscale >/dev/null 2>&1; then
+    # Sanitized Serve status for `status`: booleans/counts/targets only —
+    # never the hostname, never policy content. Does not rewrite policy.
+    resolve_bins
+    if [ -z "$TAILSCALE_BIN" ]; then
         echo "serve: tailscale CLI unavailable"
         return 0
     fi
-    tailscale serve status --json 2>/dev/null | python3 -c '
-import json, sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print("serve: status unreadable (tailscale disconnected?)")
-    raise SystemExit
-web = data.get("Web") or {}
-targets = sorted({str(v.get("Proxy", "")) for v in web.values()})
-funnel = any(bool(v.get("Funnel")) for v in web.values())
-print(f"serve: web_mappings={len(web)} targets={targets} funnel={funnel}")
-' || echo "serve: status unavailable (tailscale disconnected?)"
+    local raw parsed
+    if ! raw="$(serve_status_json)"; then
+        echo "serve: status unreadable (tailscale CLI failed/disconnected?)"
+        return 0
+    fi
+    parsed="$(RR_SERVE_JSON="$raw" parse_serve)" || true
+    case "$parsed" in
+        ok\ *)
+            # shellcheck disable=SC2206
+            local parts=($parsed)
+            local t="${parts[2]}"
+            [ "$t" = "-" ] && t=""
+            echo "serve: web_mappings=${parts[1]} targets=[$t] funnel=${parts[3]}"
+            ;;
+        unreadable) echo "serve: status unreadable (tailscale disconnected?)" ;;
+        ambiguous:*) echo "serve: status ambiguous (${parsed#ambiguous: })" ;;
+        *) echo "serve: status unavailable" ;;
+    esac
 }
 
 probe_ready_local() {
-    # Local loopback readiness probe for the update path. In `tailscale-serve`
+    # Local loopback readiness probe for the update path: URL BODYFILE —
+    # prints the HTTP code, body is written to BODYFILE. In `tailscale-serve`
     # mode the private boundary (correctly) rejects a bare loopback request, so
     # the trusted local probe supplies the configured boundary assertions
     # (Host = private authority, Tailscale-User-Login = owner login, read from
-    # the app config, kept in a 0600 temp file, never printed or logged) — the
-    # endpoint itself is NOT weakened. In local mode no extra headers are sent.
-    local url="$1"
+    # the app config into a 0600 temp curl header file, never printed/logged) —
+    # the endpoint itself is NOT weakened. In local mode no extra headers.
+    local url="$1" bodyfile="$2"
     local cfg="${ROLERADAR_CONFIG:-}"
     local hdr
     hdr="$(mktemp "${TMPDIR:-/tmp}/roleradar-probe-headers.XXXXXX")"
     chmod 600 "$hdr"
     if [ -n "$cfg" ] && [ -f "$cfg" ]; then
-        python3 - "$cfg" "$hdr" <<'PY'
+        "$PYTHON_BIN" - "$cfg" "$hdr" <<'PY'
 import sys, tomllib
 from urllib.parse import urlsplit
 try:
@@ -265,19 +518,38 @@ if (
 PY
     fi
     if [ -s "$hdr" ]; then
-        curl -s -o /dev/null -w '%{http_code}' --max-time 2 -K "$hdr" "$url" 2>/dev/null || true
+        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --max-time 2 -K "$hdr" "$url" 2>/dev/null || true
     else
-        curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || true
+        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || true
     fi
     rm -f "$hdr"
+}
+
+parse_ready_body() {
+    # parse_ready_body <bodyfile> <expected_release> <expected_head> -> "ok" or reason
+    "$PYTHON_BIN" - "$1" "$2" "$3" <<'PY'
+import json, sys
+try:
+    body = json.load(open(sys.argv[1]))
+except Exception:
+    print("unreadable body"); raise SystemExit
+if not isinstance(body, dict) or body.get("status") != "ready":
+    print(f"status={body.get('status')!r}"); raise SystemExit
+if body.get("release") != sys.argv[2]:
+    print(f"release {body.get('release')!r} != prepared {sys.argv[2]!r}"); raise SystemExit
+if sys.argv[3] and body.get("schema_revision") != sys.argv[3]:
+    print(f"schema_revision {body.get('schema_revision')!r} != new head {sys.argv[3]!r}"); raise SystemExit
+print("ok")
+PY
 }
 
 https_ready_probe() {
     # Optional authorized HTTPS health route (opt-in per run). Reads the
     # origin from the app config; prints only the HTTP code + coarse status.
+    resolve_bins
     load_host_env
     local origin
-    origin="$(python3 -c '
+    origin="$("$PYTHON_BIN" -c '
 import sys, tomllib
 with open(sys.argv[1], "rb") as fh:
     raw = tomllib.load(fh)
@@ -288,7 +560,7 @@ print(api.get("private_origin", ""))
         echo "https: no private_origin configured (local mode) — nothing to probe"
         return 0
     fi
-    python3 - "$origin" <<'PY'
+    "$PYTHON_BIN" - "$origin" <<'PY'
 import json, sys, urllib.request
 origin = sys.argv[1]
 try:
@@ -301,11 +573,12 @@ PY
 }
 
 cmd_status() {
+    resolve_bins
     load_host_env
     local port="${ROLERADAR_WEB_PORT:-8000}"
     echo "== launchd =="
-    if job_loaded; then
-        launchctl list "$LABEL" || true
+    if [ -n "$LAUNCHCTL_BIN" ] && job_loaded; then
+        run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL" || true
     else
         echo "status: $LABEL is not registered (run 'ops/host.sh install' to register disarmed)"
     fi
@@ -340,28 +613,32 @@ cmd_status() {
     if [ -f "$STATE_DIR/web.release" ]; then
         echo "status: managed release: $(cat "$STATE_DIR/web.release")"
     fi
-    if [ -f "$BOOTSTRAP_LOG" ]; then
-        echo "bootstrap log tail ($BOOTSTRAP_LOG):"
-        tail -n 5 "$BOOTSTRAP_LOG" | sed 's/^/  /'
-    fi
+    for f in "$BOOTSTRAP_LOG" "$BOOTSTRAP_ERR_LOG"; do
+        if [ -f "$f" ]; then
+            echo "bootstrap log tail ($f):"
+            tail -n 5 "$f" | sed 's/^/  /'
+        fi
+    done
     echo "== database preflight =="
     # libpq wants postgresql://; the env DSN may carry the SQLAlchemy driver.
     local libpq
     libpq="$(printf '%s' "${ROLERADAR_DATABASE_URL:-}" | sed 's|^postgresql+psycopg://|postgresql://|')"
     if required_host_vars 2>/dev/null; then
-        if PGCONNECT_TIMEOUT=5 pg_isready -d "$libpq" >/dev/null 2>&1; then
+        require_bins "psql:$PSQL_BIN" "pg_isready:$PG_ISREADY_BIN" "uv:$UV_BIN" "python:$PYTHON_BIN" || true
+        if [ -n "$PG_ISREADY_BIN" ] && run_with_timeout 10 env PGCONNECT_TIMEOUT=5 "$PG_ISREADY_BIN" -d "$libpq"; then
             echo "status: db accepting connections on the configured loopback DSN"
         else
             echo "status: db NOT accepting connections yet"
         fi
-        if PGCONNECT_TIMEOUT=5 psql "$libpq" -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1; then
+        if [ -n "$PSQL_BIN" ] && run_with_timeout 15 env PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$libpq" -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1; then
             echo "status: app credentials verified (SELECT 1 ok)"
         else
             echo "status: app credentials check FAILED (or db unreachable)"
         fi
         local head
-        head="$(cd "$ROLERADAR_RELEASE_DIR" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
-            uv run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')"
+        head="$(cd "$ROLERADAR_RELEASE_DIR" && run_capture_with_timeout 60 \
+            env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+            "$UV_BIN" run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')" || true
         echo "status: alembic current='${head:-none}' expected='$EXPECTED_ALEMBIC_HEAD'"
     else
         echo "status: host env incomplete ($HOST_ENV) — db preflight skipped"
@@ -378,18 +655,31 @@ cmd_status() {
 
 cmd_logs() {
     local n="${1:-50}"
-    for f in "$BOOTSTRAP_LOG" "$LOG_DIR/web.log" "$LOG_DIR/web.err.log"; do
+    local f
+    for f in "$BOOTSTRAP_LOG" "$BOOTSTRAP_ERR_LOG" "$LOG_DIR/web.log" "$LOG_DIR/web.err.log"; do
         if [ -f "$f" ]; then
             echo "== $f (last $n) =="
             tail -n "$n" "$f"
         fi
     done
-    [ -f "$BOOTSTRAP_LOG" ] || echo "logs: no log files yet under $LOG_DIR"
+    [ -f "$BOOTSTRAP_LOG" ] || [ -f "$LOG_DIR/web.log" ] || echo "logs: no log files yet under $LOG_DIR"
 }
 
 # ---------------------------------------------------------------------------
-# Staged update (gated; stops at the first failed check and leaves serving
-# and acquisition STOPPED on any failure)
+# Staged update (gated; stops at the first failed check)
+#
+# Failure semantics are explicit:
+#   - failures BEFORE quiescence (head record, staged prep, scheduler/web job
+#     checks, bootout) abort with serving and acquisition UNCHANGED and the
+#     database untouched by this run;
+#   - failures AFTER quiescence leave serving and acquisition STOPPED and
+#     disarmed, and never claim the database was untouched when migrations
+#     already ran.
+# The readiness probe only ever starts and signals the process tree created by
+# THIS invocation (including its uv child), refuses an occupied port before
+# launching, and accepts /ready only when it is answered by the prepared
+# release itself (release id + schema head) — an unrelated listener or a
+# competing process is left untouched and fails the update.
 # ---------------------------------------------------------------------------
 cmd_update() {
     local new_release="" allow_serve_off=0 allow_no_backup=0 resume_scheduler=0
@@ -411,92 +701,194 @@ cmd_update() {
         echo "update: $new_release is not a RoleRadar release checkout" >&2
         exit 2
     fi
+    mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
+    resolve_bins
     load_host_env
     required_host_vars || exit 2
+    require_bins "launchctl:$LAUNCHCTL_BIN" "uv:$UV_BIN" "python:$PYTHON_BIN" "curl:$CURL_BIN" \
+        "psql:$PSQL_BIN" "pg_isready:$PG_ISREADY_BIN" || exit 2
     local port="${ROLERADAR_WEB_PORT:-8000}"
     local old_release_dir="$ROLERADAR_RELEASE_DIR"
+    local alembic_timeout="${ROLERADAR_ALEMBIC_TIMEOUT_SECONDS:-120}"
+    local verify_secs="${ROLERADAR_UPDATE_VERIFY_SECONDS:-60}"
+
+    local QUIESCED=0 MIGRATED=0 after_head=""
 
     step() { echo; echo "== update: $* =="; }
-    die() { echo "update: FAILED — $*" >&2; echo "update: serving and acquisition are left STOPPED; original database untouched" >&2; exit 1; }
+    die_pre() {
+        echo "update: FAILED before quiescence — $*" >&2
+        echo "update: serving and acquisition state UNCHANGED; the database was not touched by this run" >&2
+        exit 1
+    }
+    die_post() {
+        # Failures after quiescence must leave serving and acquisition
+        # disarmed — re-render the disarmed plist and verify it.
+        if [ -f "$TEMPLATE" ]; then
+            render_plist disarmed "$PLIST" 2>/dev/null || true
+        fi
+        if [ -f "$PLIST" ] && grep -q '<key>RunAtLoad</key>' "$PLIST" \
+            && grep -A1 '<key>RunAtLoad</key>' "$PLIST" | grep -q '<true/>'; then
+            echo "update: WARNING — rendered plist still armed; disarm it manually before any start" >&2
+        fi
+        echo "update: FAILED after quiescence — $*" >&2
+        if [ "$MIGRATED" -eq 1 ]; then
+            echo "update: serving and acquisition are left STOPPED and disarmed; NOTE: migrations were already applied (schema now at ${after_head:-unknown}) — the database is NOT untouched" >&2
+        else
+            echo "update: serving and acquisition are left STOPPED and disarmed; the database was not modified by this run" >&2
+        fi
+        exit 1
+    }
 
     step "record releases and alembic heads"
     local old_release new_release_ver old_head new_head actual_head
-    old_release="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$old_release_dir/pyproject.toml" 2>/dev/null || echo unknown)"
-    new_release_ver="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$new_release/pyproject.toml")"
-    actual_head="$(cd "$old_release_dir" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" uv run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')"
-    new_head="$(cd "$new_release" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" uv run --no-sync alembic heads 2>/dev/null | tail -1 | awk '{print $1}')"
+    old_release="$("$PYTHON_BIN" -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$old_release_dir/pyproject.toml" 2>/dev/null || echo unknown)"
+    new_release_ver="$("$PYTHON_BIN" -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$new_release/pyproject.toml")"
+    actual_head="$(cd "$old_release_dir" && run_capture_with_timeout "$alembic_timeout" \
+        env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+        "$UV_BIN" run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')" || actual_head=""
+    new_head="$(cd "$new_release" && run_capture_with_timeout "$alembic_timeout" \
+        env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+        "$UV_BIN" run --no-sync alembic heads 2>/dev/null | tail -1 | awk '{print $1}')" || new_head=""
     echo "old release: $old_release ($old_release_dir)"
     echo "new release: $new_release_ver ($new_release)"
     echo "alembic current (actual): ${actual_head:-none}  expected: $EXPECTED_ALEMBIC_HEAD  new heads: ${new_head:-none}"
-    [ "$actual_head" = "$EXPECTED_ALEMBIC_HEAD" ] || die "actual alembic head does not match the recorded expected head; record and repair first"
-    [ -n "$new_head" ] || die "cannot read the new release's alembic heads"
+    [ "$actual_head" = "$EXPECTED_ALEMBIC_HEAD" ] || die_pre "actual alembic head does not match the recorded expected head; record and repair first"
+    [ -n "$new_head" ] || die_pre "cannot read the new release's alembic heads"
 
     step "prepare the staged release BEFORE downtime (locked deps + frontend build)"
+    # The preparation marker covers uv.lock AND the frontend sources, so a
+    # stale dist can never be reused merely because uv.lock is unchanged.
     local marker="$new_release/.m09a2-prepared"
-    local lock_hash
+    local lock_hash fe_digest prep_digest
     lock_hash="$(file_sha256 "$new_release/uv.lock")"
-    if [ -f "$marker" ] && [ "$(cat "$marker")" = "$lock_hash" ] && [ -f "$new_release/frontend/dist/index.html" ]; then
-        echo "release already prepared (marker matches uv.lock and dist exists)"
+    fe_digest="$("$PYTHON_BIN" - "$new_release/frontend" <<'PY'
+import hashlib, os, sys
+root = sys.argv[1]
+h = hashlib.sha256()
+files = []
+for base in ("package.json", "package-lock.json", "index.html", "vite.config.ts",
+             "vite.config.js", "vite.config.mts", "tsconfig.json", "tsconfig.app.json",
+             "tsconfig.node.json"):
+    p = os.path.join(root, base)
+    if os.path.isfile(p):
+        files.append(p)
+for d in ("src", "public"):
+    dp = os.path.join(root, d)
+    if os.path.isdir(dp):
+        for dirpath, _dirs, names in os.walk(dp):
+            for n in names:
+                files.append(os.path.join(dirpath, n))
+for p in sorted(set(files)):
+    h.update(os.path.relpath(p, root).encode())
+    h.update(b"\0")
+    with open(p, "rb") as fh:
+        h.update(hashlib.sha256(fh.read()).digest())
+print(h.hexdigest())
+PY
+)"
+    prep_digest="$(printf '%s\n%s\n' "$lock_hash" "$fe_digest" | "$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    if [ -f "$marker" ] && [ "$(cat "$marker")" = "$prep_digest" ] \
+        && [ -f "$new_release/frontend/dist/index.html" ] \
+        && [ -n "$(find "$new_release/frontend/dist" -type f 2>/dev/null | head -1)" ]; then
+        echo "release already prepared (marker matches uv.lock + frontend sources and dist exists)"
     else
-        (cd "$new_release" && uv sync --locked) || die "uv sync --locked failed in the staged release"
-        (cd "$new_release/frontend" && npm ci && npm run build) || die "frontend build failed in the staged release"
-        printf '%s\n' "$lock_hash" > "$marker"
+        (cd "$new_release" && "$UV_BIN" sync --locked) || die_pre "uv sync --locked failed in the staged release"
+        (cd "$new_release/frontend" && npm ci && npm run build) || die_pre "frontend build failed in the staged release"
+        printf '%s\n' "$prep_digest" > "$marker"
     fi
-    [ -f "$new_release/frontend/dist/index.html" ] || die "staged release has no built frontend"
+    [ -f "$new_release/frontend/dist/index.html" ] || die_pre "staged release has no built frontend"
 
     step "quiesce: both jobs disarmed and no manual writers"
-    "$REPO_DIR/ops/scheduler.sh" ensure-stopped || die "scheduler not quiescent (run ops/scheduler.sh stop)"
+    "$REPO_DIR/ops/scheduler.sh" ensure-stopped || die_pre "scheduler not quiescent (run ops/scheduler.sh stop)"
     if job_loaded; then
-        launchctl bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+        # Verify the bootout actually succeeded — never ignore the result.
+        if ! run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1; then
+            die_pre "bootout of the web job FAILED — its state is unknown; nothing else was changed by this run"
+        fi
+        if job_loaded; then
+            die_pre "web job $LABEL is still loaded after bootout; refusing to continue"
+        fi
     fi
+    render_plist disarmed "$PLIST" 2>/dev/null || true
+    if [ -f "$PLIST" ] && grep -A1 '<key>RunAtLoad</key>' "$PLIST" | grep -q '<true/>'; then
+        die_pre "could not re-render the web plist disarmed; refusing to continue with a restart condition active"
+    fi
+    QUIESCED=1
     local i pids grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
     for i in $(seq 1 "$grace"); do
         pids="$(web_pids)"
         [ -z "$pids" ] && break
         sleep 1
     done
-    [ -z "$pids" ] || die "web server still draining (pids: $pids)"
+    [ -z "$pids" ] || die_post "web server still draining (pids: $pids)"
     if pgrep -f "roleradar (ingest|schedule|retention|matches|reconcile|serve)" >/dev/null 2>&1; then
-        die "a manual roleradar writer/server process is running (pids: $(pgrep -f 'roleradar (ingest|schedule|retention|matches|reconcile|serve)' | tr '\n' ' '))"
+        die_post "a manual roleradar writer/server process is running (pids: $(pgrep -f 'roleradar (ingest|schedule|retention|matches|reconcile|serve)' | tr '\n' ' '))"
     fi
-    render_plist disarmed "$PLIST" 2>/dev/null || true
-    echo "quiesced: scheduler stopped, web job booted out, no manual writers"
+    echo "quiesced: scheduler stopped, web job booted out and verified, no manual writers"
 
     step "Serve maintenance (fails closed before touching data)"
-    if command -v tailscale >/dev/null 2>&1; then
-        local web_count
-        web_count="$(tailscale serve status --json 2>/dev/null | python3 -c 'import json,sys
-try: print(len(json.load(sys.stdin).get("Web") or {}))
-except Exception: print(-1)')"
-        if [ "$web_count" -gt 0 ]; then
-            if [ "$allow_serve_off" -eq 1 ]; then
-                tailscale serve --https=443 off >/dev/null 2>&1 || die "tailscale serve off failed"
-                echo "Serve mapping taken down for maintenance"
-            else
-                die "a Serve mapping is active; re-run with --allow-serve-off (explicit owner approval for this update) or take it down manually"
+    if [ -z "$TAILSCALE_BIN" ]; then
+        die_post "tailscale CLI unavailable — cannot verify the Serve maintenance state; failing closed before touching data"
+    fi
+    local raw parsed
+    if ! raw="$(serve_status_json)"; then
+        die_post "tailscale serve status failed; cannot verify maintenance state — failing closed before touching data"
+    fi
+    parsed="$(RR_SERVE_JSON="$raw" parse_serve)" || true
+    local web_count=0
+    case "$parsed" in
+        ok\ *)
+            # shellcheck disable=SC2206
+            local sparts=($parsed)
+            web_count="${sparts[1]}"
+            ;;
+        *) die_post "Serve status ${parsed:-unreadable} — unreadable or ambiguous; failing closed before touching data" ;;
+    esac
+    if [ "$web_count" -gt 0 ]; then
+        if [ "$allow_serve_off" -eq 1 ]; then
+            run_with_timeout 30 "$TAILSCALE_BIN" serve --https=443 off >/dev/null 2>&1 \
+                || die_post "tailscale serve off failed"
+            local raw2 parsed2
+            if ! raw2="$(serve_status_json)"; then
+                die_post "Serve status unreadable after 'serve off'; failing closed"
             fi
+            parsed2="$(RR_SERVE_JSON="$raw2" parse_serve)" || true
+            case "$parsed2" in
+                ok\ *)
+                    # shellcheck disable=SC2206
+                    local sparts2=($parsed2)
+                    [ "${sparts2[1]}" -eq 0 ] || die_post "a Serve web mapping is still active after 'serve off' (count=${sparts2[1]}); failing closed"
+                    ;;
+                *) die_post "Serve status ${parsed2:-unreadable} after 'serve off' — ambiguous; failing closed" ;;
+            esac
+            echo "Serve mapping taken down for maintenance and verified off"
         else
-            echo "no active Serve web mapping (count=$web_count)"
+            die_post "a Serve web mapping is active (count=$web_count); re-run with --allow-serve-off (explicit owner approval for this update) or take it down manually"
         fi
     else
-        echo "tailscale CLI unavailable; assuming no mapping — the app boundary still fails closed"
+        echo "no active Serve web mapping (count=$web_count)"
     fi
 
     step "backup (only with a recorded owner approval)"
     if [ -f "$STATE_DIR/backup-approval.json" ]; then
-        "$REPO_DIR/ops/backup.sh" run --dest "$STATE_DIR/backups" || die "approved backup failed"
+        "$REPO_DIR/ops/backup.sh" run --dest "$STATE_DIR/backups" || die_post "approved backup failed"
     elif [ "$allow_no_backup" -eq 1 ]; then
         echo "WARNING: proceeding WITHOUT a backup (--allow-no-backup given)"
     else
-        die "no approved backup; run ops/backup.sh approve + run, or pass --allow-no-backup"
+        die_post "no approved backup; run ops/backup.sh approve + run, or pass --allow-no-backup"
     fi
 
     step "apply reviewed migrations explicitly against the recorded database"
-    (cd "$new_release" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" uv run --no-sync alembic upgrade head) \
-        || die "alembic upgrade failed — data untouched by this step; serving stays stopped"
-    local after_head
-    after_head="$(cd "$new_release" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" uv run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')"
-    [ "$after_head" = "$new_head" ] || die "post-upgrade head '$after_head' != new head '$new_head'"
+    if ! (cd "$new_release" && run_capture_with_timeout "$alembic_timeout" \
+            env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+            "$UV_BIN" run --no-sync alembic upgrade head >/dev/null); then
+        die_post "alembic upgrade failed — data untouched by this step; serving stays stopped"
+    fi
+    MIGRATED=1
+    after_head="$(cd "$new_release" && run_capture_with_timeout "$alembic_timeout" \
+        env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+        "$UV_BIN" run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')" || after_head=""
+    [ "$after_head" = "$new_head" ] || die_post "post-upgrade head '$after_head' != new head '$new_head'"
     echo "schema now at: $after_head"
 
     step "point the deployment at the prepared release and record the new expected head"
@@ -518,42 +910,93 @@ except Exception: print(-1)')"
     chmod 600 "$HOST_ENV"
     echo "host env now: ROLERADAR_RELEASE_DIR=$new_release EXPECTED_ALEMBIC_HEAD=$new_head"
 
-    step "local readiness check of the prepared release (bounded)"
-    # Start the prepared release once on the configured loopback port, poll
-    # /ready with a bounded loop, then stop the ACTUAL listener pid (precise
-    # match on the port — never a broad name kill); fall back to the captured
-    # background pid when no lsof/ss exists.
+    step "local readiness check of the prepared release (bounded, this invocation's own process tree)"
+    # Refuse an occupied port BEFORE launching the probe.
+    if port_listening "$port"; then
+        die_post "port $port is already listened on before launching the readiness probe (pids: $(listener_pids "$port" | tr '\n' ' ')); refusing to start a competing server"
+    fi
+    # The release identifier of the prepared release (version + served
+    # frontend digest) — /ready must be answered by exactly this release.
+    local expected_release
+    expected_release="$(cd "$new_release" && run_capture_with_timeout "$alembic_timeout" \
+        "$UV_BIN" run --no-sync python -m roleradar.release --release-dir "$new_release")" \
+        || expected_release=""
+    [ -n "$expected_release" ] || die_post "cannot compute the prepared release identifier"
+    echo "prepared release id: $expected_release"
+    # Start the prepared release once on the configured loopback port. The
+    # subshell execs uv, so probe_bg IS the uv process; its python server is a
+    # child — the whole tree is ours and only it is ever signalled.
     (cd "$new_release" && exec env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
-        uv run --no-sync python -m roleradar --config "$ROLERADAR_CONFIG" serve \
+        "$UV_BIN" run --no-sync python -m roleradar --config "$ROLERADAR_CONFIG" serve \
         --host 127.0.0.1 --port "$port" --static-dir "$new_release/frontend/dist" \
         >/dev/null 2>&1) &
     local probe_bg=$!
-    local ready_code="" listener_pid="" i
+    cleanup_probe() {
+        kill_tree TERM "$probe_bg"
+        local i
+        for i in $(seq 1 5); do
+            kill -0 "$probe_bg" 2>/dev/null || break
+            sleep 1
+        done
+        kill_tree KILL "$probe_bg"
+        kill -KILL "$probe_bg" 2>/dev/null || true
+        wait "$probe_bg" 2>/dev/null || true
+    }
+    local ready_code="" ready_ok=0 body_file verdict i pid ours
+    body_file="$(mktemp "${TMPDIR:-/tmp}/roleradar-ready.XXXXXX")"
     for i in $(seq 1 30); do
-        # trusted local probe: supplies the configured boundary assertions in
-        # private mode (the endpoint itself is not weakened)
-        ready_code="$(probe_ready_local "http://127.0.0.1:$port/ready")"
-        listener_pid="$(listener_pids "$port" | head -1 || true)"
+        ready_code="$(probe_ready_local "http://127.0.0.1:$port/ready" "$body_file")"
+        if port_listening "$port"; then
+            ours=""
+            for pid in $(listener_pids "$port"); do
+                if pid_is_own_tree "$pid" "$probe_bg"; then ours="$pid"; break; fi
+            done
+            if [ -z "$ours" ] && [ -n "$(listener_pids "$port")" ]; then
+                # A listener exists but NONE is ours: a competing process took
+                # the port during startup. Never signal it; fail the update.
+                cleanup_probe
+                rm -f "$body_file"
+                die_post "port $port is held by a competing process not created by this update (pids: $(listener_pids "$port" | tr '\n' ' ')); readiness cannot be attributed to the prepared release; the competing process was left untouched"
+            fi
+        fi
         if [ "$ready_code" = "200" ]; then
-            break
+            verdict="$(parse_ready_body "$body_file" "$expected_release" "$new_head")" || verdict="unreadable body"
+            if [ "$verdict" = "ok" ]; then
+                ready_ok=1
+                break
+            fi
+            cleanup_probe
+            rm -f "$body_file"
+            die_post "/ready answered 200 but not from the prepared release: $verdict; serving left stopped"
         fi
         sleep 1
     done
-    local stop_pid="${listener_pid:-$probe_bg}"
-    if [ -n "$stop_pid" ]; then
-        kill -TERM "$stop_pid" 2>/dev/null || true
-        for i in $(seq 1 5); do
-            kill -0 "$stop_pid" 2>/dev/null || break
-            sleep 1
-        done
-        kill -KILL "$stop_pid" 2>/dev/null || true
-    fi
-    wait "$probe_bg" 2>/dev/null || true
-    [ "$ready_code" = "200" ] || die "prepared release did not answer /ready 200 on 127.0.0.1:$port (got '${ready_code:-none}'); serving left stopped"
-    echo "/ready answered 200 locally (probe stopped)"
+    cleanup_probe
+    rm -f "$body_file"
+    [ "$ready_ok" -eq 1 ] || die_post "prepared release did not answer /ready 200 from itself on 127.0.0.1:$port (got '${ready_code:-none}'); serving left stopped"
+    echo "/ready answered 200 from the prepared release $expected_release (schema $new_head); probe tree stopped"
 
     step "start ONE prepared release via the LaunchAgent"
     cmd_start
+
+    step "verify the prepared release is the one serving before reporting success"
+    local verified=0 st rel
+    for i in $(seq 1 "$verify_secs"); do
+        st="$(cat "$STATUS_FILE" 2>/dev/null || true)"
+        rel="$(cat "$STATE_DIR/web.release" 2>/dev/null || true)"
+        case "$st" in
+            blocked:*) die_post "web job blocked after update: $st" ;;
+            running*)
+                if [ "$rel" = "$expected_release" ] && [ -n "$(web_pids)" ]; then
+                    verified=1
+                fi
+                ;;
+        esac
+        [ "$verified" -eq 1 ] && break
+        sleep 1
+    done
+    [ "$verified" -eq 1 ] || die_post "the managed web process did not report running release '$expected_release' within ${verify_secs}s (status: $(cat "$STATUS_FILE" 2>/dev/null || echo none))"
+    echo "verified: managed web process (pid $(web_pids | tr '\n' ' ')) serves release $expected_release"
 
     step "confirm (optional authorized HTTPS probe)"
     if [ "${ROLERADAR_PROBE_HTTPS:-0}" = "1" ]; then
@@ -562,13 +1005,13 @@ except Exception: print(-1)')"
 
     step "resume acquisition only explicitly"
     if [ "$resume_scheduler" -eq 1 ]; then
-        "$REPO_DIR/ops/scheduler.sh" start || die "scheduler resume failed (approval re-verified by scheduler.sh)"
+        "$REPO_DIR/ops/scheduler.sh" start || die_post "scheduler resume failed (approval re-verified by scheduler.sh)"
     else
         echo "scheduler left stopped; resume explicitly with: ops/scheduler.sh start (after its approval)"
     fi
 
     echo
-    echo "update: complete — release $new_release_ver serving, schema $new_head, scheduler $([ "$resume_scheduler" -eq 1 ] && echo resumed || echo 'still stopped')"
+    echo "update: complete — release $expected_release serving, schema $new_head, scheduler $([ "$resume_scheduler" -eq 1 ] && echo resumed || echo 'still stopped')"
 }
 
 case "${1:-}" in
@@ -580,7 +1023,7 @@ case "${1:-}" in
     render) cmd_render "${2:-disarmed}" "${3:-/dev/stdout}" ;;
     logs) cmd_logs "${2:-50}" ;;
     *)
-        sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
 esac

@@ -49,10 +49,13 @@
 #
 # Environment overrides: ROLERADAR_TICK_SECONDS (default 300), ROLERADAR_MAX_PAGES (default 2),
 # ROLERADAR_AGENT_DIR, ROLERADAR_STATE_DIR, ROLERADAR_LOG_DIR, ROLERADAR_CONFIG,
-# ROLERADAR_SCHEDULER_APPROVAL (default $ROLERADAR_STATE_DIR/scheduler-approval.json).
+# ROLERADAR_SCHEDULER_APPROVAL (default $ROLERADAR_STATE_DIR/scheduler-approval.json),
+# ROLERADAR_UV_BIN (absolute uv; default: well-known Apple Silicon Homebrew
+# locations, then PATH — launchd jobs do not inherit the interactive PATH).
 # Logs: ~/Library/Logs/roleradar/scheduler.log (persistent, unbuffered).
 
 set -euo pipefail
+
 
 LABEL="com.roleradar.scheduler"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,6 +70,28 @@ MAX_PAGES="${ROLERADAR_MAX_PAGES:-2}"
 APPROVAL_FILE="${ROLERADAR_SCHEDULER_APPROVAL:-$STATE_DIR/scheduler-approval.json}"
 CONFIG_FILE="${ROLERADAR_CONFIG:-$REPO_DIR/config.toml}"
 UID_DOMAIN="gui/$(id -u)"
+
+# Absolute, validated uv: explicit override first, then the well-known
+# locations on the owner's Apple Silicon Mac, then PATH. The rendered plist
+# bakes this absolute path in (__UV_BIN__), so the launchd job never depends
+# on an inherited PATH.
+resolve_uv_bin() {
+    local v="${ROLERADAR_UV_BIN:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ]; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local d
+    for d in /opt/homebrew/bin /usr/local/bin; do
+        if [ -x "$d/uv" ]; then printf '%s' "$d/uv"; return 0; fi
+    done
+    command -v uv 2>/dev/null
+}
+UV_BIN="$(resolve_uv_bin)" || UV_BIN=""
+if [ -z "$UV_BIN" ]; then
+    echo "error: uv executable not found — install it (Homebrew: /opt/homebrew/bin/uv; see docs/PRIVATE-HOSTING.md) or set ROLERADAR_UV_BIN" >&2
+    exit 1
+fi
 
 scheduler_pids() {
     pgrep -f "roleradar schedule" 2>/dev/null || true
@@ -86,7 +111,7 @@ render_plist() {
     local keep_alive="${1:-false}"
     local out="${2:-$PLIST}"
     local uv_bin
-    uv_bin="$(command -v uv)"
+    uv_bin="$UV_BIN"
     mkdir -p "$(dirname "$out")"
     sed -e "s|__REPO_DIR__|$REPO_DIR|g" \
         -e "s|__UV_BIN__|$uv_bin|g" \
@@ -101,7 +126,7 @@ render_plist() {
 
 approval_verify() {
     # Fail-closed check of the separate scheduler authorization.
-    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+    (cd "$REPO_DIR" && "$UV_BIN" run --no-sync python -m roleradar --config "$CONFIG_FILE" \
         schedule-approval verify --file "$APPROVAL_FILE" \
         --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES")
 }
@@ -109,7 +134,7 @@ approval_verify() {
 cmd_approve() {
     mkdir -p "$STATE_DIR" "$LOG_DIR"
     chmod 700 "$STATE_DIR" 2>/dev/null || true
-    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+    (cd "$REPO_DIR" && "$UV_BIN" run --no-sync python -m roleradar --config "$CONFIG_FILE" \
         schedule-approval approve --file "$APPROVAL_FILE" \
         --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES" \
         --note "ops/scheduler.sh approve (M09A.2)")
@@ -117,7 +142,7 @@ cmd_approve() {
 }
 
 cmd_revoke() {
-    (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+    (cd "$REPO_DIR" && "$UV_BIN" run --no-sync python -m roleradar --config "$CONFIG_FILE" \
         schedule-approval revoke --file "$APPROVAL_FILE")
 }
 
@@ -217,7 +242,7 @@ cmd_status() {
         echo "status: $LABEL is not registered (run 'ops/scheduler.sh install' to register)"
     fi
     # M09A.2 approval state (digest comparison only; never prints config).
-    if (cd "$REPO_DIR" && uv run --no-sync python -m roleradar --config "$CONFIG_FILE" \
+    if (cd "$REPO_DIR" && "$UV_BIN" run --no-sync python -m roleradar --config "$CONFIG_FILE" \
         schedule-approval verify --file "$APPROVAL_FILE" \
         --tick-seconds "$TICK_SECONDS" --max-pages "$MAX_PAGES") >/dev/null 2>&1; then
         echo "status: scheduler approval at $APPROVAL_FILE is VALID for the current config/tick/pages"

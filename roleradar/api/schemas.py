@@ -343,14 +343,17 @@ class Health(BaseModel):
 class Ready(BaseModel):
     """M09A.2 coarse readiness (process + bounded database check).
 
-    `release` is a non-secret release identifier (app version or the
-    ROLERADAR_RELEASE override); `schema_revision` is the installed Alembic
-    revision. While the database check fails the endpoint answers 503
-    `unavailable`.
+    `release` is a non-secret release identifier: `<version>+<assets digest>`
+    when a built frontend is served (so M09B can detect frontend updates even
+    when the package version is unchanged), the plain version or the
+    ROLERADAR_RELEASE override otherwise; `assets` is the bare build digest.
+    `schema_revision` is the installed Alembic revision. While the database
+    check fails the endpoint answers 503 `unavailable`.
     """
 
     status: str
     release: str | None = None
+    assets: str | None = None
     schema_revision: str | None = None
 
 

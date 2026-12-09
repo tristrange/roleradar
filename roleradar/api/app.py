@@ -233,6 +233,7 @@ from roleradar.models import (
     VacancyClosureFact,
     VacancyState,
 )
+from roleradar.release import assets_digest
 
 if TYPE_CHECKING:
     from roleradar.catalog.service import Projection
@@ -310,7 +311,15 @@ def create_app(
         ready_engine = create_engine(
             bind.url, pool_size=1, max_overflow=0, connect_args=ready_connect_args
         )
-    release_id = os.environ.get("ROLERADAR_RELEASE") or app.version
+    # M09A.2 closeout: the release identifier combines the package version
+    # with a digest of the SERVED frontend build (roleradar.release), so M09B
+    # can detect frontend updates even when the package version is unchanged.
+    if os.environ.get("ROLERADAR_RELEASE"):
+        release_id = os.environ["ROLERADAR_RELEASE"]
+        assets = None
+    else:
+        assets = assets_digest(static_dir)
+        release_id = f"{app.version}+{assets}" if assets else app.version
 
     # M07A: review-bearing responses (personal state + action basis on /jobs,
     # and everything under /review) are never cached, including errors.
@@ -937,9 +946,11 @@ def create_app(
         """M09A.2 (ADR 0009): coarse readiness — process is up AND one bounded
         database check (SELECT 1 plus the installed Alembic revision) succeeds.
         Answers 503 `unavailable` while the database is unreachable or
-        unmigrated; on success it carries a non-secret release identifier and
-        the schema revision. Process-only `/health` is unchanged. Both stay
-        under the private boundary and no-store in private mode."""
+        unmigrated; on success it carries a non-secret release identifier
+        (version + served-frontend digest, so M09B detects frontend updates
+        even when the package version is unchanged), the bare `assets`
+        digest, and the schema revision. Process-only `/health` is unchanged.
+        Both stay under the private boundary and no-store in private mode."""
         if ready_engine is None:
             response.status_code = 503
             return Ready(status="unavailable")
@@ -955,7 +966,12 @@ def create_app(
         if schema_revision is None:
             response.status_code = 503
             return Ready(status="unavailable")
-        return Ready(status="ready", release=release_id, schema_revision=schema_revision)
+        return Ready(
+            status="ready",
+            release=release_id,
+            assets=assets,
+            schema_revision=schema_revision,
+        )
 
     @app.get("/jobs", response_model=JobList)
     def list_jobs(

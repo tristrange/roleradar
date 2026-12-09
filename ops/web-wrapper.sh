@@ -2,25 +2,35 @@
 # RoleRadar web LaunchAgent wrapper (M09A.2, ADR 0009) — preflight, then exec.
 #
 # Runs as the `com.roleradar.web` launchd job. It NEVER starts provider work,
-# never runs migrations, never pulls images and never initializes a volume:
-# it verifies dependencies, refuses unsafe states, and then `exec`s the
-# server so launchd signals reach the process directly. Server stdout/stderr
-# are wired through ops/log-rotate.sh (bounded 5 MiB x 3 rotations per
-# stream, owner-only files); preflight output goes to the launchd bootstrap
-# log.
+# never runs migrations, never pulls images and never initializes or recreates
+# a database container: it verifies dependencies, refuses unsafe states, and
+# then `exec`s the server so launchd signals reach the process directly.
+# Server stdout/stderr are wired through ops/log-rotate.sh (bounded 5 MiB x 3
+# rotations per stream, owner-only files) — and so is the launchd bootstrap
+# log: the wrapper replaces its own stdout/stderr with the rotator IMMEDIATELY
+# at startup, so preflight output is bounded too (launchd alone cannot rotate
+# StandardOutPath).
 #
 # Failure model (bounded, per the brief):
-#   - PERMANENT preflight failure (missing config, unexpected volume/image,
-#     invalid credentials, wrong migration head, occupied port, duplicate
-#     start): record a `blocked: ...` status and exit 0 — with the plist's
-#     KeepAlive {SuccessfulExit=false} launchd does NOT request a same-session
-#     restart. An explicit restart after repair (`ops/host.sh start`) clears
-#     the blocked state.
+#   - PERMANENT preflight failure (missing config, unexpected container/image/
+#     volume, invalid credentials, wrong database identity, wrong migration
+#     head, occupied port, duplicate start, missing executable): record a
+#     `blocked: ...` status and exit 0 — with the plist's KeepAlive
+#     {SuccessfulExit=false} launchd does NOT request a same-session restart.
+#     An explicit restart after repair (`ops/host.sh start`) clears the state.
 #   - TEMPORARY failure (Docker engine / DB not ready yet, startup budget
 #     exhausted): exit 1 — launchd restarts after ThrottleInterval (>= 60 s).
-#     If the dependency recovers within the per-attempt budget the wrapper
-#     recovers automatically in the same attempt.
 #   - Startup budget per attempt: 5 minutes; retry delays capped at 30 s.
+#   - EVERY dependency call (docker/compose/inspect, pg_isready/psql, alembic)
+#     runs under a short per-call timeout, so a hung dependency cannot stall
+#     the wrapper past the budget.
+#
+# Executables are resolved to ABSOLUTE paths and validated (launchd jobs do
+# not inherit the interactive shell's PATH): an explicit ROLERADAR_*_BIN in
+# the host env wins and is never silently substituted; otherwise the
+# well-known locations on the owner's Apple Silicon Mac (Homebrew
+# /opt/homebrew/bin) are tried before PATH. A missing required executable is
+# a clear `blocked:` failure naming the variable to set.
 #
 # Configuration comes from an owner-readable env file OUTSIDE the checkout
 # (default ~/.config/roleradar/host.env, mode 0600) so DB passwords and
@@ -30,7 +40,14 @@
 # EXPECTED_COMPOSE_VOLUME, EXPECTED_COMPOSE_IMAGE, EXPECTED_DATABASE,
 # EXPECTED_ALEMBIC_HEAD. Optional: ROLERADAR_WEB_PORT (8000),
 # ROLERADAR_DOCKER_CONTEXT (desktop-linux),
-# ROLERADAR_STARTUP_BUDGET_SECONDS (300), ROLERADAR_RETRY_DELAY_MAX_SECONDS (30).
+# EXPECTED_VOLUME_DEST (/var/lib/postgresql/data),
+# ROLERADAR_STARTUP_BUDGET_SECONDS (300), ROLERADAR_RETRY_DELAY_MAX_SECONDS (30),
+# ROLERADAR_DOCKER_TIMEOUT_SECONDS (15), ROLERADAR_COMPOSE_TIMEOUT_SECONDS (30),
+# ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS (60), ROLERADAR_ALEMBIC_TIMEOUT_SECONDS
+# (60), ROLERADAR_DB_TIMEOUT_SECONDS (15), ROLERADAR_LOG_MAX_BYTES (5 MiB),
+# ROLERADAR_LOG_ROTATIONS (3), and the executable overrides ROLERADAR_UV_BIN,
+# ROLERADAR_PYTHON_BIN, ROLERADAR_DOCKER_BIN, ROLERADAR_PSQL_BIN,
+# ROLERADAR_PG_ISREADY_BIN, ROLERADAR_OPEN_BIN.
 #
 # Environment overrides for testing with stub commands and temp dirs:
 # ROLERADAR_REPO_DIR, ROLERADAR_STATE_DIR, ROLERADAR_LOG_DIR, ROLERADAR_HOST_ENV.
@@ -46,6 +63,18 @@ STATUS_FILE="$STATE_DIR/web.status"
 PID_FILE="$STATE_DIR/web.pid"
 CMD_FILE="$STATE_DIR/web.cmd"
 RELEASE_FILE="$STATE_DIR/web.release"
+
+mkdir -p "$STATE_DIR" "$LOG_DIR"
+chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
+
+# --- bounded bootstrap log ---------------------------------------------------
+# Replace our own stdout/stderr with the rotator right away: launchd's
+# StandardOutPath/ErrorPath files then receive nothing and ALL wrapper output
+# (preflight + blocked reasons) is size-rotated like the server streams.
+LOG_MAX="${ROLERADAR_LOG_MAX_BYTES:-$((5 * 1024 * 1024))}"
+LOG_ROT="${ROLERADAR_LOG_ROTATIONS:-3}"
+exec > >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web-bootstrap.log" "$LOG_MAX" "$LOG_ROT") \
+    2> >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web-bootstrap.err.log" "$LOG_MAX" "$LOG_ROT")
 
 log() {
     printf '%s web-wrapper: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -69,10 +98,7 @@ temp_fail() {
     exit 1
 }
 
-mkdir -p "$STATE_DIR" "$LOG_DIR"
-chmod 700 "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
-
-# --- load the private host env (outside the checkout; never logged) --------
+# --- load the private host env (outside the checkout; never logged) ----------
 if [ ! -f "$HOST_ENV" ]; then
     blocked "missing host env $HOST_ENV (see docs/PRIVATE-HOSTING.md; owner prepares it outside the checkout)"
 fi
@@ -81,8 +107,14 @@ set -a; source "$HOST_ENV"; set +a
 
 PORT="${ROLERADAR_WEB_PORT:-8000}"
 DOCKER_CONTEXT="${ROLERADAR_DOCKER_CONTEXT:-desktop-linux}"
+VOLUME_DEST="${EXPECTED_VOLUME_DEST:-/var/lib/postgresql/data}"
 BUDGET="${ROLERADAR_STARTUP_BUDGET_SECONDS:-300}"
 RETRY_MAX="${ROLERADAR_RETRY_DELAY_MAX_SECONDS:-30}"
+DOCKER_TIMEOUT="${ROLERADAR_DOCKER_TIMEOUT_SECONDS:-15}"
+COMPOSE_TIMEOUT="${ROLERADAR_COMPOSE_TIMEOUT_SECONDS:-30}"
+COMPOSE_UP_TIMEOUT="${ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS:-60}"
+ALEMBIC_TIMEOUT="${ROLERADAR_ALEMBIC_TIMEOUT_SECONDS:-60}"
+DB_TIMEOUT="${ROLERADAR_DB_TIMEOUT_SECONDS:-15}"
 
 for var in ROLERADAR_RELEASE_DIR ROLERADAR_CONFIG ROLERADAR_DATABASE_URL \
            EXPECTED_COMPOSE_PROJECT EXPECTED_COMPOSE_CONTAINER EXPECTED_COMPOSE_VOLUME \
@@ -91,6 +123,67 @@ for var in ROLERADAR_RELEASE_DIR ROLERADAR_CONFIG ROLERADAR_DATABASE_URL \
         blocked "host env $HOST_ENV does not define $var"
     fi
 done
+
+# --- absolute, validated executables (no interactive-PATH inheritance) ------
+# The launchd plist gives the job an explicit PATH (Apple Silicon Homebrew
+# first), but the wrapper does not rely on it: explicit ROLERADAR_*_BIN
+# overrides in the host env are honored as-is (never silently substituted);
+# otherwise well-known absolute locations on the owner's Apple Silicon Mac
+# (Homebrew /opt/homebrew/bin) are tried before PATH.
+export DOCKER_CONTEXT="$DOCKER_CONTEXT"
+
+resolve_bin() {
+    # resolve_bin <ENV_VAR> <name> [well-known dirs...] -> prints absolute path
+    local var="$1" name="$2"; shift 2
+    local v="${!var:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ]; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local d
+    for d in "$@"; do
+        if [ -x "$d/$name" ]; then printf '%s' "$d/$name"; return 0; fi
+    done
+    command -v "$name" 2>/dev/null
+}
+
+resolve_python() {
+    # Needs tomllib (3.11+): the release venv python first, then Homebrew.
+    local v="${ROLERADAR_PYTHON_BIN:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ] && "$v" -c 'import tomllib' 2>/dev/null; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local cand
+    for cand in "$ROLERADAR_RELEASE_DIR/.venv/bin/python" \
+                /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 \
+                "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c 'import tomllib' 2>/dev/null; then
+            printf '%s' "$cand"; return 0
+        fi
+    done
+    return 1
+}
+
+UV_BIN="$(resolve_bin ROLERADAR_UV_BIN uv /opt/homebrew/bin /usr/local/bin)" || UV_BIN=""
+DOCKER_BIN="$(resolve_bin ROLERADAR_DOCKER_BIN docker /opt/homebrew/bin /usr/local/bin /usr/bin)" || DOCKER_BIN=""
+PSQL_BIN="$(resolve_bin ROLERADAR_PSQL_BIN psql /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PSQL_BIN=""
+PG_ISREADY_BIN="$(resolve_bin ROLERADAR_PG_ISREADY_BIN pg_isready /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PG_ISREADY_BIN=""
+OPEN_BIN="$(resolve_bin ROLERADAR_OPEN_BIN open /usr/bin /bin)" || OPEN_BIN=""
+PYTHON_BIN="$(resolve_python)" || PYTHON_BIN=""
+
+MISSING=""
+need() { # need <label> <ROLERADAR_*_BIN var> <resolved-path>
+    if [ -z "${3:-}" ] || [ ! -x "$3" ]; then MISSING="$MISSING $1(set $2 in $HOST_ENV)"; fi
+}
+need uv ROLERADAR_UV_BIN "$UV_BIN"
+need python ROLERADAR_PYTHON_BIN "$PYTHON_BIN"
+need docker ROLERADAR_DOCKER_BIN "$DOCKER_BIN"
+need psql ROLERADAR_PSQL_BIN "$PSQL_BIN"
+need pg_isready ROLERADAR_PG_ISREADY_BIN "$PG_ISREADY_BIN"
+if [ -n "$MISSING" ]; then
+    blocked "required executable(s) unavailable:$MISSING — install them (Homebrew on Apple Silicon: /opt/homebrew/bin; see docs/PRIVATE-HOSTING.md) or fix the ROLERADAR_*_BIN path in $HOST_ENV"
+fi
 
 # --- duplicate-start guard (exact managed identity, never a name match) ----
 if [ -f "$PID_FILE" ] && [ -f "$CMD_FILE" ]; then
@@ -104,7 +197,7 @@ fi
 
 # --- occupied listener port (portable: no lsof required) --------------------
 port_listening() {
-    python3 -c 'import socket,sys
+    "$PYTHON_BIN" -c 'import socket,sys
 s = socket.socket()
 s.settimeout(1)
 sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$1" 2>/dev/null
@@ -139,21 +232,18 @@ if occupied_by_other; then
     blocked "port $PORT is already listened on by another process (pids: $(listener_pids "$PORT" | tr '\n' ' ')); refusing to start a competing deployment"
 fi
 
-# --- bounded dependency startup ----------------------------------------------
-# libpq (psql/pg_isready) wants postgresql://; SQLAlchemy wants
-# postgresql+psycopg://. Convert for the psql checks below.
-libpq_dsn() {
-    printf '%s' "${ROLERADAR_DATABASE_URL:-}" | sed 's|^postgresql+psycopg://|postgresql://|'
-}
-
+# --- bounded dependency checks ------------------------------------------------
 # Short per-call timeout that works on a stock macOS (no GNU `timeout`):
-# run_with_timeout SECONDS CMD... — kills the command after SECONDS.
+# run_with_timeout SECONDS CMD... — kills the command after SECONDS (output
+# discarded); run_capture_with_timeout — same but echoes captured stdout.
 run_with_timeout() {
     local secs="$1"
     shift
     "$@" >/dev/null 2>&1 &
     local pid=$!
-    ( sleep "$secs" && kill -KILL "$pid" 2>/dev/null ) &
+    # the watcher (and its sleep child) must NOT inherit our stdout pipe —
+    # an orphaned sleep holding the write end would block downstream readers
+    ( sleep "$secs" && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
     local watcher=$!
     wait "$pid"
     local rc=$?
@@ -161,29 +251,59 @@ run_with_timeout() {
     wait "$watcher" 2>/dev/null || true
     return "$rc"
 }
+run_capture_with_timeout() {
+    local secs="$1"
+    shift
+    local out pid watcher rc
+    out="$(mktemp "${TMPDIR:-/tmp}/roleradar-cap.XXXXXX")"
+    "$@" >"$out" 2>/dev/null &
+    pid=$!
+    ( sleep "$secs" && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    wait "$pid"
+    rc=$?
+    kill -KILL "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
+    cat "$out"
+    rm -f "$out"
+    return "$rc"
+}
+
+# Every docker command goes through dockerc so the EFFECTIVE context is the
+# expected one for every call (image/volume inspect, compose, container
+# inspect, engine info) — never a mix of default and expected contexts.
+dockerc() {
+    "$DOCKER_BIN" --context "$DOCKER_CONTEXT" "$@"
+}
 
 engine_ready() {
-    run_with_timeout 10 docker --context "$DOCKER_CONTEXT" info
+    run_with_timeout "$DOCKER_TIMEOUT" dockerc info
 }
 
 db_accepting() {
-    PGCONNECT_TIMEOUT=5 pg_isready -d "$(libpq_dsn)" >/dev/null 2>&1
+    run_with_timeout "$DB_TIMEOUT" env PGCONNECT_TIMEOUT=5 "$PG_ISREADY_BIN" -d "$(libpq_dsn)"
 }
 
-db_credentials_ok() {
-    # pg_isready alone does not prove credentials; run a real query with the
-    # app credentials (bounded connect timeout). Never log the DSN.
-    PGCONNECT_TIMEOUT=5 psql "$(libpq_dsn)" -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1
+# libpq (psql/pg_isready) wants postgresql://; SQLAlchemy wants
+# postgresql+psycopg://. Convert for the psql checks below.
+libpq_dsn() {
+    printf '%s' "${ROLERADAR_DATABASE_URL:-}" | sed 's|^postgresql+psycopg://|postgresql://|'
 }
 
 schema_head() {
-    (cd "$ROLERADAR_RELEASE_DIR" && ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
-        uv run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}') || true
+    # Bounded alembic call; returns 1 on timeout/failure (temporary).
+    local out
+    out="$(cd "$ROLERADAR_RELEASE_DIR" && run_capture_with_timeout "$ALEMBIC_TIMEOUT" \
+        env ROLERADAR_DATABASE_URL="$ROLERADAR_DATABASE_URL" \
+        "$UV_BIN" run --no-sync alembic current)" || return 1
+    printf '%s' "$out" | tail -1 | awk '{print $1}'
 }
 
 compose_container_state() {
-    docker compose -p "$EXPECTED_COMPOSE_PROJECT" ps -a --format json 2>/dev/null \
-        | python3 -c '
+    local raw
+    raw="$(run_capture_with_timeout "$COMPOSE_TIMEOUT" \
+        dockerc compose -p "$EXPECTED_COMPOSE_PROJECT" ps -a --format json)" || { echo unreadable; return; }
+    printf '%s' "$raw" | "$PYTHON_BIN" -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -193,10 +313,69 @@ if isinstance(rows, dict):
     rows = [rows]
 want = sys.argv[1]
 for r in rows:
-    if r.get("Name") == want:
+    if isinstance(r, dict) and r.get("Name") == want:
         print(r.get("State", "unknown")); raise SystemExit
 print("absent")
 ' "$EXPECTED_COMPOSE_CONTAINER" 2>/dev/null || echo unreadable
+}
+
+# Actual container identity, from `docker inspect` of the expected container:
+# image, compose project label, mounted volume + destination, running state,
+# and the EFFECTIVE published port bindings (loopback 127.0.0.1:5432 only).
+container_identity() {
+    # prints "ok" or "mismatch: <reason>"; the inspect JSON arrives in
+    # RR_INSPECT_JSON (stdin is reserved for this heredoc)
+    RR_INSPECT_JSON="${RR_INSPECT_JSON:-}" "$PYTHON_BIN" - "$EXPECTED_COMPOSE_IMAGE" "$EXPECTED_COMPOSE_VOLUME" "$VOLUME_DEST" "$EXPECTED_COMPOSE_PROJECT" <<'PY'
+import json, os, sys
+image, volume, dest, project = sys.argv[1:5]
+try:
+    d = json.loads(os.environ["RR_INSPECT_JSON"])
+except Exception:
+    print("mismatch: container inspect output unreadable"); raise SystemExit
+if not isinstance(d, dict):
+    print("mismatch: container inspect output is not an object"); raise SystemExit
+cfg = d.get("Config") or {}
+labels = cfg.get("Labels") or {}
+mounts = d.get("Mounts") or []
+state = d.get("State") or {}
+ports = ((d.get("NetworkSettings") or {}).get("Ports") or {})
+if cfg.get("Image") != image:
+    print(f"mismatch: container image {cfg.get('Image')!r} != expected {image!r}"); raise SystemExit
+if labels.get("com.docker.compose.project") != project:
+    print(f"mismatch: compose project label {labels.get('com.docker.compose.project')!r} != expected {project!r}"); raise SystemExit
+if not any(
+    isinstance(m, dict) and m.get("Type") == "volume"
+    and m.get("Name") == volume and m.get("Destination") == dest
+    for m in mounts
+):
+    print(f"mismatch: expected volume {volume!r} mounted at {dest!r} not found in the container's mounts"); raise SystemExit
+if state.get("Running") is not True:
+    print(f"mismatch: container is not running (State.Running={state.get('Running')!r})"); raise SystemExit
+bindings = ports.get("5432/tcp") or []
+if bindings != [{"HostIp": "127.0.0.1", "HostPort": "5432"}]:
+    print(f"mismatch: effective published 5432 bindings {bindings!r} != loopback 127.0.0.1:5432 only"); raise SystemExit
+print("ok")
+PY
+}
+
+dsn_targets_expected_db() {
+    # The configured DSN must target the expected loopback database.
+    "$PYTHON_BIN" - "$ROLERADAR_DATABASE_URL" "$EXPECTED_DATABASE" <<'PY'
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+want = sys.argv[2]
+db = (u.path or "").lstrip("/")
+if (
+    u.scheme in ("postgresql", "postgresql+psycopg")
+    and u.hostname == "127.0.0.1"
+    and (u.port or 5432) == 5432
+    and db == want
+):
+    print("ok")
+else:
+    print(f"mismatch: DSN targets host={u.hostname} port={u.port} db={db!r}, expected 127.0.0.1:5432/{want}")
+PY
 }
 
 attempt() {
@@ -205,19 +384,36 @@ attempt() {
     if ! engine_ready; then
         return 1
     fi
-    # Compose project state: the approved image and named volume must exist
-    # BEFORE anything is started (never pull, never initialize a volume).
-    if ! docker image inspect "$EXPECTED_COMPOSE_IMAGE" >/dev/null 2>&1; then
+    # The effective Docker context must be the expected one, consistently,
+    # for every command below (all go through dockerc).
+    local ctx
+    ctx="$(run_capture_with_timeout 5 dockerc context show || true)"
+    if [ "$ctx" != "$DOCKER_CONTEXT" ]; then
+        blocked "effective docker context '${ctx:-none}' != expected '$DOCKER_CONTEXT'; owner repair required"
+    fi
+    if ! run_with_timeout "$DOCKER_TIMEOUT" dockerc context inspect "$DOCKER_CONTEXT"; then
+        blocked "docker context '$DOCKER_CONTEXT' does not exist; owner repair required"
+    fi
+    # The approved image and named volume must exist BEFORE anything is
+    # started (never pull, never initialize a volume).
+    if ! run_with_timeout "$DOCKER_TIMEOUT" dockerc image inspect "$EXPECTED_COMPOSE_IMAGE"; then
         blocked "expected image $EXPECTED_COMPOSE_IMAGE is absent; refusing to pull or substitute"
     fi
-    if ! docker volume inspect "$EXPECTED_COMPOSE_VOLUME" >/dev/null 2>&1; then
+    if ! run_with_timeout "$DOCKER_TIMEOUT" dockerc volume inspect "$EXPECTED_COMPOSE_VOLUME"; then
         blocked "expected volume $EXPECTED_COMPOSE_VOLUME is absent; refusing to initialize a new volume"
     fi
     local state
     state="$(compose_container_state)"
+    if [ "$state" = "unreadable" ]; then
+        return 1
+    fi
+    if [ "$state" = "absent" ]; then
+        # NEVER silently create or recreate a database container.
+        blocked "expected container '$EXPECTED_COMPOSE_CONTAINER' is ABSENT in compose project '$EXPECTED_COMPOSE_PROJECT'; refusing to create or recreate a database container — owner repair required"
+    fi
     if [ "$state" != "running" ]; then
         # Bring up ONLY the existing db service of the recorded project.
-        if ! docker compose -p "$EXPECTED_COMPOSE_PROJECT" up -d db >/dev/null 2>&1; then
+        if ! run_with_timeout "$COMPOSE_UP_TIMEOUT" dockerc compose -p "$EXPECTED_COMPOSE_PROJECT" up -d db; then
             return 1
         fi
         state="$(compose_container_state)"
@@ -225,20 +421,54 @@ attempt() {
             return 1
         fi
     fi
-    # Verify the ACTUAL published listener stays loopback-only.
+    # Verify the ACTUAL container identity (not just image/volume existence).
+    local raw ident
+    if ! raw="$(run_capture_with_timeout "$DOCKER_TIMEOUT" \
+            dockerc inspect "$EXPECTED_COMPOSE_CONTAINER" --format '{{json .}}')"; then
+        return 1
+    fi
+    ident="$(RR_INSPECT_JSON="$raw" container_identity)" || true
+    if [ "$ident" != "ok" ]; then
+        blocked "actual container '$EXPECTED_COMPOSE_CONTAINER' failed identity verification: ${ident:-unreadable}"
+    fi
+    # Verify the published listener stays loopback-only, from both compose's
+    # view and the container's effective bindings (checked above).
     local published
-    published="$(docker compose -p "$EXPECTED_COMPOSE_PROJECT" port db 5432 2>/dev/null || true)"
+    published="$(run_capture_with_timeout "$COMPOSE_TIMEOUT" \
+        dockerc compose -p "$EXPECTED_COMPOSE_PROJECT" port db 5432 || true)"
     if [ -z "$published" ] || ! printf '%s' "$published" | grep -q '^127\.0\.0\.1:5432$'; then
         blocked "db listener is not the expected loopback 127.0.0.1:5432 (got: ${published:-none}); owner repair required"
+    fi
+    # The configured DSN must target the expected loopback database.
+    local dsn_check
+    dsn_check="$(dsn_targets_expected_db)"
+    if [ "$dsn_check" != "ok" ]; then
+        blocked "database identity: configured DSN is not the expected loopback database — $dsn_check"
     fi
     if ! db_accepting; then
         return 1
     fi
-    if ! db_credentials_ok; then
+    # Real credential check (pg_isready alone proves nothing) PLUS database
+    # identity: together with the DSN check above (client dials the loopback
+    # 127.0.0.1:5432 published by the recorded container) and the container
+    # inspect (only the expected container publishes that binding),
+    # current_database() + inet_server_port() prove the EXPECTED database
+    # answered — a different database with the same Alembic revision cannot
+    # satisfy this preflight. (inet_server_addr is NOT used: Docker Desktop's
+    # userland proxy makes it report the container bridge IP.)
+    local db_ident
+    if ! db_ident="$(run_capture_with_timeout "$DB_TIMEOUT" \
+            env PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$(libpq_dsn)" -tA -v ON_ERROR_STOP=1 \
+            -c "SELECT current_database() || '|' || inet_server_port()")"; then
         blocked "database credentials check failed for the expected database $EXPECTED_DATABASE; owner repair required (do not edit POSTGRES_PASSWORD in an initialized volume)"
     fi
+    if [ "$db_ident" != "$EXPECTED_DATABASE|5432" ]; then
+        blocked "database identity mismatch: connected to '$db_ident' but expected '$EXPECTED_DATABASE|5432' (the expected database on the recorded container's loopback 127.0.0.1:5432 listener); a different database with the same schema revision is NOT accepted"
+    fi
     local head
-    head="$(schema_head)"
+    if ! head="$(schema_head)"; then
+        return 1
+    fi
     if [ -z "$head" ] || [ "$head" != "$EXPECTED_ALEMBIC_HEAD" ]; then
         blocked "schema revision mismatch: expected $EXPECTED_ALEMBIC_HEAD, got '${head:-none}'; owner repair required before serving"
     fi
@@ -256,10 +486,10 @@ attempt() {
 start_ts=$(date +%s)
 docker_launched=0
 while :; do
-    if ! engine_ready && [ "$docker_launched" -eq 0 ] && command -v open >/dev/null 2>&1; then
+    if ! engine_ready && [ "$docker_launched" -eq 0 ] && [ -n "$OPEN_BIN" ]; then
         # Start Docker Desktop at owner login (its login setting is the
         # durable part); then wait for the expected context + engine.
-        open -g -a "Docker" >/dev/null 2>&1 || true
+        "$OPEN_BIN" -g -a "Docker" >/dev/null 2>&1 || true
         docker_launched=1
     fi
     if attempt; then
@@ -276,20 +506,25 @@ while :; do
 done
 
 # --- success: record managed identity, then exec the server ------------------
-release="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$ROLERADAR_RELEASE_DIR/pyproject.toml" 2>/dev/null || echo unknown)"
-SERVE_CMD="uv run --no-sync python -m roleradar --config $ROLERADAR_CONFIG serve --host 127.0.0.1 --port $PORT --static-dir $ROLERADAR_RELEASE_DIR/frontend/dist"
+# Non-secret release id: package version + digest of the served frontend
+# build (roleradar.release), so M09B can detect frontend updates even when
+# the package version is unchanged.
+release="$(cd "$ROLERADAR_RELEASE_DIR" && run_capture_with_timeout "$ALEMBIC_TIMEOUT" \
+    "$UV_BIN" run --no-sync python -m roleradar.release --release-dir "$ROLERADAR_RELEASE_DIR")" \
+    || release="unknown"
+SERVE_CMD="$UV_BIN run --no-sync python -m roleradar --config $ROLERADAR_CONFIG serve --host 127.0.0.1 --port $PORT --static-dir $ROLERADAR_RELEASE_DIR/frontend/dist"
 printf 'running (release %s)\n' "$release" > "$STATUS_FILE"
 printf '%s\n' "$$" > "$PID_FILE"
 printf '%s\n' "$SERVE_CMD" > "$CMD_FILE"
 printf '%s\n' "$release" > "$RELEASE_FILE"
 log "preflight OK; exec'ing server release=$release port=$PORT (signals reach the exec'd process)"
 
-# Bounded, owner-only logs for BOTH streams via the rotator (the active
-# descriptor is really rotated). Preflight output above went to the launchd
-# bootstrap log.
-exec > >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web.log") \
-    2> >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web.err.log")
+# Bounded, owner-only logs for BOTH server streams via the rotator (the active
+# descriptor is really rotated). Preflight output went to the rotated
+# bootstrap logs above.
+exec > >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web.log" "$LOG_MAX" "$LOG_ROT") \
+    2> >("$REPO_DIR/ops/log-rotate.sh" "$LOG_DIR/web.err.log" "$LOG_MAX" "$LOG_ROT")
 
 cd "$ROLERADAR_RELEASE_DIR"
-exec uv run --no-sync python -m roleradar --config "$ROLERADAR_CONFIG" serve \
+exec "$UV_BIN" run --no-sync python -m roleradar --config "$ROLERADAR_CONFIG" serve \
     --host 127.0.0.1 --port "$PORT" --static-dir "$ROLERADAR_RELEASE_DIR/frontend/dist"

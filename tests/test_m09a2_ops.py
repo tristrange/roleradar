@@ -82,14 +82,26 @@ case "$cmd" in
       if [ "$label" = "com.roleradar.scheduler" ]; then
         nohup bash -c 'exec -a "roleradar schedule" sleep 120' >/dev/null 2>&1 &
       fi
+      if [ "$label" = "com.roleradar.web" ] && [ "${STUB_LAUNCHCTL_RUN_WEB:-0}" = "1" ]; then
+        # simulate launchd actually running the job: run the real wrapper with
+        # the inherited (test) environment (STUB_WRAPPER marks it for the uv stub)
+        STUB_WRAPPER=1 nohup bash "$ROLERADAR_REPO_DIR/ops/web-wrapper.sh" \
+          >"$STUB_STATE/wrapper.out" 2>&1 &
+        echo $! > "$STUB_STATE/web-wrapper.pid"
+      fi
     fi
     exit 0
     ;;
   bootout)
     label="${1##*/}"  # target arg is gui/UID/label (single argument)
+    if [ "${STUB_LAUNCHCTL_BOOTOUT_FAIL:-0}" = "1" ]; then exit 1; fi
     rm -f "$STUB_STATE/loaded-$label" "$STUB_STATE/running-$label"
     if [ "$label" = "com.roleradar.scheduler" ]; then
       pkill -TERM -f "roleradar schedule" 2>/dev/null || true
+    fi
+    if [ "$label" = "com.roleradar.web" ] && [ -f "$STUB_STATE/web-wrapper.pid" ]; then
+      kill -TERM "$(cat "$STUB_STATE/web-wrapper.pid")" 2>/dev/null || true
+      rm -f "$STUB_STATE/web-wrapper.pid"
     fi
     exit 0
     ;;
@@ -101,7 +113,11 @@ exit 0
 DOCKER_STUB = """#!/usr/bin/env bash
 echo "docker $*" >> "$STUB_STATE/docker.log"
 mode="${STUB_DOCKER_MODE:-ok}"
-if [ "$1" = "--context" ]; then shift 2; fi
+if [ "$1" = "--context" ]; then
+  shift 2   # any --context value is accepted and logged; `context show`
+            # reports STUB_CONTEXT, so a wrong expected context is caught by
+            # the wrapper's effective-context check
+fi
 case "$1" in
   info)
     if [ "$mode" = "fail" ]; then exit 1; fi
@@ -113,16 +129,59 @@ case "$1" in
     fi
     exit 0
     ;;
+  context)
+    case "$2" in
+      show) echo "${STUB_CONTEXT:-desktop-linux}"; exit 0 ;;
+      inspect) [ "$3" = "${STUB_CONTEXT:-desktop-linux}" ] && exit 0; exit 1 ;;
+    esac
+    exit 0
+    ;;
   image) # docker image inspect IMG
+    if [ "${STUB_IMAGE_ABSENT:-0}" = "1" ]; then exit 1; fi
     [ "$3" = "${STUB_IMAGE:-postgres:17}" ] && exit 0
     exit 1
     ;;
-  volume) exit 0 ;;
+  volume)
+    if [ "${STUB_VOLUME_ABSENT:-0}" = "1" ]; then exit 1; fi
+    exit 0
+    ;;
+  inspect) # docker inspect NAME --format '{{json .}}'
+    if [ "${STUB_CONTAINER_ABSENT:-0}" = "1" ]; then exit 1; fi
+    if [ -f "$STUB_STATE/container.json" ]; then
+      cat "$STUB_STATE/container.json"
+    else
+      img="${STUB_IMAGE:-postgres:17}"; proj="${STUB_PROJECT:-roleradar}"
+      vol="${STUB_VOLUME:-roleradar_pgdata}"; dest="${STUB_VOLUME_DEST:-/var/lib/postgresql/data}"
+      printf '{"Config":{"Image":"%s","Labels":{"com.docker.compose.project":"%s"}},' "$img" "$proj"
+      printf '"Mounts":[{"Type":"volume","Name":"%s","Destination":"%s"}],' "$vol" "$dest"
+      printf '"State":{"Running":true},'
+      printf '"NetworkSettings":{"Ports":{"5432/tcp":'
+      printf '[{"HostIp":"127.0.0.1","HostPort":"5432"}]}}}\n'
+    fi
+    exit 0
+    ;;
   compose)
     case "$4" in
-      ps) echo '[{"Name":"roleradar-db","State":"running"}]'; exit 0 ;;
-      up) exit 0 ;;
-      port) echo "127.0.0.1:5432"; exit 0 ;;
+      ps)
+        st="$(cat "$STUB_STATE/compose-state" 2>/dev/null || echo "${STUB_COMPOSE_STATE:-running}")"
+        case "$st" in
+          running) echo '[{"Name":"roleradar-db","State":"running"}]' ;;
+          exited)  echo '[{"Name":"roleradar-db","State":"exited"}]' ;;
+          absent)  echo '[]' ;;
+        esac
+        exit 0
+        ;;
+      up)
+        if [ "${STUB_COMPOSE_UP_FAIL:-0}" = "1" ]; then exit 1; fi
+        if [ -n "${STUB_COMPOSE_UP_SLEEP:-}" ]; then sleep "$STUB_COMPOSE_UP_SLEEP"; fi
+        echo running > "$STUB_STATE/compose-state"
+        exit 0
+        ;;
+      port)
+        if [ "${STUB_PORT:-127.0.0.1:5432}" = "none" ]; then exit 1; fi
+        echo "${STUB_PORT:-127.0.0.1:5432}"
+        exit 0
+        ;;
     esac
     exit 0
     ;;
@@ -131,17 +190,28 @@ exit 0
 """
 
 TAILSCALE_STUB = """#!/usr/bin/env bash
+# Real `tailscale serve status --json` schema (ipn.ServeConfig): Web entries
+# nest Handlers -> {"/": {"Proxy": ...}}; Funnel lives in AllowFunnel.
 echo "tailscale $*" >> "$STUB_STATE/tailscale.log"
 if [ "$1" = "serve" ] && [ "$2" = "status" ]; then
+  if [ "${STUB_SERVE_JSON+x}" = "x" ]; then
+    printf '%s' "$STUB_SERVE_JSON"
+    exit "${STUB_SERVE_RC:-0}"
+  fi
+  if [ -f "$STUB_STATE/serve-off" ]; then
+    echo '{}'
+    exit 0
+  fi
   if [ "${STUB_SERVE_MAPPED:-0}" = "1" ]; then
-    echo '{"Web":{"mac-magic.example.ts.net:443":{"Proxy":"http://127.0.0.1:8000"}}}'
+    echo '{"TCP":{"443":{"HTTPS":true}},"Web":{"mac-magic.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8000"}}}},"AllowFunnel":{"mac-magic.example.ts.net:443":true}}'
   else
-    echo '{"Web":{}}'
+    echo '{}'
   fi
   exit 0
 fi
 if [ "$1" = "serve" ]; then
   echo "off $*" >> "$STUB_STATE/serve-off.log"
+  touch "$STUB_STATE/serve-off"
   exit 0
 fi
 exit 0
@@ -152,22 +222,82 @@ echo "open $*" >> "$STUB_STATE/open.log"
 exit 0
 """
 
-UV_STUB = f"""#!/usr/bin/env bash
-if [ "${{STUB_UV_INTERCEPT_SERVE:-0}}" = "1" ] && [ "$1" = "run" ]; then
+NPM_STUB = """#!/usr/bin/env bash
+echo "npm $*" >> "$STUB_STATE/npm.log"
+if [ "$1" = "ci" ]; then exit 0; fi
+if [ "$1" = "run" ] && [ "$2" = "build" ]; then
+  mkdir -p dist/assets
+  echo '<html>built by stub</html>' > dist/index.html
+  echo 'stub-asset' > dist/assets/app-deadbeef.js
+  exit 0
+fi
+exit 0
+"""
+
+UV_STUB = """#!/usr/bin/env bash
+if [ "${STUB_UV_INTERCEPT_SYNC:-0}" = "1" ] && [ "$1" = "sync" ]; then
+  echo "stub-uv: intercepted sync" >> "$STUB_STATE/uv-sync.log"
+  exit 0
+fi
+if [ "$1" = "run" ]; then
   for a in "$@"; do
     if [ "$a" = "serve" ]; then
-      echo "stub-uv: intercepted serve (no real server started)"
-      exit 0
+      mode="${STUB_UV_SERVE_MODE:-}"
+      if [ "${STUB_WRAPPER:-0}" = "1" ]; then
+        mode="${STUB_WRAPPER_UV_SERVE_MODE:-$mode}"
+      fi
+      case "$mode" in
+        stay)
+          echo "stub-uv: serve (stay)"
+          exec sleep 300
+          ;;
+        nobind)
+          exec sleep 300
+          ;;
+        competitor)
+          port=""
+          prev=""
+          for a in "$@"; do
+            if [ "$prev" = "--port" ]; then port="$a"; fi
+            prev="$a"
+          done
+          python3 - "$port" >"$STUB_STATE/competitor.out" 2>&1 <<'PYEOF' &
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({
+            "status": "ready",
+            "release": "9.9.9+cafecafe",
+            "schema_revision": "0008_vacancy_decisions",
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+          echo $! > "$STUB_STATE/competitor.pid"
+          wait
+          exit 0
+          ;;
+      esac
+      if [ "${STUB_UV_INTERCEPT_SERVE:-0}" = "1" ]; then
+        echo "stub-uv: intercepted serve (no real server started)"
+        exit 0
+      fi
     fi
   done
 fi
-exec "{REAL_UV}" "$@"
-"""
+exec "__REAL_UV__" "$@"
+""".replace("__REAL_UV__", REAL_UV)
 
 
 @pytest.fixture()
 def stubs(tmp_path: Path) -> dict[str, str]:
-    """A PATH with stub launchctl/docker/tailscale/open/uv plus state dir."""
+    """A PATH with stub launchctl/docker/tailscale/open/uv/npm plus state dir."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     state = tmp_path / "stub-state"
@@ -177,12 +307,18 @@ def stubs(tmp_path: Path) -> dict[str, str]:
     (bin_dir / "tailscale").write_text(TAILSCALE_STUB)
     (bin_dir / "open").write_text(OPEN_STUB)
     (bin_dir / "uv").write_text(UV_STUB)
+    (bin_dir / "npm").write_text(NPM_STUB)
     for f in bin_dir.iterdir():
         f.chmod(0o755)
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["STUB_STATE"] = str(state)
     return env
+
+
+def stub_bin(env: dict[str, str], name: str) -> str:
+    """Absolute path of a stub command in the fixture PATH."""
+    return str(Path(env["PATH"].split(":")[0]) / name)
 
 
 def write_config(path: Path, port: int = 18095) -> Path:
@@ -212,7 +348,26 @@ def write_host_env(
     dsn: str = DSN_TEST,
     budget: int = 30,
     retry: int = 2,
+    env: dict[str, str] | None = None,
+    extra: str = "",
 ) -> Path:
+    """Write a host env; when `env` (the stubs fixture env) is given, pin the
+    executable overrides to ABSOLUTE paths (stubs for launchd/docker/
+    tailscale/open/uv, real psql/pg_isready/curl, the repo venv python) so the
+    scripts never depend on the inherited PATH."""
+    bins = ""
+    if env is not None:
+        bins = (
+            f'ROLERADAR_LAUNCHCTL_BIN="{stub_bin(env, "launchctl")}"\n'
+            f'ROLERADAR_DOCKER_BIN="{stub_bin(env, "docker")}"\n'
+            f'ROLERADAR_TAILSCALE_BIN="{stub_bin(env, "tailscale")}"\n'
+            f'ROLERADAR_OPEN_BIN="{stub_bin(env, "open")}"\n'
+            f'ROLERADAR_UV_BIN="{stub_bin(env, "uv")}"\n'
+            f'ROLERADAR_PSQL_BIN="{shutil.which("psql") or "/usr/bin/psql"}"\n'
+            f'ROLERADAR_PG_ISREADY_BIN="{shutil.which("pg_isready") or "/usr/bin/pg_isready"}"\n'
+            f'ROLERADAR_CURL_BIN="{shutil.which("curl") or "/usr/bin/curl"}"\n'
+            f'ROLERADAR_PYTHON_BIN="{REPO / ".venv" / "bin" / "python"}"\n'
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f'ROLERADAR_RELEASE_DIR="{release}"\n'
@@ -227,9 +382,58 @@ def write_host_env(
         f"ROLERADAR_WEB_PORT={port}\n"
         f"ROLERADAR_STARTUP_BUDGET_SECONDS={budget}\n"
         f"ROLERADAR_RETRY_DELAY_MAX_SECONDS={retry}\n"
+        f"{bins}{extra}"
     )
     path.chmod(0o600)
     return path
+
+
+def prep_marker(release: Path) -> str:
+    """Mirror of ops/host.sh's staged-prep marker: sha256(uv.lock hash +
+    frontend-sources digest)."""
+    import hashlib
+
+    lock_hash = hashlib.sha256((release / "uv.lock").read_bytes()).hexdigest()
+    root = release / "frontend"
+    h = hashlib.sha256()
+    files: list[Path] = []
+    for base in (
+        "package.json",
+        "package-lock.json",
+        "index.html",
+        "vite.config.ts",
+        "vite.config.js",
+        "vite.config.mts",
+        "tsconfig.json",
+        "tsconfig.app.json",
+        "tsconfig.node.json",
+    ):
+        p = root / base
+        if p.is_file():
+            files.append(p)
+    for d in ("src", "public"):
+        dp = root / d
+        if dp.is_dir():
+            for dirpath, _dirs, names in os.walk(dp):
+                for n in names:
+                    files.append(Path(dirpath) / n)
+    for p in sorted(set(files)):
+        h.update(os.path.relpath(p, root).encode())
+        h.update(b"\0")
+        h.update(hashlib.sha256(p.read_bytes()).digest())
+    return hashlib.sha256(f"{lock_hash}\n{h.hexdigest()}\n".encode()).hexdigest()
+
+
+def wait_for(path: Path, needle: str, timeout: float = 15.0) -> str:
+    """Poll a (rotator-written) log file until it contains needle."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if path.exists():
+            text = path.read_text(errors="replace")
+            if needle in text:
+                return text
+        time.sleep(0.2)
+    return path.read_text(errors="replace") if path.exists() else ""
 
 
 def base_env(stubs: dict[str, str], tmp_path: Path, port: int = 18097) -> dict[str, str]:
@@ -352,6 +556,7 @@ def _wrapper_env(stubs, tmp_path, port, **kwargs) -> tuple[dict[str, str], Path,
     # A fake release dir (symlinks to the repo + a built dist): the checkout's
     # frontend/dist is git-ignored and absent in the CI test job.
     rel = _fake_release(tmp_path)
+    kwargs.setdefault("env", stubs)
     host_env = write_host_env(
         Path(env["ROLERADAR_HOST_ENV"]), release=rel, config=config, port=port, **kwargs
     )
@@ -374,20 +579,24 @@ def test_wrapper_happy_path_preflight_then_exec(stubs, tmp_path) -> None:
     state = tmp_path / "state"
     assert (state / "web.status").read_text().startswith("running")
     assert (state / "web.pid").read_text().strip().isdigit()
-    assert (state / "web.release").read_text().strip() == "0.1.0"
+    # release id = version + served-frontend digest (M09B can detect frontend
+    # updates even when the package version is unchanged)
+    release = (state / "web.release").read_text().strip()
+    assert release.startswith("0.1.0+") and len(release) == len("0.1.0+") + 8
+    # preflight output went to the ROTATED bootstrap log (bounded policy)
+    berr = wait_for(tmp_path / "logs" / "web-bootstrap.err.log", "preflight OK")
+    assert "preflight OK" in berr
     # server stream went through the rotator (bounded, owner-only)
     web_log = tmp_path / "logs" / "web.log"
-    assert web_log.exists()
-    assert "stub-uv: intercepted serve" in web_log.read_text()
+    text = wait_for(web_log, "stub-uv: intercepted serve")
+    assert "stub-uv: intercepted serve" in text
     assert stat.S_IMODE(web_log.stat().st_mode) == 0o600
     # logs never contain the DSN / credentials
-    for name in ("web.log", "web.err.log"):
+    for name in ("web-bootstrap.log", "web-bootstrap.err.log", "web.log", "web.err.log"):
         p = tmp_path / "logs" / name
         if p.exists():
             assert "postgresql" not in p.read_text()
             assert ":roleradar@" not in p.read_text()
-    assert ":roleradar@" not in r.stderr and "postgresql" not in r.stderr
-    assert "preflight OK" in r.stderr
 
 
 def test_wrapper_blocks_on_wrong_schema_head(stubs, tmp_path) -> None:
@@ -475,7 +684,9 @@ def test_wrapper_recovers_when_dependency_arrives_late(stubs, tmp_path) -> None:
     r = run(["bash", str(OPS / "web-wrapper.sh")], env, timeout=240)
     assert r.returncode == 0, r.stderr[-2000:]
     assert (tmp_path / "state" / "web.status").read_text().startswith("running")
-    assert "retrying in" in r.stderr  # bounded retry delays within the budget
+    # bounded retry delays within the budget (logged to the rotated bootstrap log)
+    berr = wait_for(tmp_path / "logs" / "web-bootstrap.err.log", "retrying in")
+    assert "retrying in" in berr
 
 
 # ---------------------------------------------------------------------------
@@ -573,13 +784,16 @@ def _fake_release(tmp_path: Path) -> Path:
         link = rel / name
         if not link.exists():
             link.symlink_to(REPO / name)
-    dist = rel / "frontend" / "dist"
+    fe = rel / "frontend"
+    (fe / "src").mkdir(parents=True, exist_ok=True)
+    (fe / "package.json").write_text('{"name":"roleradar-frontend","version":"0.1.0"}\n')
+    (fe / "src" / "main.ts").write_text("// synthetic\n")
+    dist = fe / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     (dist / "index.html").write_text("<html>synthetic</html>")
-    import hashlib
-
-    lock_hash = hashlib.sha256((REPO / "uv.lock").read_bytes()).hexdigest()
-    (rel / ".m09a2-prepared").write_text(lock_hash + "\n")
+    (dist / "assets").mkdir(exist_ok=True)
+    (dist / "assets" / "app-01234567.js").write_text("synthetic-asset\n")
+    (rel / ".m09a2-prepared").write_text(prep_marker(rel) + "\n")
     return rel
 
 
@@ -587,26 +801,36 @@ def test_host_update_happy_path_on_disposable_db(stubs, tmp_path) -> None:
     port = 18120
     env, host_env, _config = _wrapper_env(stubs, tmp_path, port)
     env["STUB_UV_INTERCEPT_SERVE"] = "0"  # the readiness probe runs a REAL server
+    env["STUB_LAUNCHCTL_RUN_WEB"] = "1"  # the armed job really runs the wrapper
+    env["STUB_WRAPPER_UV_SERVE_MODE"] = "stay"  # ...which execs a stub server that stays up
     env["ROLERADAR_STOP_GRACE_SECONDS"] = "3"
+    env["ROLERADAR_UPDATE_VERIFY_SECONDS"] = "20"
     rel = _fake_release(tmp_path)
-    r = run(
-        ["bash", str(OPS / "host.sh"), "update", "--release", str(rel), "--allow-no-backup"],
-        env,
-        timeout=300,
-    )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    out = r.stdout
-    assert "old release: 0.1.0" in out
-    assert "schema now at:" in out
-    assert "/ready answered 200 locally" in out
-    assert "scheduler left stopped" in out
-    # host env now points at the prepared release AND records the verified new head
-    env_text = host_env.read_text()
-    assert f'ROLERADAR_RELEASE_DIR="{rel}"' in env_text
-    assert f'EXPECTED_ALEMBIC_HEAD="{HEAD}"' in env_text
-    # the web job is armed again after the update
-    plist = (tmp_path / "agents" / "com.roleradar.web.plist").read_text()
-    assert "<true/>" in plist and "SuccessfulExit" in plist
+    try:
+        r = run(
+            ["bash", str(OPS / "host.sh"), "update", "--release", str(rel), "--allow-no-backup"],
+            env,
+            timeout=300,
+        )
+        assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+        out = r.stdout
+        assert "old release: 0.1.0" in out
+        assert "schema now at:" in out
+        assert "/ready answered 200 from the prepared release" in out
+        assert "verified: managed web process" in out  # release serving verified before success
+        assert "scheduler left stopped" in out
+        # host env now points at the prepared release AND records the verified new head
+        env_text = host_env.read_text()
+        assert f'ROLERADAR_RELEASE_DIR="{rel}"' in env_text
+        assert f'EXPECTED_ALEMBIC_HEAD="{HEAD}"' in env_text
+        # the web job is armed again after the update
+        plist = (tmp_path / "agents" / "com.roleradar.web.plist").read_text()
+        assert "<true/>" in plist and "SuccessfulExit" in plist
+    finally:
+        pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
+        if pid_file.exists():
+            subprocess.run(["kill", "-TERM", pid_file.read_text().strip()], capture_output=True)
+            pid_file.unlink(missing_ok=True)
 
 
 def _private_config(path: Path, port: int) -> Path:
@@ -636,20 +860,31 @@ def test_host_update_local_probe_is_authenticated_in_private_mode(stubs, tmp_pat
     port = 18130
     env = base_env(stubs, tmp_path, port)
     env["STUB_UV_INTERCEPT_SERVE"] = "0"  # real server for the readiness probe
+    env["STUB_LAUNCHCTL_RUN_WEB"] = "1"
+    env["STUB_WRAPPER_UV_SERVE_MODE"] = "stay"
     env["ROLERADAR_STOP_GRACE_SECONDS"] = "3"
+    env["ROLERADAR_UPDATE_VERIFY_SECONDS"] = "20"
     config = _private_config(tmp_path / "private-config.toml", port)
-    write_host_env(Path(env["ROLERADAR_HOST_ENV"]), release=REPO, config=config, port=port)
-    rel = _fake_release(tmp_path)
-    r = run(
-        ["bash", str(OPS / "host.sh"), "update", "--release", str(rel), "--allow-no-backup"],
-        env,
-        timeout=300,
+    write_host_env(
+        Path(env["ROLERADAR_HOST_ENV"]), release=REPO, config=config, port=port, env=stubs
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    assert "/ready answered 200 locally" in r.stdout
-    # the probe never leaked the configured login/origin into logs or output
-    assert "owner@example.com" not in r.stdout + r.stderr
-    assert "mac-magic.example.ts.net" not in r.stdout + r.stderr
+    rel = _fake_release(tmp_path)
+    try:
+        r = run(
+            ["bash", str(OPS / "host.sh"), "update", "--release", str(rel), "--allow-no-backup"],
+            env,
+            timeout=300,
+        )
+        assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+        assert "/ready answered 200 from the prepared release" in r.stdout
+        # the probe never leaked the configured login/origin into logs or output
+        assert "owner@example.com" not in r.stdout + r.stderr
+        assert "mac-magic.example.ts.net" not in r.stdout + r.stderr
+    finally:
+        pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
+        if pid_file.exists():
+            subprocess.run(["kill", "-TERM", pid_file.read_text().strip()], capture_output=True)
+            pid_file.unlink(missing_ok=True)
 
 
 def test_host_update_refuses_on_schema_head_mismatch(stubs, tmp_path) -> None:
@@ -663,7 +898,8 @@ def test_host_update_refuses_on_schema_head_mismatch(stubs, tmp_path) -> None:
     )
     assert r.returncode == 1
     assert "FAILED" in r.stderr and "alembic head" in r.stderr
-    assert "left STOPPED" in r.stderr
+    # head mismatch is detected BEFORE quiescence: serving/acquisition unchanged
+    assert "before quiescence" in r.stderr and "UNCHANGED" in r.stderr
 
 
 def test_host_update_refuses_active_serve_without_approval(stubs, tmp_path) -> None:
@@ -677,8 +913,12 @@ def test_host_update_refuses_active_serve_without_approval(stubs, tmp_path) -> N
         timeout=300,
     )
     assert r.returncode == 1
-    assert "Serve mapping is active" in r.stderr and "--allow-serve-off" in r.stderr
+    assert "Serve web mapping is active" in r.stderr and "--allow-serve-off" in r.stderr
+    assert "left STOPPED and disarmed" in r.stderr  # the Serve gate is after quiescence
     assert not (tmp_path / "stub-state" / "serve-off.log").exists()  # nothing was rewritten
+    # the web plist was re-rendered disarmed
+    plist = tmp_path / "agents" / "com.roleradar.web.plist"
+    assert plist.exists() and "<false/>" in plist.read_text()
 
 
 # ---------------------------------------------------------------------------
@@ -696,6 +936,8 @@ def _sched_env(stubs, tmp_path) -> dict[str, str]:
             "ROLERADAR_LOG_DIR": str(tmp_path / "logs"),
             "ROLERADAR_SCHEDULER_APPROVAL": str(tmp_path / "state" / "scheduler-approval.json"),
             "ROLERADAR_CONFIG": str(write_config(tmp_path / "config.toml")),
+            # absolute uv for the scheduler wrapper (no PATH dependence)
+            "ROLERADAR_UV_BIN": REAL_UV,
         }
     )
     return env
