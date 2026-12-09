@@ -43,8 +43,9 @@
 # EXPECTED_VOLUME_DEST (/var/lib/postgresql/data),
 # ROLERADAR_STARTUP_BUDGET_SECONDS (300), ROLERADAR_RETRY_DELAY_MAX_SECONDS (30),
 # ROLERADAR_DOCKER_TIMEOUT_SECONDS (15), ROLERADAR_COMPOSE_TIMEOUT_SECONDS (30),
-# ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS (60), ROLERADAR_ALEMBIC_TIMEOUT_SECONDS
-# (60), ROLERADAR_DB_TIMEOUT_SECONDS (15), ROLERADAR_LOG_MAX_BYTES (5 MiB),
+# ROLERADAR_DOCKER_START_TIMEOUT_SECONDS (60, with ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS
+# as fallback), ROLERADAR_ALEMBIC_TIMEOUT_SECONDS (60), ROLERADAR_DB_TIMEOUT_SECONDS
+# (15), ROLERADAR_LOG_MAX_BYTES (5 MiB),
 # ROLERADAR_LOG_ROTATIONS (3), and the executable overrides ROLERADAR_UV_BIN,
 # ROLERADAR_PYTHON_BIN, ROLERADAR_DOCKER_BIN, ROLERADAR_PSQL_BIN,
 # ROLERADAR_PG_ISREADY_BIN, ROLERADAR_OPEN_BIN.
@@ -112,7 +113,9 @@ BUDGET="${ROLERADAR_STARTUP_BUDGET_SECONDS:-300}"
 RETRY_MAX="${ROLERADAR_RETRY_DELAY_MAX_SECONDS:-30}"
 DOCKER_TIMEOUT="${ROLERADAR_DOCKER_TIMEOUT_SECONDS:-15}"
 COMPOSE_TIMEOUT="${ROLERADAR_COMPOSE_TIMEOUT_SECONDS:-30}"
-COMPOSE_UP_TIMEOUT="${ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS:-60}"
+# ROLERADAR_DOCKER_START_TIMEOUT_SECONDS takes precedence; ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS
+# is kept as a fallback for existing configurations (Codex review finding 4).
+DOCKER_START_TIMEOUT="${ROLERADAR_DOCKER_START_TIMEOUT_SECONDS:-${ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS:-60}}"
 ALEMBIC_TIMEOUT="${ROLERADAR_ALEMBIC_TIMEOUT_SECONDS:-60}"
 DB_TIMEOUT="${ROLERADAR_DB_TIMEOUT_SECONDS:-15}"
 
@@ -319,42 +322,74 @@ print("absent")
 ' "$EXPECTED_COMPOSE_CONTAINER" 2>/dev/null || echo unreadable
 }
 
-# Actual container identity, from `docker inspect` of the expected container:
-# image, compose project label, mounted volume + destination, running state,
-# and the EFFECTIVE published port bindings (loopback 127.0.0.1:5432 only).
-container_identity() {
-    # prints "ok" or "mismatch: <reason>"; the inspect JSON arrives in
-    # RR_INSPECT_JSON (stdin is reserved for this heredoc)
-    RR_INSPECT_JSON="${RR_INSPECT_JSON:-}" "$PYTHON_BIN" - "$EXPECTED_COMPOSE_IMAGE" "$EXPECTED_COMPOSE_VOLUME" "$VOLUME_DEST" "$EXPECTED_COMPOSE_PROJECT" <<'PY'
-import json, os, sys
-image, volume, dest, project = sys.argv[1:5]
+# Actual container identity, from a type-forced `docker inspect`:
+#   inspect_db_container pick    -> "ok <Id> <running:true|false>" | "mismatch: <reason>"
+#   inspect_db_container verify  -> "ok" | "mismatch: <reason>" (with
+#     RR_EXPECT_ID set, the inspected Id must equal it and the container must
+#     be running with effective loopback bindings)
+# Verifies compose project AND service labels, the approved image, the
+# approved volume mount at its destination, and loopback-only 5432 bindings —
+# NetworkSettings.Ports when running, HostConfig.PortBindings when stopped.
+inspect_db_container() {
+    # the inspect JSON arrives in RR_INSPECT_JSON (stdin is reserved for this
+    # heredoc); the expected id for verify mode in RR_EXPECT_ID
+    RR_INSPECT_JSON="${RR_INSPECT_JSON:-}" RR_EXPECT_ID="${RR_EXPECT_ID:-}" \
+    "$PYTHON_BIN" - "$1" "$EXPECTED_COMPOSE_IMAGE" "$EXPECTED_COMPOSE_VOLUME" "$VOLUME_DEST" "$EXPECTED_COMPOSE_PROJECT" <<'PY'
+import json, os, re, sys
+mode = sys.argv[1]
+image, volume, dest, project = sys.argv[2:6]
+expect_id = os.environ.get("RR_EXPECT_ID", "")
+LOOPBACK = [{"HostIp": "127.0.0.1", "HostPort": "5432"}]
 try:
     d = json.loads(os.environ["RR_INSPECT_JSON"])
 except Exception:
     print("mismatch: container inspect output unreadable"); raise SystemExit
 if not isinstance(d, dict):
     print("mismatch: container inspect output is not an object"); raise SystemExit
+
+def bad(reason):
+    print(f"mismatch: {reason}"); raise SystemExit
+
+cid = d.get("Id") or ""
 cfg = d.get("Config") or {}
 labels = cfg.get("Labels") or {}
+hostcfg = d.get("HostConfig") or {}
 mounts = d.get("Mounts") or []
 state = d.get("State") or {}
 ports = ((d.get("NetworkSettings") or {}).get("Ports") or {})
+if not isinstance(cid, str) or not re.fullmatch(r"[a-f0-9]{64}", cid):
+    bad("container inspect output has no full container ID")
 if cfg.get("Image") != image:
-    print(f"mismatch: container image {cfg.get('Image')!r} != expected {image!r}"); raise SystemExit
+    bad(f"container image {cfg.get('Image')!r} != expected {image!r}")
 if labels.get("com.docker.compose.project") != project:
-    print(f"mismatch: compose project label {labels.get('com.docker.compose.project')!r} != expected {project!r}"); raise SystemExit
+    bad(f"compose project label {labels.get('com.docker.compose.project')!r} != expected {project!r}")
+if labels.get("com.docker.compose.service") != "db":
+    bad(f"compose service label {labels.get('com.docker.compose.service')!r} != expected 'db'")
 if not any(
     isinstance(m, dict) and m.get("Type") == "volume"
     and m.get("Name") == volume and m.get("Destination") == dest
     for m in mounts
 ):
-    print(f"mismatch: expected volume {volume!r} mounted at {dest!r} not found in the container's mounts"); raise SystemExit
-if state.get("Running") is not True:
-    print(f"mismatch: container is not running (State.Running={state.get('Running')!r})"); raise SystemExit
-bindings = ports.get("5432/tcp") or []
-if bindings != [{"HostIp": "127.0.0.1", "HostPort": "5432"}]:
-    print(f"mismatch: effective published 5432 bindings {bindings!r} != loopback 127.0.0.1:5432 only"); raise SystemExit
-print("ok")
+    bad(f"expected volume {volume!r} mounted at {dest!r} not found in the container's mounts")
+running = state.get("Running") is True
+if running:
+    # effective published bindings of the running container
+    bindings = ports.get("5432/tcp") or []
+    if bindings != LOOPBACK:
+        bad(f"effective published 5432 bindings {bindings!r} != loopback 127.0.0.1:5432 only")
+else:
+    # a stopped container reports its configured bindings in HostConfig
+    pb = (hostcfg.get("PortBindings") or {}).get("5432/tcp") or []
+    if pb != LOOPBACK:
+        bad(f"configured 5432 port bindings {pb!r} != loopback 127.0.0.1:5432 only (HostConfig.PortBindings of the stopped container)")
+if mode == "verify":
+    if expect_id and cid != expect_id:
+        bad(f"container id {cid!r} != approved inspected id {expect_id!r}")
+    if not running:
+        bad(f"container is not running (State.Running={state.get('Running')!r})")
+    print("ok")
+else:
+    print(f"ok {cid} {'true' if running else 'false'}")
 PY
 }
 
@@ -411,33 +446,57 @@ attempt() {
         # NEVER silently create or recreate a database container.
         blocked "expected container '$EXPECTED_COMPOSE_CONTAINER' is ABSENT in compose project '$EXPECTED_COMPOSE_PROJECT'; refusing to create or recreate a database container — owner repair required"
     fi
-    if [ "$state" != "running" ]; then
-        # Bring up ONLY the existing db service of the recorded project.
-        if ! run_with_timeout "$COMPOSE_UP_TIMEOUT" dockerc compose -p "$EXPECTED_COMPOSE_PROJECT" up -d db; then
-            return 1
-        fi
-        state="$(compose_container_state)"
-        if [ "$state" != "running" ]; then
-            return 1
-        fi
-    fi
-    # Verify the ACTUAL container identity (not just image/volume existence).
-    local raw ident
-    if ! raw="$(run_capture_with_timeout "$DOCKER_TIMEOUT" \
-            dockerc inspect "$EXPECTED_COMPOSE_CONTAINER" --format '{{json .}}')"; then
-        return 1
-    fi
-    ident="$(RR_INSPECT_JSON="$raw" container_identity)" || true
-    if [ "$ident" != "ok" ]; then
-        blocked "actual container '$EXPECTED_COMPOSE_CONTAINER' failed identity verification: ${ident:-unreadable}"
-    fi
-    # Verify the published listener stays loopback-only, from both compose's
-    # view and the container's effective bindings (checked above).
+    # Compose's own view of the published binding — a NAME-based check, so it
+    # runs BEFORE the approved container ID is picked below.
     local published
     published="$(run_capture_with_timeout "$COMPOSE_TIMEOUT" \
         dockerc compose -p "$EXPECTED_COMPOSE_PROJECT" port db 5432 || true)"
-    if [ -z "$published" ] || ! printf '%s' "$published" | grep -q '^127\.0\.0\.1:5432$'; then
-        blocked "db listener is not the expected loopback 127.0.0.1:5432 (got: ${published:-none}); owner repair required"
+    if [ -n "$published" ] && ! printf '%s' "$published" | grep -q '^127\.0\.0\.1:5432$'; then
+        blocked "db listener is not the expected loopback 127.0.0.1:5432 (compose port: $published); owner repair required"
+    fi
+    if [ "$state" = "running" ] && [ -z "$published" ]; then
+        blocked "db listener is not the expected loopback 127.0.0.1:5432 (compose port: none); owner repair required"
+    fi
+    # Pick the approved container ID from ONE name-based, type-forced inspect
+    # and verify the ACTUAL container identity (not just image/volume
+    # existence): compose project AND service labels, approved image, approved
+    # volume mount, loopback-only 5432 bindings (HostConfig.PortBindings of a
+    # stopped container).
+    local raw parsed cid running
+    if ! raw="$(run_capture_with_timeout "$DOCKER_TIMEOUT" \
+            dockerc inspect --type container "$EXPECTED_COMPOSE_CONTAINER" --format '{{json .}}')"; then
+        return 1
+    fi
+    parsed="$(RR_INSPECT_JSON="$raw" inspect_db_container pick)" || true
+    case "$parsed" in
+        ok\ *)
+            cid="${parsed#ok }"; cid="${cid%% *}"
+            running="${parsed##* }"
+            ;;
+        *)
+            blocked "actual container '$EXPECTED_COMPOSE_CONTAINER' failed identity verification: ${parsed:-unreadable}"
+            ;;
+    esac
+    if [ "$running" != "true" ]; then
+        # Start the EXACT immutable inspected container ID. NEVER `compose
+        # up`: under config drift compose would stop and RECREATE the
+        # container, silently replacing the approved database container with
+        # a new disposable ID.
+        if ! run_with_timeout "$DOCKER_START_TIMEOUT" dockerc start "$cid"; then
+            return 1
+        fi
+    fi
+    # From here on ONLY the approved ID is addressed — no discovery by name
+    # after the approved ID is picked, no creation/recreation. Verify
+    # afterwards: same ID, running, effective loopback bindings.
+    local raw2 ident
+    if ! raw2="$(run_capture_with_timeout "$DOCKER_TIMEOUT" \
+            dockerc inspect --type container "$cid" --format '{{json .}}')"; then
+        return 1
+    fi
+    ident="$(RR_INSPECT_JSON="$raw2" RR_EXPECT_ID="$cid" inspect_db_container verify)" || true
+    if [ "$ident" != "ok" ]; then
+        blocked "approved container $cid failed post-start verification: ${ident:-unreadable}"
     fi
     # The configured DSN must target the expected loopback database.
     local dsn_check

@@ -63,11 +63,17 @@ cmd="$1"; shift
 case "$cmd" in
   list)
     label="$1"
+    if [ "${STUB_LAUNCHCTL_LIST_FAIL:-0}" = "1" ]; then exit 77; fi
     if [ -f "$STUB_STATE/loaded-$label" ]; then
-      [ -f "$STUB_STATE/running-$label" ] && echo '"PID" = 4242;'
+      printf '{\n\t"Label" = "%s";\n' "$label"
+      if [ -f "$STUB_STATE/running-$label" ]; then
+        pid="$(cat "$STUB_STATE/web-wrapper.pid" 2>/dev/null || echo 4242)"
+        printf '\t"PID" = %s;\n' "$pid"
+      fi
+      printf '}\n'
       exit 0
     fi
-    exit 1
+    exit 113
     ;;
   bootstrap)
     last=""
@@ -88,6 +94,9 @@ case "$cmd" in
         STUB_WRAPPER=1 nohup bash "$ROLERADAR_REPO_DIR/ops/web-wrapper.sh" \
           >"$STUB_STATE/wrapper.out" 2>&1 &
         echo $! > "$STUB_STATE/web-wrapper.pid"
+        if [ "${STUB_FAIL_BOOTOUT_AFTER_WEB_START:-0}" = "1" ]; then
+          touch "$STUB_STATE/bootout-after-start"
+        fi
       fi
     fi
     exit 0
@@ -95,6 +104,7 @@ case "$cmd" in
   bootout)
     label="${1##*/}"  # target arg is gui/UID/label (single argument)
     if [ "${STUB_LAUNCHCTL_BOOTOUT_FAIL:-0}" = "1" ]; then exit 1; fi
+    if [ -f "$STUB_STATE/bootout-after-start" ]; then exit 1; fi
     rm -f "$STUB_STATE/loaded-$label" "$STUB_STATE/running-$label"
     if [ "$label" = "com.roleradar.scheduler" ]; then
       pkill -TERM -f "roleradar schedule" 2>/dev/null || true
@@ -145,19 +155,51 @@ case "$1" in
     if [ "${STUB_VOLUME_ABSENT:-0}" = "1" ]; then exit 1; fi
     exit 0
     ;;
-  inspect) # docker inspect NAME --format '{{json .}}'
+  inspect)
     if [ "${STUB_CONTAINER_ABSENT:-0}" = "1" ]; then exit 1; fi
-    if [ -f "$STUB_STATE/container.json" ]; then
-      cat "$STUB_STATE/container.json"
-    else
-      img="${STUB_IMAGE:-postgres:17}"; proj="${STUB_PROJECT:-roleradar}"
-      vol="${STUB_VOLUME:-roleradar_pgdata}"; dest="${STUB_VOLUME_DEST:-/var/lib/postgresql/data}"
-      printf '{"Config":{"Image":"%s","Labels":{"com.docker.compose.project":"%s"}},' "$img" "$proj"
-      printf '"Mounts":[{"Type":"volume","Name":"%s","Destination":"%s"}],' "$vol" "$dest"
-      printf '"State":{"Running":true},'
-      printf '"NetworkSettings":{"Ports":{"5432/tcp":'
-      printf '[{"HostIp":"127.0.0.1","HostPort":"5432"}]}}}\n'
-    fi
+    "${ROLERADAR_PYTHON_BIN:-python3}" - "$STUB_STATE" <<'PYDOCKER'
+import json
+import os
+import sys
+from pathlib import Path
+
+state = Path(sys.argv[1])
+custom = state / "container.json"
+bindings = [{"HostIp": "127.0.0.1", "HostPort": "5432"}]
+running = os.getenv("STUB_COMPOSE_STATE", "running") != "exited"
+if custom.exists():
+    container = json.loads(custom.read_text())
+else:
+    container = {
+        "Id": "a" * 64,
+        "Config": {
+            "Image": os.getenv("STUB_IMAGE", "postgres:17"),
+            "Labels": {
+                "com.docker.compose.project": os.getenv("STUB_PROJECT", "roleradar"),
+                "com.docker.compose.service": "db",
+            },
+        },
+        "Mounts": [{
+            "Type": "volume",
+            "Name": os.getenv("STUB_VOLUME", "roleradar_pgdata"),
+            "Destination": os.getenv("STUB_VOLUME_DEST", "/var/lib/postgresql/data"),
+        }],
+        "State": {"Running": running},
+        "HostConfig": {"PortBindings": {"5432/tcp": bindings}},
+        "NetworkSettings": {"Ports": {"5432/tcp": bindings if running else []}},
+    }
+if (state / "compose-state").exists():
+    container["State"]["Running"] = True
+    container["NetworkSettings"]["Ports"]["5432/tcp"] = bindings
+    if os.getenv("STUB_REPLACE_STARTED_ID") == "1":
+        container["Id"] = "b" * 64
+print(json.dumps(container))
+PYDOCKER
+    exit $?
+    ;;
+  start)
+    if [ -n "${STUB_DOCKER_START_SLEEP:-}" ]; then sleep "$STUB_DOCKER_START_SLEEP"; fi
+    echo running > "$STUB_STATE/compose-state"
     exit 0
     ;;
   compose)
@@ -172,10 +214,7 @@ case "$1" in
         exit 0
         ;;
       up)
-        if [ "${STUB_COMPOSE_UP_FAIL:-0}" = "1" ]; then exit 1; fi
-        if [ -n "${STUB_COMPOSE_UP_SLEEP:-}" ]; then sleep "$STUB_COMPOSE_UP_SLEEP"; fi
-        echo running > "$STUB_STATE/compose-state"
-        exit 0
+        exit 1
         ;;
       port)
         if [ "${STUB_PORT:-127.0.0.1:5432}" = "none" ]; then exit 1; fi
@@ -776,6 +815,39 @@ def test_host_stop_fails_when_process_still_draining(stubs, tmp_path) -> None:
         sleeper.wait(timeout=10)
 
 
+def test_failed_web_bootout_preserves_unrelated_stale_pid(stubs, tmp_path) -> None:
+    port = 18112
+    env, _he, _c = _wrapper_env(stubs, tmp_path, port)
+    env["ROLERADAR_STOP_GRACE_SECONDS"] = "0"
+    env["STUB_LAUNCHCTL_BOOTOUT_FAIL"] = "1"
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "agents").mkdir(parents=True, exist_ok=True)
+    run(
+        [
+            "bash",
+            str(OPS / "host.sh"),
+            "render",
+            "armed",
+            str(tmp_path / "agents" / "com.roleradar.web.plist"),
+        ],
+        env,
+    )
+    (tmp_path / "stub-state" / "loaded-com.roleradar.web").touch()
+    sleeper = subprocess.Popen(["sleep", "60"])
+    (state / "web.pid").write_text(str(sleeper.pid))
+    (state / "web.cmd").write_text("sleep 60")
+    try:
+        r = run(["bash", str(OPS / "host.sh"), "stop"], env)
+        assert r.returncode == 1
+        assert "FAILED" in r.stderr and "stopped and disarmed" not in r.stdout
+        assert sleeper.poll() is None
+        assert (state / "web.pid").read_text() == str(sleeper.pid)
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=10)
+
+
 # ---------------------------------------------------------------------------
 # host.sh update (staged, gated) — happy path against the disposable DB
 # ---------------------------------------------------------------------------
@@ -806,7 +878,6 @@ def test_host_update_happy_path_on_disposable_db(stubs, tmp_path) -> None:
     env, host_env, _config = _wrapper_env(stubs, tmp_path, port)
     env["STUB_UV_INTERCEPT_SERVE"] = "0"  # the readiness probe runs a REAL server
     env["STUB_LAUNCHCTL_RUN_WEB"] = "1"  # the armed job really runs the wrapper
-    env["STUB_WRAPPER_UV_SERVE_MODE"] = "stay"  # ...which execs a stub server that stays up
     env["ROLERADAR_STOP_GRACE_SECONDS"] = "3"
     env["ROLERADAR_UPDATE_VERIFY_SECONDS"] = "20"
     rel = _fake_release(tmp_path)
@@ -821,7 +892,7 @@ def test_host_update_happy_path_on_disposable_db(stubs, tmp_path) -> None:
         assert "old release: 0.1.0" in out
         assert "schema now at:" in out
         assert "/ready answered 200 from the prepared release" in out
-        assert "verified: managed web process" in out  # release serving verified before success
+        assert "verified: managed listener" in out  # release serving verified before success
         assert "scheduler left stopped" in out
         # host env now points at the prepared release AND records the verified new head
         env_text = host_env.read_text()
@@ -865,7 +936,6 @@ def test_host_update_local_probe_is_authenticated_in_private_mode(stubs, tmp_pat
     env = base_env(stubs, tmp_path, port)
     env["STUB_UV_INTERCEPT_SERVE"] = "0"  # real server for the readiness probe
     env["STUB_LAUNCHCTL_RUN_WEB"] = "1"
-    env["STUB_WRAPPER_UV_SERVE_MODE"] = "stay"
     env["ROLERADAR_STOP_GRACE_SECONDS"] = "3"
     env["ROLERADAR_UPDATE_VERIFY_SECONDS"] = "20"
     config = _private_config(tmp_path / "private-config.toml", port)
