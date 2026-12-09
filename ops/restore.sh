@@ -36,6 +36,53 @@ load_host_env() {
     fi
 }
 
+# Load the host env BEFORE resolving executables and the effective Docker
+# context, so ROLERADAR_*_BIN pins and ROLERADAR_DOCKER_CONTEXT configured
+# only in host.env are honored (Codex review finding).
+load_host_env
+
+resolve_bin() {
+    # resolve_bin <ENV_VAR> <name> [well-known dirs...] -> absolute path.
+    # An explicit override is honored as-is (no silent fallback).
+    local var="$1" name="$2"; shift 2
+    local v="${!var:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ]; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local d
+    for d in "$@"; do
+        if [ -x "$d/$name" ]; then printf '%s' "$d/$name"; return 0; fi
+    done
+    command -v "$name" 2>/dev/null
+}
+
+resolve_python() {
+    local v="${ROLERADAR_PYTHON_BIN:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ] && "$v" -c 'import tomllib' 2>/dev/null; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local cand
+    for cand in "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}/.venv/bin/python" \
+                /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 \
+                "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c 'import tomllib' 2>/dev/null; then
+            printf '%s' "$cand"; return 0
+        fi
+    done
+    return 1
+}
+
+UV_BIN="$(resolve_bin ROLERADAR_UV_BIN uv /opt/homebrew/bin /usr/local/bin)" || UV_BIN=""
+DOCKER_BIN="$(resolve_bin ROLERADAR_DOCKER_BIN docker /opt/homebrew/bin /usr/local/bin /usr/bin)" || DOCKER_BIN=""
+PSQL_BIN="$(resolve_bin ROLERADAR_PSQL_BIN psql /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PSQL_BIN=""
+PYTHON_BIN="$(resolve_python)" || PYTHON_BIN=""
+export DOCKER_CONTEXT="${ROLERADAR_DOCKER_CONTEXT:-desktop-linux}"
+dockerc() {
+    "$DOCKER_BIN" --context "$DOCKER_CONTEXT" "$@"
+}
+
 libpq_dsn() {
     printf '%s' "${1:-${ROLERADAR_DATABASE_URL:-}}" | sed 's|^postgresql+psycopg://|postgresql://|'
 }
@@ -58,7 +105,7 @@ admin_psql() {
         $ROLERADAR_PSQL_ADMIN_CMD "$@"
     else
         # shellcheck disable=SC2086
-        docker compose -p "${EXPECTED_COMPOSE_PROJECT:-roleradar}" exec -T db psql -U "${EXPECTED_DB_USER:-roleradar}" -d postgres "$@"
+        dockerc compose -p "${EXPECTED_COMPOSE_PROJECT:-roleradar}" exec -T db psql -U "${EXPECTED_DB_USER:-roleradar}" -d postgres "$@"
     fi
 }
 
@@ -72,7 +119,7 @@ app_psql() {
         $ROLERADAR_PSQL_CMD "$@"
     else
         # shellcheck disable=SC2086
-        docker compose -p "${EXPECTED_COMPOSE_PROJECT:-roleradar}" exec -T db psql -U "${EXPECTED_DB_USER:-roleradar}" "$@"
+        dockerc compose -p "${EXPECTED_COMPOSE_PROJECT:-roleradar}" exec -T db psql -U "${EXPECTED_DB_USER:-roleradar}" "$@"
     fi
 }
 
@@ -135,13 +182,13 @@ cmd_run() {
     local manifest stamp
     manifest="${backup%.sql.enc}.manifest.json"
     if [ -f "$manifest" ]; then
-        stamp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at_utc"])' "$manifest" 2>/dev/null || true)"
+        stamp="$("$PYTHON_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at_utc"])' "$manifest" 2>/dev/null || true)"
     fi
     if [ -z "$stamp" ]; then
         stamp="$(basename "$backup" | sed -n 's/^roleradar-\([0-9T]*\)Z\..*/\1/p')"
         # normalize 20261208T041500Z -> 2026-12-08T04:15:00+00:00
         if [ -n "$stamp" ]; then
-            stamp="$(python3 -c 'import sys,datetime; s=sys.argv[1]; print(datetime.datetime.strptime(s,"%Y%m%dT%H%M%S").replace(tzinfo=datetime.UTC).isoformat())' "$stamp")"
+            stamp="$("$PYTHON_BIN" -c 'import sys,datetime; s=sys.argv[1]; print(datetime.datetime.strptime(s,"%Y%m%dT%H%M%S").replace(tzinfo=datetime.UTC).isoformat())' "$stamp")"
         fi
     fi
     [ -n "$stamp" ] || { echo "restore: REFUSED — no manifest/stamp for the backup; high-water state uncertain, the copy would stay held offline" >&2; exit 1; }
@@ -170,31 +217,31 @@ cmd_run() {
 
     echo "== restore: verify schema =="
     local head
-    head="$(cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" uv run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')"
+    head="$(cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" "$UV_BIN" run --no-sync alembic current 2>/dev/null | tail -1 | awk '{print $1}')"
     [ -n "$head" ] || { echo "restore: restored database has no alembic_version" >&2; exit 1; }
     echo "restored schema revision: $head"
 
     echo "== restore: reconcile the original's newer durable state (policies, removals, ledger, embargoes) =="
-    (cd "$release_dir" && uv run --no-sync python -m roleradar.restore_reconcile \
+    (cd "$release_dir" && "$UV_BIN" run --no-sync python -m roleradar.restore_reconcile \
         --original "$dsn" --target "$target_dsn" --after "$stamp") \
         || { echo "restore: reconciliation failed; the copy stays held offline" >&2; exit 1; }
 
     echo "== restore: replay known removals + re-apply current source policies =="
     # Re-run retention/purge and the replan path on the restored copy so the
     # reconciled + current source policies apply before any read.
-    (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" uv run --no-sync python -m roleradar retention --all) \
+    (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" "$UV_BIN" run --no-sync python -m roleradar retention --all) \
         || { echo "restore: retention/purge on restored copy failed" >&2; exit 1; }
-    (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" uv run --no-sync python -m roleradar reconcile-matches) \
+    (cd "$release_dir" && ROLERADAR_DATABASE_URL="$target_dsn" "$UV_BIN" run --no-sync python -m roleradar reconcile-matches) \
         || { echo "restore: replan on restored copy failed" >&2; exit 1; }
 
     echo "== restore: verification queries (counts only, never content) =="
     local decisions removals ledger vacancies tlibpq embargoes
     tlibpq="$(libpq_dsn "$target_dsn")"
-    decisions="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM vacancy_decisions' 2>/dev/null || echo '?')"
-    removals="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
-    ledger="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM provider_requests' 2>/dev/null || echo '?')"
-    vacancies="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM vacancies' 2>/dev/null || echo '?')"
-    embargoes="$(PGCONNECT_TIMEOUT=5 psql "$tlibpq" -tAc 'SELECT count(*) FROM live_embargoes' 2>/dev/null || echo '?')"
+    decisions="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM vacancy_decisions' 2>/dev/null || echo '?')"
+    removals="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
+    ledger="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM provider_requests' 2>/dev/null || echo '?')"
+    vacancies="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM vacancies' 2>/dev/null || echo '?')"
+    embargoes="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM live_embargoes' 2>/dev/null || echo '?')"
     echo "vacancies=$vacancies vacancy_decisions=$decisions occurrence_removals=$removals provider_requests=$ledger live_embargoes=$embargoes"
     echo "restore: OK — isolated copy at '$target'; original database untouched;"
     echo "restore: erased content reconciliation, ledger high-water and embargo recovery are covered by"

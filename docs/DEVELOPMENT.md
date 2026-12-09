@@ -693,37 +693,67 @@ ops/host.sh logs [N]
 `ops/web-wrapper.sh` runs the preflight before `exec`ing the server (so launchd
 signals reach the process): duplicate-start guard on the exact managed pid
 (never a broad name match), occupied-port refusal, Docker Desktop start at
-login with the expected context + engine waited on with short per-call
-timeouts, recorded Compose project/container/volume/image inspection (never
-pulls, never initializes a volume, brings up only the existing `db` service),
-actual `127.0.0.1:5432` listener verification, real credential check
-(`SELECT 1`, not just `pg_isready`), Alembic head check against the recorded
-expected head, config + built-frontend presence. Failures are bounded per
-attempt: a 5-minute startup budget, retry delays capped at 30 s, and a launchd
-restart throttle of 60 s (`ThrottleInterval`) with conditional
+login, and — with ONE effective Docker context (`--context`, verified per
+attempt) on every command — inspection of the recorded Compose facts AND the
+ACTUAL container via `docker inspect` (image, compose project label, mounted
+volume + destination, running state, effective published port bindings:
+loopback `127.0.0.1:5432` only). A missing container is refused (never
+created or recreated); only the existing `db` service is brought up, and the
+container identity is re-verified afterwards. The wrapper never pulls images
+or initializes a volume. The configured DSN must target the expected loopback
+database, and the connection must prove it: `current_database()` +
+`inet_server_port()` must match the expected database on port 5432 — a
+different database with the same Alembic revision cannot satisfy preflight —
+plus a real credential check (`SELECT 1`, not just `pg_isready`), the Alembic
+head check against the recorded expected head, and config + built-frontend
+presence. Every dependency call (docker/compose/inspect, `pg_isready`/`psql`,
+alembic) runs under a short per-call timeout, so a hung dependency cannot
+stall the attempt. Executables resolve to absolute validated paths (host-env
+`ROLERADAR_*_BIN` pins, then the Apple Silicon Homebrew locations, then PATH);
+a missing required executable is a clear `blocked:` failure. Failures are
+bounded per attempt: a 5-minute startup budget, retry delays capped at 30 s,
+and a launchd restart throttle of 60 s (`ThrottleInterval`) with conditional
 `KeepAlive {SuccessfulExit=false}` — a permanent preflight failure records a
 `blocked: ...` status and exits 0 (no same-session restart; an explicit
 `host.sh start` after repair clears it), a temporary failure exits 1 and is
 retried by launchd after the throttle, and a dependency that recovers within
 the budget is recovered automatically in the same attempt. Server stdout and
 stderr are piped through `ops/log-rotate.sh` (5 MiB per file + 3 rotations per
-stream, owner-only files, the active descriptor really rotated), and preflight
-output goes to the launchd bootstrap log.
+stream, owner-only files, the active descriptor really rotated), and the
+launchd bootstrap log is bounded by the same policy: the wrapper replaces its
+own stdout/stderr with the rotator immediately at startup.
 
 `ops/host.sh update` is the staged, gated release procedure: it records the
 old/new release and actual vs expected Alembic heads, prepares the staged
-release (locked deps + frontend build) BEFORE downtime, quiesces both jobs and
-any manual writers, requires the Serve mapping down for maintenance (or
-`--allow-serve-off`), takes an approved backup (or `--allow-no-backup`),
-applies reviewed migrations explicitly, verifies the new revision and local
-`/ready`, starts ONE prepared release, and leaves serving and acquisition
-STOPPED on any failure. It never continues because a fixed delay elapsed —
-each step verifies its own result.
+release BEFORE downtime (the preparation marker covers `uv.lock` AND the
+frontend sources, so stale `dist` artifacts are never reused merely because
+`uv.lock` is unchanged), quiesces both jobs (bootout success is verified) and
+any manual writers, requires the Serve mapping down for maintenance — parsed
+with the real `tailscale serve status --json` schema and FAILING CLOSED on
+unreadable/ambiguous status — (or `--allow-serve-off`, then re-verified off),
+takes an approved backup (or `--allow-no-backup`), applies reviewed migrations
+explicitly, verifies the new revision, repoints the host env, then runs the
+readiness probe. The probe refuses an occupied port before launching, signals
+ONLY the process tree created by this invocation (including its uv child),
+and accepts `/ready` only when it is answered by the prepared release itself
+(release id + schema head) — an unrelated listener or a competing process
+arriving during startup is left untouched and fails the update. After
+`start`, the managed process is verified to report the prepared release before
+success is reported or acquisition is resumed. Failures BEFORE quiescence
+abort with serving/acquisition UNCHANGED and the database untouched; failures
+AFTER quiescence leave serving and acquisition STOPPED and disarmed and never
+claim an untouched database once migrations have run. It never continues
+because a fixed delay elapsed — each step verifies its own result.
 
 The app answers `/ready` beside the process-only `/health`: a bounded database
 check (3 s connect + statement timeout) returning `{"status": "ready",
-"release": ..., "schema_revision": ...}` or 503 `{"status": "unavailable"}`.
-Both stay under the private boundary and no-store in private mode.
+"release": ..., "assets": ..., "schema_revision": ...}` or 503 `{"status":
+"unavailable"}`. The non-secret `release` identifier is `<version>+<assets
+digest>` — a short digest of the SERVED frontend build (`roleradar/release.py`,
+shared by the API, the wrapper's managed-release record and the update probe) —
+so M09B can detect frontend updates even when the package version is unchanged;
+`assets` carries the bare digest. Both endpoints stay under the private boundary
+and no-store in private mode.
 
 Private-mode responses cache ONLY successful (200) GET/HEAD responses for
 recognized content-hashed build assets (`/assets/<name>-<hex hash>.<ext>`);

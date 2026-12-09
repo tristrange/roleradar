@@ -38,6 +38,53 @@ load_host_env() {
     fi
 }
 
+# Load the host env BEFORE resolving executables and the effective Docker
+# context, so ROLERADAR_*_BIN pins and ROLERADAR_DOCKER_CONTEXT configured
+# only in host.env are honored (Codex review finding).
+load_host_env
+
+resolve_bin() {
+    # resolve_bin <ENV_VAR> <name> [well-known dirs...] -> absolute path.
+    # An explicit override is honored as-is (no silent fallback).
+    local var="$1" name="$2"; shift 2
+    local v="${!var:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ]; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local d
+    for d in "$@"; do
+        if [ -x "$d/$name" ]; then printf '%s' "$d/$name"; return 0; fi
+    done
+    command -v "$name" 2>/dev/null
+}
+
+resolve_python() {
+    local v="${ROLERADAR_PYTHON_BIN:-}"
+    if [ -n "$v" ]; then
+        if [ -x "$v" ] && "$v" -c 'import tomllib' 2>/dev/null; then printf '%s' "$v"; return 0; fi
+        return 1
+    fi
+    local cand
+    for cand in "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}/.venv/bin/python" \
+                /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 \
+                "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c 'import tomllib' 2>/dev/null; then
+            printf '%s' "$cand"; return 0
+        fi
+    done
+    return 1
+}
+
+UV_BIN="$(resolve_bin ROLERADAR_UV_BIN uv /opt/homebrew/bin /usr/local/bin)" || UV_BIN=""
+DOCKER_BIN="$(resolve_bin ROLERADAR_DOCKER_BIN docker /opt/homebrew/bin /usr/local/bin /usr/bin)" || DOCKER_BIN=""
+PSQL_BIN="$(resolve_bin ROLERADAR_PSQL_BIN psql /opt/homebrew/bin /opt/homebrew/opt/libpq/bin /usr/local/bin)" || PSQL_BIN=""
+PYTHON_BIN="$(resolve_python)" || PYTHON_BIN=""
+export DOCKER_CONTEXT="${ROLERADAR_DOCKER_CONTEXT:-desktop-linux}"
+dockerc() {
+    "$DOCKER_BIN" --context "$DOCKER_CONTEXT" "$@"
+}
+
 # libpq (psql/pg_isready) wants postgresql://; SQLAlchemy wants
 # postgresql+psycopg://. Convert between the two forms.
 libpq_dsn() {
@@ -54,7 +101,7 @@ file_sha256() {
     elif command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | awk '{print $1}'
     else
-        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+        "$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
     fi
 }
 
@@ -72,7 +119,7 @@ pg_dump_cmd() {
     if [ -n "${ROLERADAR_PG_DUMP_CMD:-}" ]; then
         printf '%s' "$ROLERADAR_PG_DUMP_CMD"
     else
-        printf 'docker compose -p %s exec -T db pg_dump -U %s -d %s --no-owner --no-privileges' \
+        printf 'dockerc compose -p %s exec -T db pg_dump -U %s -d %s --no-owner --no-privileges' \
             "${EXPECTED_COMPOSE_PROJECT:-roleradar}" "${EXPECTED_DB_USER:-roleradar}" "${EXPECTED_DATABASE:-roleradar}"
     fi
 }
@@ -95,7 +142,7 @@ cmd_approve() {
     fi
     local digest
     digest="$(file_sha256 "$0")"
-    python3 - "$APPROVAL_FILE" "$digest" "$note" <<'PY'
+    "$PYTHON_BIN" - "$APPROVAL_FILE" "$digest" "$note" <<'PY'
 import json, os, sys, datetime
 path, digest, note = sys.argv[1], sys.argv[2], sys.argv[3]
 record = {
@@ -147,11 +194,11 @@ cmd_run() {
     # Manifest: release, schema, catalog lineage, time, included source
     # policies, outstanding removal obligations. Counts only — no content.
     local release schema removals policies
-    release="$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}/pyproject.toml" 2>/dev/null || echo unknown)"
-    schema="$(cd "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}" 2>/dev/null && ROLERADAR_DATABASE_URL="$(sqlalchemy_dsn)" uv run --no-sync alembic current 2>/dev/null | tail -1 || true)"
-    removals="$(PGCONNECT_TIMEOUT=5 psql "$(libpq_dsn)" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
-    policies="$(PGCONNECT_TIMEOUT=5 psql "$(libpq_dsn)" -tAc "SELECT coalesce(string_agg(source_key || ':' || coalesce(policy::text,''), ',' ORDER BY source_key), '') FROM source_policies" 2>/dev/null || echo '?')"
-    python3 - "$manifest" "$stamp" "$release" "$schema" "$enc" "$removals" "$policies" "$db" <<'PY'
+    release="$("$PYTHON_BIN" -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}/pyproject.toml" 2>/dev/null || echo unknown)"
+    schema="$(cd "${ROLERADAR_RELEASE_DIR:-$REPO_DIR}" 2>/dev/null && ROLERADAR_DATABASE_URL="$(sqlalchemy_dsn)" "$UV_BIN" run --no-sync alembic current 2>/dev/null | tail -1 || true)"
+    removals="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$(libpq_dsn)" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
+    policies="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$(libpq_dsn)" -tAc "SELECT coalesce(string_agg(source_key || ':' || coalesce(policy::text,''), ',' ORDER BY source_key), '') FROM source_policies" 2>/dev/null || echo '?')"
+    "$PYTHON_BIN" - "$manifest" "$stamp" "$release" "$schema" "$enc" "$removals" "$policies" "$db" <<'PY'
 import hashlib, json, os, sys
 manifest, stamp, release, schema, enc, removals, policies, db = sys.argv[1:9]
 with open(enc, "rb") as fh:

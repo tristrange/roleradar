@@ -43,11 +43,17 @@
     <key>WorkingDirectory</key>
     <string>__REPO_DIR__</string>
 
-    <!-- Unbuffered output, so the persistent log below fills immediately. -->
+    <!-- Unbuffered output, so the persistent log below fills immediately.
+         launchd does NOT inherit the interactive shell's PATH: an explicit,
+         validated PATH (Apple Silicon Homebrew first); the uv executable is
+         rendered to its reviewed ABSOLUTE path (__UV_BIN__) by
+         ops/scheduler.sh at render time. -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
 
     <!-- Persistent logs. -->

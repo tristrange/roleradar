@@ -34,14 +34,24 @@
         <string>__LOG_DIR__</string>
         <key>ROLERADAR_HOST_ENV</key>
         <string>__HOST_ENV__</string>
+        <!-- launchd does NOT inherit the interactive shell's PATH: give the
+             job an explicit, validated PATH (Apple Silicon Homebrew first).
+             The wrapper additionally resolves uv/python/docker/psql/
+             pg_isready to absolute paths from the host env
+             (ROLERADAR_*_BIN) and fails clearly when one is missing. -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
 
-    <!-- Preflight/wrapper output. Server stdout/stderr are rotated by the
-         wrapper through ops/log-rotate.sh into web.log / web.err.log. -->
+    <!-- Preflight/wrapper output. The wrapper immediately replaces its own
+         stdout/stderr with ops/log-rotate.sh pipes into web-bootstrap.log /
+         web-bootstrap.err.log, so these launchd files stay empty and ALL
+         output (including bootstrap) is bounded-rotated; server stdout/stderr
+         after preflight go to web.log / web.err.log through the rotator too. -->
     <key>StandardOutPath</key>
     <string>__LOG_DIR__/web-bootstrap.log</string>
     <key>StandardErrorPath</key>
-    <string>__LOG_DIR__/web-bootstrap.log</string>
+    <string>__LOG_DIR__/web-bootstrap.err.log</string>
 
     <!-- Armed only by an explicit `ops/host.sh start`: RunAtLoad=true then
          starts the job now AND at every login. At install/stop it is false,
