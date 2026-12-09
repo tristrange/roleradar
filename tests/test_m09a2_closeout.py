@@ -54,6 +54,7 @@ from roleradar.release import assets_digest, release_id, release_id_for_dir
 from tests.m07a_helpers import NOW, make_sources
 from tests.test_m09a2_ops import (
     OPS,
+    REPO,
     _fake_release,
     _wrapper_env,
     base_env,
@@ -650,3 +651,86 @@ def test_update_allow_serve_off_takes_mapping_down_and_verifies(stubs, tmp_path)
     assert "schema now at:" in r.stdout
     assert r.returncode == 1  # probe failed (intercepted serve), post-quiescence
     assert "left STOPPED and disarmed" in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# Codex PR #30 review findings
+# ---------------------------------------------------------------------------
+
+
+def test_backup_loads_host_env_before_resolving_executables(stubs, tmp_path) -> None:
+    # ROLERADAR_DOCKER_CONTEXT is pinned ONLY in host.env; the docker commands
+    # issued by backup.sh run must use it (resolution must happen after the
+    # host env is sourced).
+    from tests.test_m09a2_ops import DSN_TEST, stub_bin
+
+    state = tmp_path / "state"
+    state.mkdir()
+    host_env = state / "host.env"
+    # both pins live ONLY in host.env — resolution must source it first
+    host_env.write_text(
+        'ROLERADAR_RELEASE_DIR="' + str(REPO) + '"\n'
+        'ROLERADAR_DATABASE_URL="' + DSN_TEST + '"\n'
+        'ROLERADAR_DOCKER_BIN="' + stub_bin(stubs, "docker") + '"\n'
+        'ROLERADAR_DOCKER_CONTEXT="stub-context"\n'
+        'EXPECTED_COMPOSE_PROJECT="roleradar"\n'
+        'EXPECTED_DB_USER="roleradar"\n'
+        'EXPECTED_DATABASE="roleradar_test"\n'
+    )
+    host_env.chmod(0o600)
+    env = dict(stubs)
+    env.update(
+        {
+            "ROLERADAR_REPO_DIR": str(REPO),
+            "ROLERADAR_STATE_DIR": str(state),
+            "ROLERADAR_LOG_DIR": str(tmp_path / "logs"),
+            "ROLERADAR_HOST_ENV": str(host_env),
+        }
+    )
+    env.pop("ROLERADAR_PG_DUMP_CMD", None)  # use the Compose default (stub docker)
+    r = run(["bash", str(OPS / "backup.sh"), "approve", "--note", "closeout"], env)
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = run(
+        ["bash", str(OPS / "backup.sh"), "run", "--dest", str(tmp_path / "backups")],
+        env,
+        timeout=240,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    docker_log = (tmp_path / "stub-state" / "docker.log").read_text()
+    assert "--context stub-context compose" in docker_log  # host-env pin honored
+
+
+def test_update_post_start_failure_stops_the_managed_job(stubs, tmp_path) -> None:
+    # The armed job really runs the wrapper, but its server exits immediately
+    # (die mode): the post-start verification cannot pass, and the failure
+    # must STOP the managed job (bootout + drain), not just rewrite the plist.
+    port = 18260
+    env, _he = _update_env(
+        stubs,
+        tmp_path,
+        port,
+        env_extra={
+            "STUB_UV_INTERCEPT_SERVE": "0",  # probe runs a REAL server
+            "STUB_LAUNCHCTL_RUN_WEB": "1",
+            "STUB_WRAPPER_UV_SERVE_MODE": "die",
+            "ROLERADAR_UPDATE_VERIFY_SECONDS": "5",
+        },
+    )
+    rel = _fake_release(tmp_path)
+    r = _run_update(env, rel)
+    assert r.returncode == 1
+    assert "did not report running release" in r.stderr
+    assert "managed web job stopped" in r.stderr
+    assert "left STOPPED and disarmed" in r.stderr
+    # the managed job was actually booted out (not only re-rendered disarmed)
+    launchctl_log = (tmp_path / "stub-state" / "launchctl.log").read_text()
+    assert "bootout" in launchctl_log
+    plist = tmp_path / "agents" / "com.roleradar.web.plist"
+    assert plist.exists() and "<false/>" in plist.read_text()
+    assert "SuccessfulExit" not in plist.read_text()
+    # the wrapper process started by the job is gone
+    pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
+    if pid_file.exists():
+        pid = int(pid_file.read_text().strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)

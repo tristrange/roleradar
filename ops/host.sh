@@ -368,6 +368,41 @@ cmd_stop() {
     echo "stop: $LABEL stopped and disarmed (SIGTERM; RunAtLoad=false, KeepAlive=false)"
 }
 
+stop_managed_web_job() {
+    # Best-effort stop of an ALREADY-STARTED managed web job after a failed
+    # update (Codex review finding): bootout (SIGTERM reaches the exec'd
+    # server and removes the restart condition), wait for the EXACT managed
+    # pid to drain, escalate to TERM/KILL on that pid only, then re-render
+    # disarmed. Never a broad name match.
+    local grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
+    if [ -n "${LAUNCHCTL_BIN:-}" ] && job_loaded; then
+        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+    fi
+    local i pids
+    for i in $(seq 1 "$grace"); do
+        pids="$(web_pids)"
+        [ -z "$pids" ] && break
+        sleep 1
+    done
+    pids="$(web_pids)"
+    if [ -n "$pids" ]; then
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
+        for i in $(seq 1 5); do
+            pids="$(web_pids)"
+            [ -z "$pids" ] && break
+            sleep 1
+        done
+        pids="$(web_pids)"
+        # shellcheck disable=SC2086
+        [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+    if [ -f "$TEMPLATE" ]; then
+        render_plist disarmed "$PLIST" 2>/dev/null || true
+    fi
+}
+
 # --- Tailscale Serve status (REAL `serve status --json` schema) ---------------
 # `tailscale serve status --json` emits the raw ipn.ServeConfig:
 #   { "TCP": {...},
@@ -712,7 +747,7 @@ cmd_update() {
     local alembic_timeout="${ROLERADAR_ALEMBIC_TIMEOUT_SECONDS:-120}"
     local verify_secs="${ROLERADAR_UPDATE_VERIFY_SECONDS:-60}"
 
-    local QUIESCED=0 MIGRATED=0 after_head=""
+    local QUIESCED=0 MIGRATED=0 STARTED=0 after_head=""
 
     step() { echo; echo "== update: $* =="; }
     die_pre() {
@@ -721,6 +756,13 @@ cmd_update() {
         exit 1
     }
     die_post() {
+        # If the LaunchAgent was already (re)started by this update, the managed
+        # job must actually be stopped — not just re-rendered disarmed — before
+        # reporting the failure state (Codex review finding).
+        if [ "${STARTED:-0}" -eq 1 ]; then
+            stop_managed_web_job
+            echo "update: managed web job stopped (bootout + drain) and disarmed" >&2
+        fi
         # Failures after quiescence must leave serving and acquisition
         # disarmed — re-render the disarmed plist and verify it.
         if [ -f "$TEMPLATE" ]; then
@@ -978,6 +1020,7 @@ PY
 
     step "start ONE prepared release via the LaunchAgent"
     cmd_start
+    STARTED=1
 
     step "verify the prepared release is the one serving before reporting success"
     local verified=0 st rel

@@ -247,6 +247,10 @@ if [ "$1" = "run" ]; then
         mode="${STUB_WRAPPER_UV_SERVE_MODE:-$mode}"
       fi
       case "$mode" in
+        die)
+          echo "stub-uv: serve (die)"
+          exit 0
+          ;;
         stay)
           echo "stub-uv: serve (stay)"
           exec sleep 300

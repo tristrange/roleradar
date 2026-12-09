@@ -36,6 +36,10 @@ load_host_env() {
     fi
 }
 
+# Load the host env BEFORE resolving executables and the effective Docker
+# context, so ROLERADAR_*_BIN pins and ROLERADAR_DOCKER_CONTEXT configured
+# only in host.env are honored (Codex review finding).
+load_host_env
 
 resolve_bin() {
     # resolve_bin <ENV_VAR> <name> [well-known dirs...] -> absolute path.
