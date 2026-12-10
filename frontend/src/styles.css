@@ -1412,3 +1412,82 @@ table.sources-table tbody tr:hover {
     margin-left: 0;
   }
 }
+
+
+/* The standalone status bar uses light foreground text over this inset. */
+@media (display-mode: standalone) {
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    height: env(safe-area-inset-top, 0px);
+    background: #142a46;
+    pointer-events: none;
+    z-index: 40;
+  }
+}
+
+body {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+.overlay {
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+.undo-bar {
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+.shell-unavailable {
+  max-width: 440px;
+  margin: clamp(24px, 12vh, 128px) auto 0;
+  padding: 20px;
+}
+.shell-unavailable h1 {
+  margin: 0;
+  font-size: 24px;
+}
+.shell-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: 1080px;
+  margin: 10px auto 0;
+  padding: 8px 16px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .filters input,
+  .filters select,
+  .live-form-input,
+  .appearance-label select {
+    font-size: 16px;
+  }
+
+}
+
+@media (max-width: 500px) {
+  .header .brand {
+    flex: 1;
+    min-width: 0;
+  }
+  .appearance-label .appearance-text {
+    display: none;
+  }
+  .nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .nav-link {
+    padding: 4px 2px;
+    font-size: clamp(11px, 3.2vw, 13px);
+    line-height: 1.15;
+    text-align: center;
+  }
+}

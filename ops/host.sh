@@ -9,9 +9,10 @@
 #   ops/host.sh start       explicit owner-approved arm: RunAtLoad=true +
 #                           conditional KeepAlive, bootstrap (starts now and
 #                           at every login); clears a previous blocked status
-#   ops/host.sh stop        bootout (SIGTERM reaches the exec'd server) +
-#                           re-render disarmed; a failed bootout or a still
-#                           draining process is a FAILED stop (exit 1)
+#   ops/host.sh stop        bootout (launchd SIGTERMs its own job; no PID from
+#                           web.pid or a listener is ever signalled) + verify
+#                           job unloaded, port drained, disarm persisted (both
+#                           plist keys); any failure is a FAILED stop (exit 1)
 #   ops/host.sh status      launchd state, actual loopback listener, startup
 #                           status, DB + schema preflight, sanitized Serve
 #                           status; optional authorized HTTPS /ready probe
@@ -185,7 +186,7 @@ ppid_of() {
 }
 pid_is_own_tree() {
     # pid_is_own_tree <pid> <root>: true when pid is root or a descendant of it
-    local pid="$1" root="$2" cur="$pid" guard=0
+    local root="$2" cur="$1" guard=0
     while [ -n "$cur" ] && [ "$cur" != "0" ] && [ "$guard" -lt 50 ]; do
         [ "$cur" = "$root" ] && return 0
         cur="$(ppid_of "$cur")"
@@ -248,8 +249,20 @@ require_bins() {
     fi
 }
 
-job_loaded() {
-    run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL"
+job_state() {
+    # job_state -> "loaded" | "unloaded" | "unknown".
+    # `launchctl list LABEL` exits 0 when the label is registered and 113 when
+    # it is not found; ANY OTHER nonzero (or a watchdog kill) is UNKNOWN and is
+    # never treated as safely unloaded.
+    local rc=0
+    run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo loaded
+    elif [ "$rc" -eq 113 ]; then
+        echo unloaded
+    else
+        echo unknown
+    fi
 }
 
 web_pids() {
@@ -257,7 +270,7 @@ web_pids() {
     if [ -f "$PID_FILE" ]; then
         local pid
         pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
             echo "$pid"
         fi
     fi
@@ -302,23 +315,33 @@ cmd_install() {
     # Register DISARMED: RunAtLoad=false and KeepAlive=false — installation
     # never starts the web process and never arms a restart condition.
     render_plist disarmed "$PLIST"
-    if job_loaded; then
-        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
-    fi
-    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST"
+    case "$(job_state)" in
+        loaded)
+            run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 \
+                || { echo "install: FAILED — bootout of the already-loaded $LABEL failed; state unknown" >&2; exit 1; }
+            ;;
+        unknown)
+            echo "install: FAILED — launchctl state for $LABEL is unknown (list exited nonzero, not 113); refusing to touch it" >&2
+            exit 1
+            ;;
+    esac
+    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST" \
+        || { echo "install: FAILED — bootstrap of $LABEL failed" >&2; exit 1; }
     echo "install: registered $LABEL disarmed (RunAtLoad=false, KeepAlive=false — NOT started)"
     echo "install: plist: $PLIST"
     echo "next: ops/host.sh start   (explicit, owner-approved arm + start)"
 }
 
 cmd_start() {
+    # Returns 1 (never exits) so the update path can run its post-failure
+    # stop; the top-level dispatch turns a nonzero return into exit 1.
     resolve_bins
     load_host_env
     if ! required_host_vars; then
         echo "error: prepare $HOST_ENV first (see docs/PRIVATE-HOSTING.md); refusing to arm" >&2
-        exit 1
+        return 1
     fi
-    require_bins "launchctl:$LAUNCHCTL_BIN" || exit 1
+    require_bins "launchctl:$LAUNCHCTL_BIN" || return 1
     mkdir -p "$AGENT_DIR" "$STATE_DIR" "$LOG_DIR"
     # An explicit start after repair clears a previous blocked status.
     if [ -f "$STATUS_FILE" ] && grep -q '^blocked:' "$STATUS_FILE"; then
@@ -327,80 +350,134 @@ cmd_start() {
     fi
     if [ -n "$(web_pids)" ]; then
         echo "start: refused — managed web server already running (pid $(web_pids | tr '\n' ' '))" >&2
-        exit 1
+        return 1
     fi
     render_plist armed "$PLIST"
-    if job_loaded; then
-        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
+    local st
+    st="$(job_state)"
+    if [ "$st" != "unloaded" ]; then
+        if ! run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1; then
+            echo "start: FAILED — bootout of the already-loaded $LABEL failed; its state is unknown, refusing to re-bootstrap" >&2
+            return 1
+        fi
+        st="$(job_state)"
+        if [ "$st" != "unloaded" ]; then
+            echo "start: FAILED — $LABEL is still loaded or its state is unknown after bootout (launchctl list: $st); refusing to bootstrap over it" >&2
+            return 1
+        fi
     fi
-    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST"
+    run_with_timeout 30 "$LAUNCHCTL_BIN" bootstrap "$UID_DOMAIN" "$PLIST" \
+        || { echo "start: FAILED — bootstrap of $LABEL failed" >&2; return 1; }
     echo "start: $LABEL armed and started (RunAtLoad=true, conditional KeepAlive, ThrottleInterval=60)"
     echo "start: check: ops/host.sh status"
+    return 0
+}
+
+# The persisted plist is disarmed only when BOTH keys are exactly false on
+# disk: RunAtLoad is False AND KeepAlive is False. A KeepAlive dict with
+# SuccessfulExit=false is the ARMED conditional-restart form — it must NOT
+# count as disarmed. Parsed with plistlib so malformed or partially written
+# plists never count as disarmed either.
+plist_is_disarmed() {
+    local f="$1"
+    [ -f "$f" ] || return 1
+    "$PYTHON_BIN" - "$f" <<'PY'
+import plistlib, sys
+try:
+    with open(sys.argv[1], "rb") as fh:
+        data = plistlib.load(fh)
+except Exception:
+    raise SystemExit(1)
+if isinstance(data, dict) and data.get("RunAtLoad") is False and data.get("KeepAlive") is False:
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+# launchctl lists a single service as a dictionary with unsorted keys.
+launchctl_label_pid() {
+    local out
+    out="$(run_capture_with_timeout 10 "$LAUNCHCTL_BIN" list "$LABEL")" || return 1
+
+    LC_ALL=C awk -v label="$LABEL" '
+        $1 == "\"Label\"" && $2 == "=" && $3 == "\"" label "\";" { named = 1 }
+        $1 == "\"PID\"" && $2 == "=" && $3 ~ /^[1-9][0-9]*;$/ {
+            pid = $3; sub(/;$/, "", pid)
+        }
+        END { if (named && pid) print pid; else exit 1 }
+    ' <<< "$out"
+}
+
+stop_managed_web() {
+    # Shared managed stop (cmd_stop and the update failure path).
+    # Shutdown relies on launchd signalling its OWN job: bootout delivers
+    # SIGTERM to the job's process and removes the restart condition. This
+    # NEVER signals any PID read from web.pid or from a listener — those
+    # records can be stale (e.g. after sleep) and name a reused, unrelated
+    # process. Success is asserted ONLY when ALL of these are verified:
+    # the bootout result was ok (or the job was not loaded), the job is
+    # verified unloaded afterwards (launchctl list exits 113 — any other
+    # nonzero is unknown, not unloaded), the web port drained AND the
+    # recorded managed pid is gone, and the disarm persisted on disk (both
+    # plist keys exactly false). On any failure the evidence (status/pid
+    # files) is preserved and the ACTUAL failed/unknown state is reported —
+    # never success.
+    resolve_bins
+    load_host_env
+    local port="${ROLERADAR_WEB_PORT:-8000}"
+    local grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
+    if ! require_bins "launchctl:$LAUNCHCTL_BIN" "python:$PYTHON_BIN"; then
+        echo "stop: FAILED — required executables unavailable; shutdown state unknown; nothing was signalled" >&2
+        return 1
+    fi
+    local initial bootout="FAILED" final="unknown" drained=0 disarmed=0 i pids=""
+    initial="$(job_state)"
+    if [ "$initial" = "unloaded" ]; then
+        bootout="not-loaded"
+    elif run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1; then
+        bootout="ok"
+    fi
+    for i in $(seq 1 "$grace"); do
+        if [ -z "$(web_pids)" ] && ! port_listening "$port"; then
+            drained=1
+            break
+        fi
+        sleep 1
+    done
+    # Final re-check: a listener or a recorded pid may have (re)appeared.
+    if [ "$drained" -eq 1 ] && { port_listening "$port" || [ -n "$(web_pids)" ]; }; then
+        drained=0
+    fi
+    pids="$(web_pids)"
+    if port_listening "$port"; then
+        pids="$pids $(listener_pids "$port" | tr '\n' ' ')"
+    fi
+    if [ -f "$TEMPLATE" ]; then
+        render_plist disarmed "$PLIST" 2>/dev/null || true
+    fi
+    if plist_is_disarmed "$PLIST"; then disarmed=1; fi
+    final="$(job_state)"
+    if { [ "$bootout" = "ok" ] || [ "$bootout" = "not-loaded" ]; } \
+        && [ "$final" = "unloaded" ] && [ "$drained" -eq 1 ] && [ "$disarmed" -eq 1 ]; then
+        printf 'stopped\n' > "$STATUS_FILE"
+        rm -f "$PID_FILE"
+        echo "stop: $LABEL stopped and disarmed (bootout=$bootout SIGTERM via launchd, job verified unloaded, port $port drained, plist persisted RunAtLoad=false KeepAlive=false)"
+        return 0
+    fi
+    # Failure / unknown: preserve the PID evidence, report the actual state.
+    printf 'stop-failed: bootout=%s initial=%s final=%s port_drained=%s plist_disarmed=%s pids=%s\n' \
+        "$bootout" "$initial" "$final" "$drained" "$disarmed" "$(echo ${pids:-none} | tr '\n' ' ')" > "$STATUS_FILE"
+    echo "stop: FAILED/unknown — bootout=$bootout, launchd state initial=$initial final=$final (unloaded only on exit 113), port $port drained=$drained, pids: ${pids:-none}, plist disarmed on disk=$disarmed; NO pid was signalled directly (launchd owns the job); PID evidence preserved in $PID_FILE; check: ops/host.sh status" >&2
+    return 1
 }
 
 cmd_stop() {
     # bootout sends SIGTERM (the wrapper exec'd the server, so the signal
     # reaches it) AND removes the restart condition; then re-render disarmed
-    # so the job stays off across logout, reboot and crashes.
-    resolve_bins
-    require_bins "launchctl:$LAUNCHCTL_BIN" || exit 1
-    local grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
-    local bootout_failed=0
-    if job_loaded; then
-        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || bootout_failed=1
-    fi
-    local i pids
-    for i in $(seq 1 "$grace"); do
-        pids="$(web_pids)"
-        [ -z "$pids" ] && break
-        sleep 1
-    done
-    pids="$(web_pids)"
-    if [ -f "$PLIST" ]; then
-        render_plist disarmed "$PLIST"
-    fi
-    if [ "$bootout_failed" -ne 0 ] || [ -n "$pids" ]; then
-        echo "stop: FAILED — bootout_failed=$bootout_failed, still draining pids: ${pids:-none}; check: ops/host.sh status" >&2
-        exit 1
-    fi
-    printf 'stopped\n' > "$STATUS_FILE"
-    rm -f "$PID_FILE"
-    echo "stop: $LABEL stopped and disarmed (SIGTERM; RunAtLoad=false, KeepAlive=false)"
-}
-
-stop_managed_web_job() {
-    # Best-effort stop of an ALREADY-STARTED managed web job after a failed
-    # update (Codex review finding): bootout (SIGTERM reaches the exec'd
-    # server and removes the restart condition), wait for the EXACT managed
-    # pid to drain, escalate to TERM/KILL on that pid only, then re-render
-    # disarmed. Never a broad name match.
-    local grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
-    if [ -n "${LAUNCHCTL_BIN:-}" ] && job_loaded; then
-        run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1 || true
-    fi
-    local i pids
-    for i in $(seq 1 "$grace"); do
-        pids="$(web_pids)"
-        [ -z "$pids" ] && break
-        sleep 1
-    done
-    pids="$(web_pids)"
-    if [ -n "$pids" ]; then
-        # shellcheck disable=SC2086
-        kill -TERM $pids 2>/dev/null || true
-        for i in $(seq 1 5); do
-            pids="$(web_pids)"
-            [ -z "$pids" ] && break
-            sleep 1
-        done
-        pids="$(web_pids)"
-        # shellcheck disable=SC2086
-        [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
-    fi
-    rm -f "$PID_FILE"
-    if [ -f "$TEMPLATE" ]; then
-        render_plist disarmed "$PLIST" 2>/dev/null || true
-    fi
+    # so the job stays off across logout, reboot and crashes. A failed
+    # bootout, a job that stays loaded, a port that stays drained-occupied or
+    # an unverifiable disarm is a FAILED stop (exit 1).
+    stop_managed_web || exit 1
 }
 
 # --- Tailscale Serve status (REAL `serve status --json` schema) ---------------
@@ -553,27 +630,35 @@ if (
 PY
     fi
     if [ -s "$hdr" ]; then
-        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --max-time 2 -K "$hdr" "$url" 2>/dev/null || true
+        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --noproxy '*' --max-time 2 -K "$hdr" "$url" 2>/dev/null || true
     else
-        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || true
+        "$CURL_BIN" -s -o "$bodyfile" -w '%{http_code}' --noproxy '*' --max-time 2 "$url" 2>/dev/null || true
     fi
     rm -f "$hdr"
 }
 
 parse_ready_body() {
-    # parse_ready_body <bodyfile> <expected_release> <expected_head> -> "ok" or reason
+    # parse_ready_body <bodyfile> <expected_release> <expected_head> -> "ok" or
+    # a reason; robust for malformed responses (never crashes the caller)
     "$PYTHON_BIN" - "$1" "$2" "$3" <<'PY'
 import json, sys
 try:
-    body = json.load(open(sys.argv[1]))
+    with open(sys.argv[1], "rb") as fh:
+        raw = fh.read(65536)
+    body = json.loads(raw.decode("utf-8", "replace"))
 except Exception:
-    print("unreadable body"); raise SystemExit
-if not isinstance(body, dict) or body.get("status") != "ready":
-    print(f"status={body.get('status')!r}"); raise SystemExit
-if body.get("release") != sys.argv[2]:
-    print(f"release {body.get('release')!r} != prepared {sys.argv[2]!r}"); raise SystemExit
-if sys.argv[3] and body.get("schema_revision") != sys.argv[3]:
-    print(f"schema_revision {body.get('schema_revision')!r} != new head {sys.argv[3]!r}"); raise SystemExit
+    print("unreadable body (not JSON)"); raise SystemExit
+if not isinstance(body, dict):
+    print(f"malformed body (JSON {type(body).__name__}, not an object)"); raise SystemExit
+status = body.get("status")
+if status != "ready":
+    print(f"status={status!r}"); raise SystemExit
+release = body.get("release")
+if release != sys.argv[2]:
+    print(f"release {release!r} != prepared {sys.argv[2]!r}"); raise SystemExit
+head = body.get("schema_revision")
+if sys.argv[3] and head != sys.argv[3]:
+    print(f"schema_revision {head!r} != new head {sys.argv[3]!r}"); raise SystemExit
 print("ok")
 PY
 }
@@ -612,10 +697,20 @@ cmd_status() {
     load_host_env
     local port="${ROLERADAR_WEB_PORT:-8000}"
     echo "== launchd =="
-    if [ -n "$LAUNCHCTL_BIN" ] && job_loaded; then
-        run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL" || true
+    if [ -n "$LAUNCHCTL_BIN" ]; then
+        case "$(job_state)" in
+            loaded)
+                run_with_timeout 30 "$LAUNCHCTL_BIN" list "$LABEL" || true
+                ;;
+            unloaded)
+                echo "status: $LABEL is not registered (run 'ops/host.sh install' to register disarmed)"
+                ;;
+            unknown)
+                echo "status: launchd state for $LABEL is UNKNOWN (launchctl list exited nonzero, not 113) — not treated as unloaded"
+                ;;
+        esac
     else
-        echo "status: $LABEL is not registered (run 'ops/host.sh install' to register disarmed)"
+        echo "status: launchctl unavailable"
     fi
     if [ -f "$PLIST" ]; then
         local ral ka
@@ -626,6 +721,11 @@ cmd_status() {
             ka="$(grep -A1 '<key>KeepAlive</key>' "$PLIST" | tail -1 | sed -e 's/.*<\(true\|false\)\/>.*/\1/')"
         fi
         echo "status: rendered plist RunAtLoad=$ral KeepAlive=$ka (armed only after explicit start)"
+        if plist_is_disarmed "$PLIST"; then
+            echo "status: persisted plist verified DISARMED (RunAtLoad=false AND KeepAlive=false)"
+        else
+            echo "status: persisted plist NOT verified disarmed (need RunAtLoad=false AND KeepAlive=false exactly)"
+        fi
     fi
     echo "== listener =="
     if port_listening "$port"; then
@@ -714,7 +814,12 @@ cmd_logs() {
 # THIS invocation (including its uv child), refuses an occupied port before
 # launching, and accepts /ready only when it is answered by the prepared
 # release itself (release id + schema head) — an unrelated listener or a
-# competing process is left untouched and fails the update.
+# competing process is left untouched and fails the update. After start, the
+# managed release is verified by a real bounded /ready 200 (release + schema
+# head) from the LIVE listener rooted at the PID launchd reports for the
+# service label — never from web.pid/web.release records, which can outlive a
+# listener (e.g. after sleep); the update fails closed when the listener
+# identity cannot be determined.
 # ---------------------------------------------------------------------------
 cmd_update() {
     local new_release="" allow_serve_off=0 allow_no_backup=0 resume_scheduler=0
@@ -756,27 +861,21 @@ cmd_update() {
         exit 1
     }
     die_post() {
-        # If the LaunchAgent was already (re)started by this update, the managed
-        # job must actually be stopped — not just re-rendered disarmed — before
-        # reporting the failure state (Codex review finding).
-        if [ "${STARTED:-0}" -eq 1 ]; then
-            stop_managed_web_job
-            echo "update: managed web job stopped (bootout + drain) and disarmed" >&2
-        fi
-        # Failures after quiescence must leave serving and acquisition
-        # disarmed — re-render the disarmed plist and verify it.
-        if [ -f "$TEMPLATE" ]; then
-            render_plist disarmed "$PLIST" 2>/dev/null || true
-        fi
-        if [ -f "$PLIST" ] && grep -q '<key>RunAtLoad</key>' "$PLIST" \
-            && grep -A1 '<key>RunAtLoad</key>' "$PLIST" | grep -q '<true/>'; then
-            echo "update: WARNING — rendered plist still armed; disarm it manually before any start" >&2
+        local serving="serving and acquisition are left STOPPED and disarmed"
+        if [ "$STARTED" -eq 1 ]; then
+            if ! stop_managed_web >&2; then
+                serving="managed web shutdown or disarm could not be verified; check ops/host.sh status"
+            fi
+        elif [ "$QUIESCED" -ne 1 ]; then
+            serving="web shutdown could not be verified; check ops/host.sh status"
+        elif ! plist_is_disarmed "$PLIST"; then
+            serving="the web plist could not be verified disarmed"
         fi
         echo "update: FAILED after quiescence — $*" >&2
         if [ "$MIGRATED" -eq 1 ]; then
-            echo "update: serving and acquisition are left STOPPED and disarmed; NOTE: migrations were already applied (schema now at ${after_head:-unknown}) — the database is NOT untouched" >&2
+            echo "update: $serving. Migrations were already applied (schema now at ${after_head:-unknown})." >&2
         else
-            echo "update: serving and acquisition are left STOPPED and disarmed; the database was not modified by this run" >&2
+            echo "update: $serving. The database was not modified by this run." >&2
         fi
         exit 1
     }
@@ -842,27 +941,35 @@ PY
 
     step "quiesce: both jobs disarmed and no manual writers"
     "$REPO_DIR/ops/scheduler.sh" ensure-stopped || die_pre "scheduler not quiescent (run ops/scheduler.sh stop)"
-    if job_loaded; then
+    local jst
+    jst="$(job_state)"
+    if [ "$jst" != "unloaded" ]; then
         # Verify the bootout actually succeeded — never ignore the result.
         if ! run_with_timeout 30 "$LAUNCHCTL_BIN" bootout "$UID_DOMAIN/$LABEL" >/dev/null 2>&1; then
             die_pre "bootout of the web job FAILED — its state is unknown; nothing else was changed by this run"
         fi
-        if job_loaded; then
-            die_pre "web job $LABEL is still loaded after bootout; refusing to continue"
+        jst="$(job_state)"
+        if [ "$jst" != "unloaded" ]; then
+            die_pre "web job $LABEL is still loaded or its state is unknown after bootout (launchctl list: $jst); refusing to continue"
         fi
     fi
     render_plist disarmed "$PLIST" 2>/dev/null || true
-    if [ -f "$PLIST" ] && grep -A1 '<key>RunAtLoad</key>' "$PLIST" | grep -q '<true/>'; then
-        die_pre "could not re-render the web plist disarmed; refusing to continue with a restart condition active"
+    # Verify the plist is truly disarmed by checking BOTH keys with plistlib
+    # (Codex review finding 3: check both plist keys in quiescence).
+    if ! plist_is_disarmed "$PLIST"; then
+        die_pre "could not re-render the web plist disarmed; refusing to continue with a restart condition active (both RunAtLoad and KeepAlive must be off)"
     fi
-    QUIESCED=1
     local i pids grace="${ROLERADAR_STOP_GRACE_SECONDS:-30}"
     for i in $(seq 1 "$grace"); do
         pids="$(web_pids)"
-        [ -z "$pids" ] && break
+        if [ -z "$pids" ] && ! port_listening "$port"; then break; fi
         sleep 1
     done
-    [ -z "$pids" ] || die_post "web server still draining (pids: $pids)"
+    pids="$(web_pids)"
+    if [ -n "$pids" ] || port_listening "$port"; then
+        die_post "web server still draining (record pids: ${pids:-none}; port $port listener pids: $(listener_pids "$port" | tr '\n' ' '))"
+    fi
+    QUIESCED=1
     if pgrep -f "roleradar (ingest|schedule|retention|matches|reconcile|serve)" >/dev/null 2>&1; then
         die_post "a manual roleradar writer/server process is running (pids: $(pgrep -f 'roleradar (ingest|schedule|retention|matches|reconcile|serve)' | tr '\n' ' '))"
     fi
@@ -1019,27 +1126,66 @@ PY
     echo "/ready answered 200 from the prepared release $expected_release (schema $new_head); probe tree stopped"
 
     step "start ONE prepared release via the LaunchAgent"
-    cmd_start
+    # STARTED is set BEFORE the call: if cmd_start partially bootstrapped and
+    # then failed, die_post still stops the managed job through the shared
+    # verified stop (never a direct PID signal).
     STARTED=1
+    cmd_start || die_post "the managed web job could not be armed/started (see the start report above)"
 
     step "verify the prepared release is the one serving before reporting success"
-    local verified=0 st rel
+    # Records (web.status / web.release / web.pid) can outlive a listener —
+    # e.g. after sleep — so readiness is NOT accepted from records. Require a
+    # real bounded /ready HTTP 200 with the expected release AND schema head,
+    # answered by the LIVE listener whose ancestry is rooted at the PID
+    # launchd reports for THIS service label. Ownership is checked before AND
+    # after probing; fail closed when the listener identity cannot be
+    # determined; an unrelated listener is never signalled.
+    local verified=0 st code verdict root_pid ours
+    body_file="$(mktemp "${TMPDIR:-/tmp}/roleradar-ready.XXXXXX")"
     for i in $(seq 1 "$verify_secs"); do
         st="$(cat "$STATUS_FILE" 2>/dev/null || true)"
-        rel="$(cat "$STATE_DIR/web.release" 2>/dev/null || true)"
         case "$st" in
-            blocked:*) die_post "web job blocked after update: $st" ;;
-            running*)
-                if [ "$rel" = "$expected_release" ] && [ -n "$(web_pids)" ]; then
-                    verified=1
-                fi
+            blocked:*)
+                rm -f "$body_file"
+                die_post "web job blocked after update: $st"
                 ;;
         esac
-        [ "$verified" -eq 1 ] && break
+        if port_listening "$port"; then
+            root_pid="$(launchctl_label_pid)" || root_pid=""
+            ours="$(listener_pids "$port" | sort -u)"
+            if [ -z "$root_pid" ] || ! [[ "$ours" =~ ^[1-9][0-9]*$ ]] || ! pid_is_own_tree "$ours" "$root_pid"; then
+                rm -f "$body_file"
+                die_post "listener on port $port cannot be attributed to the managed web job (launchd PID: ${root_pid:-unknown}; listener PIDs: ${ours:-unknown})"
+            fi
+
+            code="$(probe_ready_local "http://127.0.0.1:$port/ready" "$body_file")"
+            if [ "$root_pid" != "$(launchctl_label_pid || true)" ] ||
+                [ "$ours" != "$(listener_pids "$port" | sort -u)" ] ||
+                ! pid_is_own_tree "$ours" "$root_pid"; then
+                rm -f "$body_file"
+                die_post "managed listener changed during readiness verification"
+            fi
+            if [ "$code" = "200" ]; then
+                verdict="$(parse_ready_body "$body_file" "$expected_release" "$new_head")" \
+                    || verdict="unreadable body"
+                if [ "$verdict" = "ok" ]; then
+                    verified=1
+                    break
+                fi
+                case "$verdict" in
+                    *release\ *|*schema_revision\ *)
+                        rm -f "$body_file"
+                        die_post "/ready answered 200 by the managed listener but with the wrong identity: $verdict"
+                        ;;
+                esac
+                # malformed body or status != ready: not attributable yet — keep polling
+            fi
+        fi
         sleep 1
     done
-    [ "$verified" -eq 1 ] || die_post "the managed web process did not report running release '$expected_release' within ${verify_secs}s (status: $(cat "$STATUS_FILE" 2>/dev/null || echo none))"
-    echo "verified: managed web process (pid $(web_pids | tr '\n' ' ')) serves release $expected_release"
+    rm -f "$body_file"
+    [ "$verified" -eq 1 ] || die_post "the managed web job did not answer /ready 200 from its own listener on 127.0.0.1:$port (release '$expected_release', schema '$new_head') within ${verify_secs}s (status: $(cat "$STATUS_FILE" 2>/dev/null || echo none); launchctl pid: $(launchctl_label_pid 2>/dev/null || echo unknown))"
+    echo "verified: managed listener (pid $ours) on 127.0.0.1:$port — rooted at launchd job pid ${root_pid:-unknown} — answers /ready 200 release=$expected_release schema=$new_head"
 
     step "confirm (optional authorized HTTPS probe)"
     if [ "${ROLERADAR_PROBE_HTTPS:-0}" = "1" ]; then
@@ -1057,9 +1203,12 @@ PY
     echo "update: complete — release $expected_release serving, schema $new_head, scheduler $([ "$resume_scheduler" -eq 1 ] && echo resumed || echo 'still stopped')"
 }
 
+# Dispatch only when executed (not sourced): tests source this file to unit
+# test job_state / launchctl_label_pid / plist_is_disarmed against stubs.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
     install) cmd_install ;;
-    start) cmd_start ;;
+    start) cmd_start || exit 1 ;;
     stop) cmd_stop ;;
     status) cmd_status ;;
     update) shift; cmd_update "$@" ;;
@@ -1070,3 +1219,4 @@ case "${1:-}" in
         exit 2
         ;;
 esac
+fi

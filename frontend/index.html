@@ -1,13 +1,66 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-appearance="system">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f6f5f1" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="roleradar-release" content="{{ROLERADAR_RELEASE}}" />
+    <meta name="roleradar-deployment" content="{{ROLERADAR_DEPLOYMENT}}" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>RoleRadar — private job search</title>
+    <script>
+      let appearance = "system";
+      try {
+        const saved = localStorage.getItem("roleradar:appearance");
+        if (saved === "light" || saved === "dark") appearance = saved;
+      } catch {}
+      const dark = appearance === "dark" ||
+        (appearance === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.appearance = appearance;
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      document.querySelector('meta[name="theme-color"]').content = dark ? "#12161b" : "#f6f5f1";
+
+      if (document.querySelector('meta[name="roleradar-deployment"]').content === "tailscale-serve") {
+        const url = new URL(location.href);
+        if (url.searchParams.has("q")) {
+          url.searchParams.delete("q");
+          history.replaceState(null, "", url);
+        }
+      }
+
+      addEventListener("error", (event) => {
+        const asset = event.target;
+        const url = asset instanceof HTMLScriptElement ? asset.src :
+          asset instanceof HTMLLinkElement && asset.rel === "stylesheet" ? asset.href : "";
+        if (!url || !new URL(url, location.href).pathname.startsWith("/assets/")) return;
+        const showRecovery = () => {
+          document.getElementById("root").hidden = true;
+          document.getElementById("asset-error").hidden = false;
+        };
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", showRecovery, { once: true });
+        } else {
+          showRecovery();
+        }
+      }, true);
+    </script>
+    <style>
+      html { background: light-dark(#f6f5f1, #12161b); }
+      #asset-error { margin: 40px auto; max-width: 440px; padding: 20px; font-family: system-ui; }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <main id="asset-error" hidden>
+      <h1>RoleRadar</h1>
+      <p>The app files could not load. Check that the Mac is awake and Tailscale is connected.</p>
+      <button type="button" class="tab" onclick="location.reload()">Reload RoleRadar</button>
+    </main>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

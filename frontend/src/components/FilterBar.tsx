@@ -175,6 +175,7 @@ export function FilterBar({
         maxLength={MAX_Q_LENGTH}
         onChange={(e) => onQInput(e.target.value)}
         aria-label="Search text"
+        autoComplete="off"
       />
       <details className="filters-more">
         <summary aria-label={`Filters${activeCount ? `, ${activeCount} active` : ""}`}>

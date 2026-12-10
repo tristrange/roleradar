@@ -1,19 +1,19 @@
-import { useCallback, useRef, useState } from "react";
-import { ApiError, postReviewUndo, putDecisionRestore, putVacancyDecision } from "./api";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { ApiError, isUnavailable, postReviewUndo, putDecisionRestore, putVacancyDecision } from "./api";
 import type { ReviewActionResult } from "./types";
 
 /**
  * M07A review actions (ADR 0008), shared by the discovery rows, the detail
  * dialog and the Review view.
  *
- * - Local pending actions are SERIALIZED (a promise chain): repeat clicks are
+ * - Only one review request can be in flight: repeat clicks are
  *   disabled while one is in flight.
  * - One undo receipt is kept in component state for the current page session
  *   only — never in the URL, browser history or browser storage — and Undo
  *   stays reachable while moving between retained views.
  * - Committed changes are announced through `announce` (aria-live) WITHOUT
  *   moving focus; `bump()` lets the views refetch list/detail/counts after a
- *   commit or undo. Responses superseded by a later mutation are ignored.
+ *   commit or undo. Callbacks from a discarded view are ignored.
  */
 export type ReviewAction =
   | { kind: "vacancy"; id: number; state: "saved" | "dismissed" | "unreviewed"; basis: string }
@@ -41,45 +41,71 @@ const STATE_LABEL: Record<string, string> = {
   unreviewed: "Restored (decision cleared)",
 };
 
+let pendingWrite: Promise<void> | null = null;
+let uncertain = false;
+
+export function pendingReviewWrite(): Promise<void> | null {
+  return pendingWrite;
+}
+
+export function getWriteUncertainty(): boolean {
+  return uncertain;
+}
+
+export function clearWriteUncertainty(): void {
+  uncertain = false;
+}
+
+function trackWrite(request: Promise<ReviewActionResult>): Promise<ReviewActionResult> {
+  const settlement = request.then(
+    () => {},
+    (error: unknown) => { uncertain ||= isUnavailable(error); },
+  );
+  pendingWrite = settlement;
+  void settlement.then(() => {
+    pendingWrite = null;
+  });
+  return request;
+}
+
 export function useReviewActions(bump: () => void): ReviewFx {
   const [pending, setPending] = useState(false);
   const [undo, setUndo] = useState<{ receipt: string; label: string } | null>(null);
   const [announce, setAnnounce] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // Serialize local pending actions; a newer mutation supersedes an older
-  // in-flight response (nonce guard).
-  const chain = useRef<Promise<void>>(Promise.resolve());
-  const nonce = useRef(0);
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const act = useCallback(
     (action: ReviewAction, handlers?: { onOptimistic?: () => void; label?: string }) => {
-      const myNonce = ++nonce.current;
+      if (inFlight.current || pendingWrite) return Promise.resolve(null);
+      inFlight.current = true;
       const run = async (): Promise<ReviewActionResult | null> => {
         setPending(true);
         setError(null);
         try {
           handlers?.onOptimistic?.();
-          const result =
+          const result = await trackWrite(
             action.kind === "vacancy"
-              ? await putVacancyDecision(action.id, action.state, action.basis)
-              : await putDecisionRestore(action.id, action.basis);
-          if (myNonce !== nonce.current) return result; // superseded by a later mutation
+              ? putVacancyDecision(action.id, action.state, action.basis)
+              : putDecisionRestore(action.id, action.basis),
+          );
+          if (!mounted.current) return null;
           const label =
             handlers?.label ??
             (action.kind === "vacancy" ? `vacancy #${action.id}` : `decision #${action.id}`);
-          if (result.changed && result.undo_receipt) {
+          if (result.undo_receipt) {
             setUndo({ receipt: result.undo_receipt, label: `${STATE_LABEL[result.state] ?? result.state} ${label}` });
-          } else {
-            // A no-op repeat keeps any existing receipt reachable.
-            if (!result.changed && result.undo_receipt) {
-              setUndo({ receipt: result.undo_receipt, label: `${STATE_LABEL[result.state] ?? result.state} ${label}` });
-            }
           }
           setAnnounce(`${STATE_LABEL[result.state] ?? result.state} — ${label}.`);
           bump(); // refetch list, detail and Review counts after commit
           return result;
         } catch (err) {
-          if (myNonce !== nonce.current) return null;
+          if (!mounted.current) return null;
           if (err instanceof ApiError) {
             // A known HTTP rejection is definitive: the server did not commit.
             // A 409 stale/invalid basis means the read that issued the basis is
@@ -100,34 +126,29 @@ export function useReviewActions(bump: () => void): ReviewFx {
           setAnnounce(`Review action uncertain — ${message}.`);
           return null;
         } finally {
-          if (myNonce === nonce.current) setPending(false);
+          inFlight.current = false;
+          if (mounted.current) setPending(false);
         }
       };
-      const p = chain.current.then(run, run);
-      chain.current = p.then(
-        () => undefined,
-        () => undefined,
-      );
-      return p;
+      return run();
     },
     [bump],
   );
 
   const undoNow = useCallback(async () => {
     const current = undo;
-    if (!current || pending) return;
-    const myNonce = ++nonce.current;
+    if (!current || inFlight.current || pendingWrite) return;
+    inFlight.current = true;
     setPending(true);
     setError(null);
     try {
-      const result = await postReviewUndo(current.receipt);
-      if (myNonce !== nonce.current) return;
+      await trackWrite(postReviewUndo(current.receipt));
+      if (!mounted.current) return;
       setUndo(null); // the receipt is consumed (a repeat has no further effect)
       setAnnounce(`Undone: ${current.label}.`);
       bump();
-      void result;
     } catch (err) {
-      if (myNonce !== nonce.current) return;
+      if (!mounted.current) return;
       if (err instanceof ApiError) {
         // A 409 stale receipt means identity/decision state changed after the
         // original action: refetch projections alongside clearing the receipt.
@@ -144,9 +165,10 @@ export function useReviewActions(bump: () => void): ReviewFx {
       setError("the undo could not be confirmed (network); refreshed from the server");
       setAnnounce("Undo uncertain — refreshed from the server.");
     } finally {
-      if (myNonce === nonce.current) setPending(false);
+      inFlight.current = false;
+      if (mounted.current) setPending(false);
     }
-  }, [undo, pending, bump]);
+  }, [undo, bump]);
 
   const clearError = useCallback(() => setError(null), []);
 

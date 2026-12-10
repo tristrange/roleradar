@@ -697,10 +697,10 @@ login, and — with ONE effective Docker context (`--context`, verified per
 attempt) on every command — inspection of the recorded Compose facts AND the
 ACTUAL container via `docker inspect` (image, compose project label, mounted
 volume + destination, running state, effective published port bindings:
-loopback `127.0.0.1:5432` only). A missing container is refused (never
-created or recreated); only the existing `db` service is brought up, and the
-container identity is re-verified afterwards. The wrapper never pulls images
-or initializes a volume. The configured DSN must target the expected loopback
+loopback `127.0.0.1:5432` only). For a stopped database the wrapper checks the
+configured bindings, starts the inspected container's full ID with
+`docker start`, and verifies the effective bindings against the same ID.
+Compose configuration drift cannot recreate the container during startup. The configured DSN must target the expected loopback
 database, and the connection must prove it: `current_database()` +
 `inet_server_port()` must match the expected database on port 5432 — a
 different database with the same Alembic revision cannot satisfy preflight —
@@ -738,12 +738,11 @@ ONLY the process tree created by this invocation (including its uv child),
 and accepts `/ready` only when it is answered by the prepared release itself
 (release id + schema head) — an unrelated listener or a competing process
 arriving during startup is left untouched and fails the update. After
-`start`, the managed process is verified to report the prepared release before
-success is reported or acquisition is resumed. Failures BEFORE quiescence
-abort with serving/acquisition UNCHANGED and the database untouched; failures
-AFTER quiescence leave serving and acquisition STOPPED and disarmed and never
-claim an untouched database once migrations have run. It never continues
-because a fixed delay elapsed — each step verifies its own result.
+`start`, the update checks that the listener belongs to the launchd job before
+and after requesting `/ready`. The current release and schema must both match
+before the update reports success or resumes acquisition. If startup fails,
+shutdown goes through launchd. The report distinguishes verified shutdown and
+disarming from an unknown state, and records whether migrations ran.
 
 The app answers `/ready` beside the process-only `/health`: a bounded database
 check (3 s connect + statement timeout) returning `{"status": "ready",

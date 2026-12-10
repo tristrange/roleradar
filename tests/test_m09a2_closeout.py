@@ -75,9 +75,14 @@ ADMIN_LIBPQ = "postgresql://roleradar:roleradar@127.0.0.1:5432/postgres"
 
 def _container_json(**overrides) -> str:
     cfg = {
+        "Id": "a" * 64,
+        "HostConfig": {"PortBindings": {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5432"}]}},
         "Config": {
             "Image": overrides.get("image", "postgres:17"),
-            "Labels": {"com.docker.compose.project": overrides.get("project", "roleradar")},
+            "Labels": {
+                "com.docker.compose.project": overrides.get("project", "roleradar"),
+                "com.docker.compose.service": "db",
+            },
         },
         "Mounts": overrides.get(
             "mounts",
@@ -130,7 +135,7 @@ def test_wrapper_uses_one_effective_context_and_inspects_actual_container(stubs,
     for ln in calls:
         assert "--context desktop-linux" in ln, ln
     # the actual container was inspected for identity
-    assert any(" inspect roleradar-db " in ln for ln in calls)
+    assert any(" inspect --type container roleradar-db " in ln for ln in calls)
     assert any(" context show" in ln for ln in calls)
 
 
@@ -176,7 +181,6 @@ def test_wrapper_blocks_on_non_loopback_effective_published_port(stubs, tmp_path
         env,
         ports={"5432/tcp": [{"HostIp": "0.0.0.0", "HostPort": "5432"}]},
     )
-    env["STUB_PORT"] = "0.0.0.0:5432"  # compose's view agrees — still refused
     r = run(["bash", str(OPS / "web-wrapper.sh")], env, timeout=240)
     assert r.returncode == 0
     status = _status(tmp_path)
@@ -212,8 +216,23 @@ def test_wrapper_starts_existing_stopped_container_then_verifies_identity(stubs,
     assert r.returncode == 0, r.stderr[-2000:]
     assert _status(tmp_path).startswith("running")
     docker_log = (tmp_path / "stub-state" / "docker.log").read_text()
-    assert " up -d db" in docker_log  # bringing up the EXISTING service is allowed
-    assert any(" inspect roleradar-db " in ln for ln in docker_log.splitlines())
+    assert " up -d db" not in docker_log
+    approved = "a" * 64
+    calls = docker_log.splitlines()
+    start = next(i for i, call in enumerate(calls) if call.endswith(f" start {approved}"))
+    assert any(" inspect --type container roleradar-db " in call for call in calls[:start])
+    assert any(f" inspect --type container {approved} " in call for call in calls[start + 1 :])
+    assert any(" inspect --type container roleradar-db " in ln for ln in docker_log.splitlines())
+
+
+def test_wrapper_refuses_changed_container_id_after_start(stubs, tmp_path) -> None:
+    env, _he, _c = _wrapper_env(stubs, tmp_path, 18209)
+    env["STUB_COMPOSE_STATE"] = "exited"
+    env["STUB_REPLACE_STARTED_ID"] = "1"
+    result = run(["bash", str(OPS / "web-wrapper.sh")], env)
+    assert result.returncode == 0
+    assert "approved inspected id" in _status(tmp_path)
+    assert _status(tmp_path).startswith("blocked:")
 
 
 def test_wrapper_blocks_on_effective_context_mismatch(stubs, tmp_path) -> None:
@@ -343,7 +362,8 @@ def test_update_refuses_occupied_port_before_probe_and_preserves_listener(stubs,
             timeout=300,
         )
         assert r.returncode == 1
-        assert "already listened on before launching the readiness probe" in r.stderr
+        assert "shutdown could not be verified" in r.stderr
+        assert "apply reviewed migrations" not in r.stdout
         # the unrelated listener was NOT signalled
         assert blocker.poll() is None
     finally:
@@ -469,8 +489,8 @@ def test_update_post_quiescence_failure_disarms_and_reports_migrations(stubs, tm
     r = _run_update(env, rel)
     assert r.returncode == 1
     assert "left STOPPED and disarmed" in r.stderr
-    assert "migrations were already applied" in r.stderr
-    assert "NOT untouched" in r.stderr
+    assert "migrations were already applied" in r.stderr.lower()
+    assert "schema now at" in r.stderr
     assert "database was not modified" not in r.stderr
     # the web plist stays disarmed
     plist = tmp_path / "agents" / "com.roleradar.web.plist"
@@ -591,10 +611,10 @@ def test_bootstrap_log_is_rotated_under_the_bounded_policy(stubs, tmp_path) -> N
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
 
 
-def test_wrapper_times_out_a_hung_compose_command(stubs, tmp_path) -> None:
+def test_wrapper_times_out_a_hung_docker_start(stubs, tmp_path) -> None:
     env, _he, _c = _wrapper_env(stubs, tmp_path, 18251, budget=8, retry=1)
     env["STUB_COMPOSE_STATE"] = "exited"
-    env["STUB_COMPOSE_UP_SLEEP"] = "60"  # hung `compose up`
+    env["STUB_DOCKER_START_SLEEP"] = "60"
     env["ROLERADAR_COMPOSE_UP_TIMEOUT_SECONDS"] = "2"
     started = time.time()
     r = run(["bash", str(OPS / "web-wrapper.sh")], env, timeout=240)
@@ -700,9 +720,12 @@ def test_backup_loads_host_env_before_resolving_executables(stubs, tmp_path) -> 
     assert "--context stub-context compose" in docker_log  # host-env pin honored
 
 
-def test_update_post_start_failure_stops_the_managed_job(stubs, tmp_path) -> None:
-    # The armed job really runs the wrapper, but its server exits immediately
-    # (die mode): the post-start verification cannot pass, and the failure
+@pytest.mark.parametrize("bootout_fails", [False, True])
+def test_update_rejects_running_records_without_listener_and_stops_job(
+    stubs, tmp_path, bootout_fails
+) -> None:
+    # The wrapper writes running records then runs a live sleep process rather
+    # than a listening server. Post-start verification cannot pass, and failure
     # must STOP the managed job (bootout + drain), not just rewrite the plist.
     port = 18260
     env, _he = _update_env(
@@ -712,25 +735,31 @@ def test_update_post_start_failure_stops_the_managed_job(stubs, tmp_path) -> Non
         env_extra={
             "STUB_UV_INTERCEPT_SERVE": "0",  # probe runs a REAL server
             "STUB_LAUNCHCTL_RUN_WEB": "1",
-            "STUB_WRAPPER_UV_SERVE_MODE": "die",
+            "STUB_WRAPPER_UV_SERVE_MODE": "stay",
             "ROLERADAR_UPDATE_VERIFY_SECONDS": "5",
         },
     )
     rel = _fake_release(tmp_path)
-    r = _run_update(env, rel)
-    assert r.returncode == 1
-    assert "did not report running release" in r.stderr
-    assert "managed web job stopped" in r.stderr
-    assert "left STOPPED and disarmed" in r.stderr
-    # the managed job was actually booted out (not only re-rendered disarmed)
-    launchctl_log = (tmp_path / "stub-state" / "launchctl.log").read_text()
-    assert "bootout" in launchctl_log
-    plist = tmp_path / "agents" / "com.roleradar.web.plist"
-    assert plist.exists() and "<false/>" in plist.read_text()
-    assert "SuccessfulExit" not in plist.read_text()
-    # the wrapper process started by the job is gone
-    pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
-    if pid_file.exists():
-        pid = int(pid_file.read_text().strip())
-        with pytest.raises(ProcessLookupError):
+    if bootout_fails:
+        env["STUB_FAIL_BOOTOUT_AFTER_WEB_START"] = "1"
+    try:
+        r = _run_update(env, rel)
+        assert r.returncode == 1
+        assert "did not answer /ready 200" in r.stderr
+        assert "bootout" in (tmp_path / "stub-state" / "launchctl.log").read_text()
+        plist = tmp_path / "agents" / "com.roleradar.web.plist"
+        assert "<false/>" in plist.read_text() and "SuccessfulExit" not in plist.read_text()
+        pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
+        if bootout_fails:
+            assert "shutdown or disarm could not be verified" in r.stderr
+            assert "stopped and disarmed" not in r.stdout + r.stderr
+            pid = int(pid_file.read_text().strip())
             os.kill(pid, 0)
+            assert (tmp_path / "state" / "web.pid").exists()
+        else:
+            assert "stopped and disarmed" in r.stderr
+            assert not pid_file.exists()
+    finally:
+        pid_file = tmp_path / "stub-state" / "web-wrapper.pid"
+        if pid_file.exists():
+            subprocess.run(["kill", "-TERM", pid_file.read_text().strip()], capture_output=True)

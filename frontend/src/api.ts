@@ -27,45 +27,88 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(path, {
-    ...init,
-    headers: { Accept: "application/json", ...(init?.headers ?? {}) },
-    // Live lookup responses must never be cached by the browser.
-    cache: "no-store",
-  });
-  if (!resp.ok) {
-    let detail = `${resp.status} ${resp.statusText}`;
-    try {
-      const body: unknown = await resp.json();
-      if (body && typeof body === "object" && "detail" in body) {
-        const d = (body as { detail: unknown }).detail;
-        if (typeof d === "string") detail = d;
-        else if (d && typeof d === "object" && "message" in d) {
-          // Structured error (e.g. the 409 not-in-discovery-feed state): show
-          // the message and the retained-inspection note readably.
-          const o = d as { message?: unknown; inspect_note?: unknown };
-          detail = [o.message, o.inspect_note].filter((v) => typeof v === "string").join(" ");
-        } else {
-          detail = JSON.stringify(d);
-        }
-      }
-    } catch {
-      // keep the status-line detail
-    }
-    throw new ApiError(resp.status, detail);
-  }
-  return (await resp.json()) as T;
+let generation = 0;
+export const apiAvailability = new EventTarget();
+
+export function invalidateApiRequests(): void {
+  generation += 1;
 }
 
-async function getJson<T>(path: string): Promise<T> {
+export function isUnavailable(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  // The writer refused the action while reads remain available.
+  if (error.status === 503 && error.code === "writer_busy") return false;
+  return error.status >= 500 || error.status === 401 || error.status === 403;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
+  const started = generation;
+  const timeout = AbortSignal.timeout(
+    path === "/live/search" || path === "/live/lookup" ? 45_000 : 6_000,
+  );
+  try {
+    const resp = await fetch(path, {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+      // WebKit can send Origin: null for explicit same-origin mode with no-referrer.
+      redirect: "error",
+      cache: "no-store",
+    });
+    if (!resp.ok) {
+      let detail = `${resp.status} ${resp.statusText}`;
+      let code: string | undefined;
+      try {
+        const body: unknown = await resp.json();
+        if (body && typeof body === "object" && "detail" in body) {
+          const d: unknown = body.detail;
+          if (d && typeof d === "object" && "error" in d && typeof d.error === "string") {
+            code = d.error;
+          }
+          if (typeof d === "string") detail = d;
+          else if (d && typeof d === "object" && "message" in d) {
+            const note = "inspect_note" in d ? d.inspect_note : null;
+            detail = [d.message, note].filter((v) => typeof v === "string").join(" ");
+          } else {
+            detail = JSON.stringify(d);
+          }
+        }
+      } catch {
+        // Keep the HTTP status when the error has no usable JSON body.
+      }
+      throw new ApiError(resp.status, detail, code);
+    }
+    return (await resp.json()) as T;
+  } catch (error) {
+    if (reportFailure && started === generation && isUnavailable(error)) {
+      apiAvailability.dispatchEvent(new Event("unavailable"));
+    }
+    throw error;
+  }
+}
+
+function getJson<T>(path: string): Promise<T> {
   return requestJson<T>(path);
+}
+
+export async function fetchReady(signal: AbortSignal): Promise<string> {
+  const body: unknown = await requestJson("/ready", { signal }, false);
+  if (!body || typeof body !== "object" || !("status" in body) || body.status !== "ready" ||
+      !("release" in body) || typeof body.release !== "string" || !body.release) {
+    throw new Error("RoleRadar did not report readiness");
+  }
+  return body.release;
+}
+
+export async function readReviewAfterInterruption(signal: AbortSignal): Promise<void> {
+  await requestJson<ReviewList>("/review?tab=saved&limit=1&offset=0", { signal }, false);
 }
 
 export interface JobsQuery {

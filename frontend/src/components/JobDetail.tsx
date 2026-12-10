@@ -290,6 +290,14 @@ export function JobDetail({
             ✕
           </button>
         </header>
+        {reviewFx?.error && (
+          <p className="filter-note" role="alert">
+            {reviewFx.error}{" "}
+            <button type="button" className="tab" onClick={reviewFx.clearError}>
+              Dismiss
+            </button>
+          </p>
+        )}
         {loading && <Loading label="Loading vacancy…" />}
         {error && (
           <>
@@ -359,14 +367,6 @@ export function JobDetail({
                       Undo
                     </button>
                   </div>
-                )}
-                {reviewFx.error && (
-                  <p className="filter-note" role="alert">
-                    {reviewFx.error}{" "}
-                    <button type="button" className="tab" onClick={reviewFx.clearError}>
-                      Dismiss
-                    </button>
-                  </p>
                 )}
               </section>
             )}

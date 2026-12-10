@@ -19,6 +19,10 @@ import type {
   WorkMode,
 } from "./types";
 
+export interface AppProps {
+  isPrivate?: boolean;
+}
+
 const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
   { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
   {
@@ -89,7 +93,7 @@ function parseOrder(raw: string | null, dest: Destination, browsePref: Order | n
   return browsePref ?? "newest";
 }
 
-export default function App() {
+export default function App({ isPrivate = false }: AppProps = {}) {
   const [params, update, replace, navNonce] = useQueryState();
   const [appearance, setAppearance] = useAppearance();
   const [browsePref, setBrowsePref, resetBrowsePref] = useBrowseOrder();
@@ -100,9 +104,24 @@ export default function App() {
   const [reviewNonce, setReviewNonce] = useState(0);
   const reviewFx = useReviewActions(() => setReviewNonce((n) => n + 1));
 
+  const [privateQuery, setPrivateQuery] = useState("");
+  const changeQuery = (apply: typeof update, changes: Record<string, string | null>) => {
+    if (!isPrivate || !("q" in changes)) {
+      apply(changes);
+      return;
+    }
+    const { q, ...structured } = changes;
+    setPrivateQuery(q ?? "");
+    if (Object.entries(structured).some(([key, value]) => (params.get(key) ?? "") !== (value ?? ""))) {
+      apply(structured);
+    }
+  };
+  const wrappedUpdate: typeof update = (changes) => changeQuery(update, changes);
+  const wrappedReplace: typeof replace = (changes) => changeQuery(replace, changes);
+
   const dest = parseDest(params.get("dest"));
   const view = parseView(params.get("view"), dest);
-  const q = params.get("q") ?? "";
+  const q = isPrivate ? privateQuery : params.get("q") ?? "";
   const source = params.get("source") ?? "";
   const modeParam = params.get("mode") ?? "";
   const mode: WorkMode | "" = ["remote", "hybrid", "onsite", "unknown"].includes(modeParam)
@@ -151,7 +170,7 @@ export default function App() {
       d === "browse" ? { dest: null } : { dest: d };
     if (d === "live" || d === "ops") updates.job = null;
     updates.page = null;
-    update(updates);
+    wrappedUpdate(updates);
   };
 
   // M05C: changing the saved Browse preference can change the EFFECTIVE order
@@ -160,13 +179,13 @@ export default function App() {
   // in Browse, and For You / Live never read the preference.
   const handleSetBrowsePref = (o: Order) => {
     setBrowsePref(o);
-    if (dest === "browse" && !params.has("order") && o !== order) update({ page: null, job: null });
+    if (dest === "browse" && !params.has("order") && o !== order) wrappedUpdate({ page: null, job: null });
   };
   const handleResetBrowsePref = () => {
     const orderCameFromPref =
       dest === "browse" && !params.has("order") && browsePref !== null && order === browsePref;
     resetBrowsePref();
-    if (orderCameFromPref) update({ page: null, job: null });
+    if (orderCameFromPref) wrappedUpdate({ page: null, job: null });
   };
 
   const discoveryOpen = dest === "browse" || dest === "foryou";
@@ -230,8 +249,8 @@ export default function App() {
           browsePref={browsePref}
           onSetBrowsePref={handleSetBrowsePref}
           onResetBrowsePref={handleResetBrowsePref}
-          update={update}
-          replace={replace}
+          update={wrappedUpdate}
+          replace={wrappedReplace}
           navNonce={navNonce}
           resultsHeadingRef={resultsHeadingRef}
           reviewFx={reviewFx}
@@ -242,8 +261,8 @@ export default function App() {
         <ReviewView
           tab={reviewTab}
           page={page}
-          update={update}
-          replace={replace}
+          update={wrappedUpdate}
+          replace={wrappedReplace}
           reviewFx={reviewFx}
           reviewNonce={reviewNonce}
           resultsHeadingRef={resultsHeadingRef}
@@ -251,7 +270,7 @@ export default function App() {
       )}
       {dest === "live" && <LiveView params={params} />}
       {dest === "ops" && (
-        <OperationsView onInspectRetained={() => update({ dest: null, inspect: "1", page: null, job: null })} />
+        <OperationsView onInspectRetained={() => wrappedUpdate({ dest: null, inspect: "1", page: null, job: null })} />
       )}
 
       <footer className="footer">
@@ -295,8 +314,8 @@ export default function App() {
         <JobDetail
           jobId={jobId}
           state={detail}
-          onClose={() => update({ job: null })}
-          onInspect={() => update({ inspect: "1" })}
+          onClose={() => wrappedUpdate({ job: null })}
+          onInspect={() => wrappedUpdate({ inspect: "1" })}
           fallbackFocus={resultsHeadingRef}
           reviewFx={reviewFx}
         />
