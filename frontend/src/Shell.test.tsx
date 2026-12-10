@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Shell } from "./Shell";
+import { putVacancyDecision } from "./api";
 
 vi.mock("./App", () => ({ default: () => <p>Synthetic protected vacancy</p> }));
 
@@ -76,4 +77,29 @@ it("scrubs legacy private queries and keeps the old build concealed after a rele
   expect(window.location.search).toBe("?view=local");
   expect(screen.queryByText(vacancy)).toBeNull();
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/ready"]);
+});
+
+it("keeps the active view on writer contention and conceals it on a service outage", async () => {
+  const message = "another catalog writer holds the database lock; retry shortly";
+  fetchMock.mockResolvedValueOnce(ready());
+  render(<Shell />);
+  await screen.findByText(vacancy);
+
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ detail: { error: "writer_busy", message } }, { status: 503 }),
+  );
+  await act(async () => {
+    await expect(putVacancyDecision(1, "saved", "synthetic-basis")).rejects.toThrow(message);
+  });
+  expect(screen.getByText(vacancy)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await act(async () => {
+    await expect(putVacancyDecision(1, "saved", "synthetic-basis")).rejects.toMatchObject({
+      status: 503,
+    });
+  });
+  expect(screen.queryByText(vacancy)).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 });

@@ -27,6 +27,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -41,8 +42,10 @@ export function invalidateApiRequests(): void {
 }
 
 export function isUnavailable(error: unknown): boolean {
-  return !(error instanceof ApiError) || error.status >= 500 ||
-    error.status === 401 || error.status === 403;
+  if (!(error instanceof ApiError)) return true;
+  // The writer refused the action while reads remain available.
+  if (error.status === 503 && error.code === "writer_busy") return false;
+  return error.status >= 500 || error.status === 401 || error.status === 403;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
@@ -61,10 +64,14 @@ async function requestJson<T>(path: string, init?: RequestInit, reportFailure = 
     });
     if (!resp.ok) {
       let detail = `${resp.status} ${resp.statusText}`;
+      let code: string | undefined;
       try {
         const body: unknown = await resp.json();
         if (body && typeof body === "object" && "detail" in body) {
           const d: unknown = body.detail;
+          if (d && typeof d === "object" && "error" in d && typeof d.error === "string") {
+            code = d.error;
+          }
           if (typeof d === "string") detail = d;
           else if (d && typeof d === "object" && "message" in d) {
             const note = "inspect_note" in d ? d.inspect_note : null;
@@ -76,7 +83,7 @@ async function requestJson<T>(path: string, init?: RequestInit, reportFailure = 
       } catch {
         // Keep the HTTP status when the error has no usable JSON body.
       }
-      throw new ApiError(resp.status, detail);
+      throw new ApiError(resp.status, detail, code);
     }
     return (await resp.json()) as T;
   } catch (error) {
