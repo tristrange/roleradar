@@ -8,17 +8,13 @@ import type { ReviewFx } from "./reviewActions";
 import type { Job, Occurrence, ReviewList } from "./types";
 
 /**
- * M09 retained-row attribution regression (synthetic fixtures only, example
- * domains): retained rows link each distinct source name to a provider-correct
- * target — the occurrence's original listing URL when a safe one is recorded,
- * otherwise the source site URL — and never link unsafe URLs. Content-free
- * reference rows stay without any link. Apply URLs and row click behaviour are
- * untouched (covered by the existing App/Review suites).
+ * M09 attribution with synthetic job records. Source links must lead to the
+ * provider even when the retained listing URL points to an employer.
  */
 
 function occurrence(partial: Partial<Occurrence> & { external_id: string }): Occurrence {
   return {
-    source: { key: "remoteok", name: "Remote OK", url: "https://remoteok.example" },
+    source: { key: "remoteok", name: "Remote OK", url: "https://remoteok.com" },
     title: "Backend Engineer",
     employer_label: "Example ApS",
     location_text: "Worldwide",
@@ -94,39 +90,62 @@ describe("M09 linked source credit on retained rows", () => {
       occurrences: [
         occurrence({
           external_id: "ro-1",
-          listing_url: "https://remoteok.example/jobs/abc123",
+          listing_url: "https://remoteok.com/jobs/abc123",
           apply_url: "https://apply.example.com/abc123",
         }),
       ],
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
     const link = screen.getByRole("link", { name: "Remote OK" });
-    expect(link).toHaveAttribute("href", "https://remoteok.example/jobs/abc123");
+    expect(link).toHaveAttribute("href", "https://remoteok.com/jobs/abc123");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
     // The apply URL is not leaked into the row's source credit.
     expect(link).not.toHaveAttribute("href", "https://apply.example.com/abc123");
   });
 
-  it("falls back to the source site URL when no listing URL is recorded", () => {
-    const j = job({ id: 2, occurrences: [occurrence({ external_id: "ro-2", listing_url: null })] });
+  it("links to Remote OK when an old row has no listing URL or configured source site", () => {
+    const j = job({
+      id: 2,
+      occurrences: [occurrence({
+        external_id: "ro-2",
+        source: { key: "remoteok", name: "Remote OK", url: "" },
+      })],
+    });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
     expect(screen.getByRole("link", { name: "Remote OK" })).toHaveAttribute(
       "href",
-      "https://remoteok.example",
+      "https://remoteok.com",
     );
   });
 
-  it("dedups repeated occurrences of one source into a single credit link", () => {
+  it("uses a later provider listing in the single credit for a repeated source", () => {
     const j = job({
       id: 3,
       occurrences: [
-        occurrence({ external_id: "ro-3a", listing_url: "https://remoteok.example/jobs/aaa" }),
-        occurrence({ external_id: "ro-3b", listing_url: "https://remoteok.example/jobs/bbb" }),
+        occurrence({ external_id: "ro-3a", listing_url: "https://jobs.example/jobs/aaa" }),
+        occurrence({ external_id: "ro-3b", listing_url: "https://www.remoteok.com/jobs/bbb" }),
       ],
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
-    expect(screen.getAllByRole("link", { name: "Remote OK" })).toHaveLength(1);
+    const link = screen.getByRole("link", { name: "Remote OK" });
+    expect(link).toHaveAttribute("href", "https://www.remoteok.com/jobs/bbb");
+  });
+
+  it("keeps the Arbeitnow credit on Arbeitnow when a retained listing links to an employer", () => {
+    const j = job({
+      id: 6,
+      occurrences: [occurrence({
+        external_id: "arbeitnow-6",
+        source: { key: "arbeitnow", name: "Arbeitnow", url: "https://www.arbeitnow.com" },
+        listing_url: "https://jobs.example/jobs/6",
+      })],
+    });
+    render(<JobList jobs={[j]} onSelect={() => {}} />);
+    expect(screen.getByRole("link", { name: "Arbeitnow" })).toHaveAttribute(
+      "href",
+      "https://www.arbeitnow.com",
+    );
   });
 
   it("renders plain text (no anchor) when neither listing nor site URL is safe", () => {
@@ -136,19 +155,19 @@ describe("M09 linked source credit on retained rows", () => {
         occurrence({
           external_id: "ro-4",
           listing_url: "javascript:alert(1)",
-          source: { key: "remoteok", name: "Remote OK", url: "" },
+          source: { key: "archived-source", name: "Archived source", url: "" },
         }),
       ],
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
-    expect(screen.queryByRole("link", { name: "Remote OK" })).not.toBeInTheDocument();
-    expect(screen.getByText("Remote OK")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Archived source" })).not.toBeInTheDocument();
+    expect(screen.getByText("Archived source")).toBeInTheDocument();
   });
 
   it("shows the linked source credit on the detail screen header (not only in the disclosure)", () => {
     const j = job({
       id: 5,
-      occurrences: [occurrence({ external_id: "ro-5", listing_url: "https://remoteok.example/jobs/e5" })],
+      occurrences: [occurrence({ external_id: "ro-5", listing_url: "https://remoteok.com/jobs/e5" })],
     });
     render(
       <JobDetail
@@ -162,7 +181,7 @@ describe("M09 linked source credit on retained rows", () => {
     // carries the linked source credit; the occurrence card links it too.
     const header = dialog.querySelector(".detail-header") as HTMLElement;
     const link = within(header).getByRole("link", { name: "Remote OK" });
-    expect(link).toHaveAttribute("href", "https://remoteok.example/jobs/e5");
+    expect(link).toHaveAttribute("href", "https://remoteok.com/jobs/e5");
   });
 });
 
@@ -196,7 +215,7 @@ describe("M09 Review destination attribution", () => {
   it("links the source on a resolved retained row and keeps the content-free reference link-free", async () => {
     const resolved = job({
       id: 7,
-      occurrences: [occurrence({ external_id: "ro-7", listing_url: "https://remoteok.example/jobs/r7" })],
+      occurrences: [occurrence({ external_id: "ro-7", listing_url: "https://remoteok.com/jobs/r7" })],
     });
     const list: ReviewList = {
       items: [
@@ -239,7 +258,7 @@ describe("M09 Review destination attribution", () => {
     await waitFor(() => expect(screen.getByRole("link", { name: "Remote OK" })).toBeInTheDocument());
     expect(screen.getByRole("link", { name: "Remote OK" })).toHaveAttribute(
       "href",
-      "https://remoteok.example/jobs/r7",
+      "https://remoteok.com/jobs/r7",
     );
 
     // Content-free reference row: no anchor at all inside its row.

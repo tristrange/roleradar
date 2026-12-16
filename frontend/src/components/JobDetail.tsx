@@ -283,11 +283,10 @@ export function JobDetail({
             {job && (
               <div className="detail-sub">
                 {job.employer_label ?? "Unknown employer"} · {workModeLabel(job.work_mode)} ·{" "}
-                {job.location_text ?? "workplace unresolved"} ·{" "}
-                {/* M09: the linked source credit is visible on the detail
-                    screen itself (not only inside the occurrences
-                    disclosure), per provider link-back terms. */}
-                <SourceCredit occurrences={job.occurrences} />
+                {job.location_text ?? "workplace unresolved"}
+                {job.occurrences.length > 0 && (
+                  <> · <SourceCredit occurrences={job.occurrences} /></>
+                )}
               </div>
             )}
           </div>
