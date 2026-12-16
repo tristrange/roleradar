@@ -32,6 +32,16 @@ The [adoption review](milestones/04-source-adoption-review-2026-12-04.md#board-d
 
 The current Himalayas API documentation allows display in an app the operator runs under its link, expiry and redistribution rules. It requires removal on expiry and gives a `410` signal for jobs that close early. Device or backup copies still need a workable removal policy. The existing Careers Denmark and Lever approvals cover bounded interactive mode C. Keep both out of scheduling and caches. This review changes no source adoption state. [Himalayas API](https://himalayas.app/api) · [Himalayas API terms](https://himalayas.app/terms#terms-and-conditions-for-api-users) · [Careers Denmark policies](https://careersdenmark.dk/policies) · [Lever Postings API](https://github.com/Lever/postings-api#introduction)
 
+## M09 retained-row link evidence (2026-12-16)
+
+Re-verified current official provider terms for the retained-display surfaces (documentation only; no provider requests, no adoption-state changes):
+
+- **Remote OK.** The official legal page [remoteok.com/legal](https://www.remoteok.com/legal) requires a web/in-app hyperlink back to the Remote OK site on the page/app screen that uses its data, and the [FAQ (feeds/sponsorship)](https://www.remoteok.com/faq#feeds-sponsorship) calls for original posting links plus source credit. RoleRadar satisfies this on the normal retained surfaces: every Browse/For You and retained-inspection row, every Review resolved row, and the detail screen header link the source name to the occurrence's original Remote OK job URL (`listing_url`, a remoteok.com URL) when recorded, otherwise to the Remote OK site URL; the detail additionally offers the original listing and apply links per occurrence. Anchors are `target="_blank" rel="noreferrer noopener"` (followable) and only `safeUrl`-validated http(s) URLs ever become links.
+- **Himalayas.** Terms [§113 (terms and conditions for API users)](https://himalayas.app/terms#terms-and-conditions-for-api-users) require a visible source link, the unchanged original `applicationLink`, and expiry. RoleRadar's detail screen shows the linked source name in the header and per occurrence, the unchanged `applicationLink` as the apply action, and the provider expiry per occurrence and on the vacancy; rows link the source name to the canonical job URL (`guid`, a himalayas.app URL) or the site. Expiry-driven removal stays enforced (`remove_expired`).
+- **Other enabled sources** keep their recorded credit rules (Jobicy listing URL as outbound link; Arbeitnow, Remotive, We Work Remotely link-back; Freehire apply redirect kept intact) — the shared linked-source credit covers the generic link-back/credit requirement on the same screens without changing any apply URL, acquisition, retention, visibility or API shape. Content-free reference rows deliberately render no source link (no lawful content survives to attribute).
+
+No source adoption state, private data or provider content is recorded here; synthetic fixtures only.
+
 ## Milestone 01 sources
 
 ### Freehire

@@ -473,6 +473,11 @@ body {
   color: var(--muted);
 }
 
+/* M09: inline linked source credits keep the row's muted size but read as links. */
+.job-source a {
+  color: var(--accent);
+}
+
 .badge {
   display: inline-block;
   border-radius: 999px;

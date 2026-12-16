@@ -16,6 +16,7 @@ import {
 import type { Job, Occurrence } from "../types";
 import type { ReviewFx } from "../reviewActions";
 import { ReviewActions } from "./ReviewActions";
+import { SourceCredit } from "./SourceCredit";
 import { ErrorBox, Loading } from "./Status";
 
 /** Collect distinct supported action URLs across the presented occurrences.
@@ -282,7 +283,11 @@ export function JobDetail({
             {job && (
               <div className="detail-sub">
                 {job.employer_label ?? "Unknown employer"} · {workModeLabel(job.work_mode)} ·{" "}
-                {job.location_text ?? "workplace unresolved"}
+                {job.location_text ?? "workplace unresolved"} ·{" "}
+                {/* M09: the linked source credit is visible on the detail
+                    screen itself (not only inside the occurrences
+                    disclosure), per provider link-back terms. */}
+                <SourceCredit occurrences={job.occurrences} />
               </div>
             )}
           </div>
