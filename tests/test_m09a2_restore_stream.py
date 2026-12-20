@@ -106,7 +106,8 @@ esac
 exit "${STUB_UV_EXIT:-0}"
 """,
     "pgrep": """#!/usr/bin/env bash
-exit 1
+[ -n "${STUB_WRITER_COMMAND:-}" ] || exit 1
+printf '%s\n' "$STUB_WRITER_COMMAND" | grep -Eq -- "$2"
 """,
     "launchctl": """#!/usr/bin/env bash
 exit 113
@@ -348,6 +349,21 @@ def test_restore_refuses_production_target_from_dsn_query_params(tmp_path: Path)
     events = fx.events()
     assert not any(e.startswith("CREATE_DATABASE_EVENT") for e in events), events
     assert not any(e.startswith("openssl ") for e in events), events
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -m roleradar serve",
+        "python -m roleradar --config /synthetic/path.toml serve --host 127.0.0.1",
+        "uv run python -m roleradar --config=/synthetic/path.toml schedule",
+    ],
+)
+def test_restore_refuses_a_running_writer(fx: RestoreFixture, command: str) -> None:
+    result = fx.restore("rr_restore_guard", extra={"STUB_WRITER_COMMAND": command})
+    assert result.returncode == 1
+    assert "REFUSED" in result.stderr
+    assert not any(event.startswith("CREATE_DATABASE_EVENT") for event in fx.events())
 
 
 def test_restore_refuses_existing_target(fx: RestoreFixture) -> None:

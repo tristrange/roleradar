@@ -130,7 +130,9 @@ check_quiescent() {
         echo "restore: REFUSED — scheduler is not stopped" >&2
         exit 1
     fi
-    if pgrep -f "roleradar (ingest|schedule|retention|matches|reconcile|serve)" >/dev/null 2>&1; then
+    # The released entry points place --config before the subcommand.
+    local writer_pattern='(^|[[:space:]/])roleradar([[:space:]]+--config([[:space:]]+|=).+)?[[:space:]]+(ingest|schedule|retention|matches|reconcile-matches|serve)([[:space:]]|$)'
+    if pgrep -f "$writer_pattern" >/dev/null 2>&1; then
         echo "restore: REFUSED — a manual writer/server is running" >&2
         exit 1
     fi
