@@ -248,11 +248,12 @@ def test_restore_streams_decrypted_dump_with_no_plaintext_on_disk(fx: RestoreFix
         parts = call.split()
         if "-out" in parts:
             assert parts[parts.index("-out") + 1] == "/dev/null", f"decrypt wrote to a file: {call}"
-    # ordered: validate (discarded) -> CREATE -> stream-decrypt into psql
+    # Validation precedes creation. Both concurrent loading processes start afterwards.
     pos_openssl = [i for i, e in enumerate(events) if e.startswith("openssl ")]
     pos_create = [i for i, e in enumerate(events) if e.startswith("CREATE_DATABASE_EVENT")]
     pos_app = [i for i, e in enumerate(events) if e.startswith("app ")]
-    assert pos_openssl[0] < pos_create[0] < pos_openssl[1] < pos_app[0], events
+    assert pos_openssl[0] < pos_create[0] < pos_openssl[1], events
+    assert pos_create[0] < pos_app[0], events
     # the app psql received the full decrypted dump on stdin ...
     assert "STDIN_HAS_PLAINTEXT" in events, events
     assert (fx.state / "app-stdin.sql").read_text() == PLAINTEXT
