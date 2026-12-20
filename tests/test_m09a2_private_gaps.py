@@ -231,9 +231,20 @@ def test_synthetic_proxy_header_probe_passes_against_private_app(
     assert lines[-1].startswith("probe: OK")
     # the probe report never carries response bodies / content markers
     assert all("ZZSYNTH" not in line for line in lines)
-    # the one accepted write case dispatched zero provider requests (404 before
-    # dispatch) and every rejected case dispatched nothing
+    # The review request reaches validation only. The rejected live cases
+    # never reach their transport.
     assert server.requests == []
+
+
+def test_synthetic_probe_passes_when_live_routes_are_disabled(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<html>synthetic</html>")
+    app = create_app(sessionmaker(), make_sources(), static_dir=tmp_path, deployment=DEPLOYMENT)
+    client = TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000))
+
+    ok, lines = run_probe(client, origin=ORIGIN, login=OWNER)
+
+    assert ok, lines
+    assert lines[-1].startswith("probe: OK")
 
 
 def test_synthetic_probe_detects_a_broken_boundary(
