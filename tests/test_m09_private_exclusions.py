@@ -1,4 +1,4 @@
-"""M09C private read-boundary exclusions (ADR 0009 follow-up, "Source use").
+"""M09 private read-boundary exclusions (ADR 0009 follow-up, "Source use").
 
 Synthetic regression tests for the opt-in private-mode exclusion of retained
 board namespaces. All fixtures are synthetic with placeholder namespaces
@@ -31,6 +31,7 @@ derivatives while unaffected records behave normally):
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,7 @@ from roleradar.registry import BoardRef, parse_registry
 from tests.conftest import registry_mc
 from tests.m07a_helpers import NOW, obs, source_cfg
 
-try:  # base commit without M09C: the regression tests must fail, not error
+try:  # base commit without M09: the regression tests must fail, not error
     from roleradar.exclusion import PrivateExclusions
 except ImportError:  # pragma: no cover
     PrivateExclusions = None  # type: ignore[assignment]
@@ -116,7 +117,7 @@ def make_sources() -> dict[str, Any]:
 
 
 def make_exclusions() -> Any:
-    assert PrivateExclusions is not None, "M09C exclusion module missing on this base"
+    assert PrivateExclusions is not None, "M09 exclusion module missing on this base"
     return PrivateExclusions(namespaces=EXCLUDED, matching=MC)
 
 
@@ -590,6 +591,23 @@ def test_detail_direct_and_aliased_excluded_are_404(
     assert insp.status_code == 200
 
 
+def test_typed_apply_link_withholds_a_vacancy_even_without_a_board_listing_link(
+    engine: Engine, session_factory: sessionmaker, seeded
+) -> None:
+    with session_factory.begin() as session:
+        permitted = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-ok")
+        ).scalar_one()
+        permitted.apply_url = f"https://jobs.ashbyhq.com/alpha/{U1}/apply"
+
+    client = make_client(engine, session_factory, exclusions=make_exclusions())
+    detail = client.get(f"/jobs/{seeded['v_ok']}", headers=H())
+    inventory = client.get("/catalog/summary", headers=H()).json()
+
+    assert detail.status_code == 404
+    assert inventory["total_vacancies"] == 1
+
+
 def test_summary_excludes_excluded_content(
     engine: Engine, session_factory: sessionmaker, seeded
 ) -> None:
@@ -625,6 +643,44 @@ def test_ingestion_runs_and_sources_hide_excluded(
     one = client.get("/sources/ashby-alpha", headers=H())
     assert one.status_code == 404
     assert client.get("/sources/freehire", headers=H()).status_code == 200
+
+
+def test_permitted_source_health_uses_the_visible_inventory(
+    engine: Engine, session_factory: sessionmaker, seeded
+) -> None:
+    client = make_client(engine, session_factory, exclusions=make_exclusions())
+    with session_factory.begin() as session:
+        mixed = session.execute(
+            select(SourceOccurrence).where(SourceOccurrence.external_id == "fh-mix")
+        ).scalar_one()
+        mixed.last_observed_at = NOW + timedelta(hours=1)
+
+    sources = client.get("/sources", headers=H()).json()["items"]
+    one = client.get("/sources/freehire", headers=H()).json()
+    assert sources == [one]
+    assert one["occurrences"] == one["vacancies"] == 2
+    assert datetime.fromisoformat(one["newest_observed_at"]) == NOW
+
+
+def test_vacancy_page_reuses_its_exclusions_when_issuing_bases(
+    engine: Engine, session_factory: sessionmaker, seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    original = PrivateExclusions.vacancy_ids
+
+    def counted(self, session):
+        nonlocal calls
+        calls += 1
+        return original(self, session)
+
+    monkeypatch.setattr(PrivateExclusions, "vacancy_ids", counted)
+    client = make_client(engine, session_factory, exclusions=make_exclusions())
+    result = client.get("/jobs?availability=inspect", headers=H())
+
+    assert result.status_code == 200
+    assert len(result.json()["items"]) == 2
+    assert all(row["action_basis"] for row in result.json()["items"])
+    assert calls == 1
 
 
 # ---------------------------------------------------------------------------
@@ -726,6 +782,47 @@ def test_unaffected_review_contract_and_undo_outcome_unchanged(
     assert seeded["v_ok"] in {
         item["id"] for item in client.get("/jobs", headers=H()).json()["items"]
     }
+
+
+def test_reference_undo_stays_unavailable_after_its_handle_is_withheld(
+    engine: Engine, session_factory: sessionmaker, seeded
+) -> None:
+    client = make_client(engine, session_factory, exclusions=make_exclusions())
+    with session_factory.begin() as session:
+        session.execute(
+            select(VacancyDecision).where(VacancyDecision.vacancy_id == seeded["v_ok"])
+        ).scalar_one().occurrence_id = None
+    references = client.get("/review?tab=saved", headers=H()).json()["items"]
+    row = next(item for item in references if item["reference"]["vacancy_id"] == seeded["v_ok"])
+    action = client.put(
+        f"/review/decisions/{row['decision_id']}",
+        json={"state": "unreviewed", "basis": row["basis"]},
+        headers=WH(),
+    )
+    assert action.status_code == 200
+    receipt = action.json()["undo_receipt"]
+    with session_factory.begin() as session:
+        session.add(
+            VacancyClosureFact(
+                vacancy_id=seeded["v_ok"],
+                source_key=ALPHA,
+                rule="synthetic_board_closure",
+                attested_at=NOW,
+                received_at=NOW,
+                created_at=NOW,
+            )
+        )
+
+    undo = client.post("/review/undo", json={"receipt": receipt}, headers=WH())
+
+    assert undo.status_code == 409
+    with session_factory() as session:
+        assert (
+            session.execute(
+                select(VacancyDecision).where(VacancyDecision.vacancy_id == seeded["v_ok"])
+            ).scalar_one_or_none()
+            is None
+        )
 
 
 def test_undo_cannot_reattach_excluded_occurrence_reference(

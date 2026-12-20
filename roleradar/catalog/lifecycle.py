@@ -387,11 +387,15 @@ def count_recheck_due(
     source_key: str,
     now: datetime,
     settings: AvailabilitySettings,
+    *,
+    excluded_vacancies: frozenset[int] = frozenset(),
 ) -> int:
-    """How many of the source's stored occurrences are due for a status recheck."""
+    """Count due status rechecks in the applicable read population."""
     stmt = select(func.count(SourceOccurrence.id)).where(
         *recheck_due_conditions(source_key, now, settings)
     )
+    if excluded_vacancies:
+        stmt = stmt.where(SourceOccurrence.vacancy_id.not_in(excluded_vacancies))
     return int(session.execute(stmt).scalar_one())
 
 

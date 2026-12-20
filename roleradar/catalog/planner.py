@@ -318,7 +318,7 @@ def asserted_posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> frozense
     Exactly the rule resolution the planner computes (ADR 0006): the own
     namespace when registered as a board, typed upstream claims through the
     explicit decoders, and typed ATS posting URLs — never the generic
-    canonical-URL fallback on an ATS host. Used by the M09C private
+    canonical-URL fallback on an ATS host. Used by the M09 private
     read-boundary exclusion to decide whether another provider's occurrence
     resolves to an excluded board namespace.
     """

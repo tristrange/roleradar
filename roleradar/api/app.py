@@ -112,12 +112,12 @@ disabled), the scope scheme is forced to https so redirects stay on the
 configured origin, and private responses are no-store (except hashed assets),
 `Referrer-Policy: no-referrer`, and frame-blocked. Local mode is unchanged.
 
-M09C (ADR 0009 follow-up) adds the opt-in private read-boundary exclusions
+M09 (ADR 0009 follow-up) adds the opt-in private read-boundary exclusions
 (`api.private_excluded_namespaces`, validated at config load and valid only in
 `tailscale-serve` mode; deployment-specific namespaces stay out of Git). When
 set, every read/write surface omits, at one request snapshot, each vacancy
 tied to an excluded namespace — by a direct occurrence, by a typed upstream
-claim or ATS listing identity from another provider resolving to that board
+claim or ATS listing or application link from another provider resolving to that board
 (same registry machinery as the planner, ADR 0006), or by an excluded-source
 closure fact. The whole vacancy is omitted fail-closed (partial filtering
 could leak excluded contributions); unaffected records behave normally.
@@ -310,7 +310,7 @@ def create_app(
 
     # M07A: the review writer (mutations under the shared writer lock). Built
     # from the engine bound to the session factory; reads share the resolution
-    # module with the writer so both sides always agree. M09C: the writer also
+    # module with the writer so both sides always agree. M09: the writer also
     # enforces the private read-boundary exclusions on every action.
     bind = session_factory.kw.get("bind")
     writer: ReviewWriter | None = None
@@ -795,7 +795,7 @@ def create_app(
         return not is_retention_hidden(occ, current, restricted)
 
     def excluded_ids(session: Session) -> frozenset[int]:
-        """M09C (ADR 0009 follow-up): vacancy handles withheld by the private
+        """M09 (ADR 0009 follow-up): vacancy handles withheld by the private
         read-boundary exclusion at this one snapshot — an occurrence on an
         excluded namespace, a typed upstream claim / ATS listing identity from
         another provider resolving to one, or an excluded-source closure fact.
@@ -1120,7 +1120,7 @@ def create_app(
             # ordering and pagination in BOTH discoverable and inspect modes.
             # Saved and conflicted vacancies keep their usual position.
             restricted = restricted_sources(session, sources)
-            # M09C: withheld vacancies leave the feed before decisions,
+            # M09: withheld vacancies leave the feed before decisions,
             # filters, totals, ordering and pagination in BOTH modes.
             excluded = excluded_ids(session)
             review_resolutions = resolve_all(session, current, restricted, excluded=excluded)
@@ -1278,7 +1278,11 @@ def create_app(
                 personal_state = review_groups.state_of(vacancy.id) or "unreviewed"
                 action_basis = (
                     writer.issue_vacancy_basis(
-                        session, vacancy.id, current, resolutions=review_resolutions
+                        session,
+                        vacancy.id,
+                        current,
+                        resolutions=review_resolutions,
+                        excluded=excluded,
                     )
                     if writer is not None
                     else None
@@ -1313,7 +1317,7 @@ def create_app(
 
         current = now()
         with snapshot() as session:
-            # M09C: excluded-source counts are derivatives of withheld content;
+            # M09: excluded-source counts are derivatives of withheld content;
             # every counter below runs over the non-withheld population only.
             excluded = excluded_ids(session)
             excl_namespaces = exclusions.namespaces if exclusions is not None else frozenset()
@@ -1386,7 +1390,7 @@ def create_app(
             local_unresolved = 0
             for vacancy, pairs, vac_avail in projected:
                 if vacancy.id in excluded:
-                    # M09C: withheld vacancy — no availability or local counts.
+                    # M09: withheld vacancy — no availability or local counts.
                     continue
                 by_availability[vac_avail.state.value] = (
                     by_availability.get(vac_avail.state.value, 0) + 1
@@ -1510,7 +1514,7 @@ def create_app(
             # occurrence is shown, labelled with its availability.
             restricted = restricted_sources(session, sources)
             excluded = excluded_ids(session)
-            # M09C: a handle resolving to a withheld vacancy (directly or via an
+            # M09: a handle resolving to a withheld vacancy (directly or via an
             # alias) answers exactly like an unknown id — no content, no
             # resolved_from, no basis.
             if vacancy.id in excluded:
@@ -1609,7 +1613,7 @@ def create_app(
                 review_groups = group_resolutions(review_resolutions)
                 personal_state = review_groups.state_of(vacancy.id) or "unreviewed"
                 action_basis = writer.issue_vacancy_basis(
-                    session, job_id, current, resolutions=review_resolutions
+                    session, job_id, current, resolutions=review_resolutions, excluded=excluded
                 )
             return to_job(
                 vacancy,
@@ -1664,7 +1668,7 @@ def create_app(
         current = now()
         with snapshot() as session:
             restricted = restricted_sources(session, sources)
-            # M09C: withheld groups resolve as content-free EXCLUDED references
+            # M09: withheld groups resolve as content-free EXCLUDED references
             # (unlinked): rendered without catalog content and without a basis.
             excluded = excluded_ids(session)
             resolutions = resolve_all(session, current, restricted, excluded=excluded)
@@ -1689,7 +1693,9 @@ def create_app(
                         decided_at=sorted(t for times in by_state.values() for t in times),
                     )
                 basis = (
-                    writer.issue_vacancy_basis(session, vid, current, resolutions=resolutions)
+                    writer.issue_vacancy_basis(
+                        session, vid, current, resolutions=resolutions, excluded=excluded
+                    )
                     if writer is not None
                     else None
                 )
@@ -1808,7 +1814,7 @@ def create_app(
         offset: int = Query(default=0, ge=0),
     ) -> IngestionRunList:
         with snapshot() as session:
-            # M09C: runs of an excluded namespace (scope tokens, counters) are
+            # M09: runs of an excluded namespace (scope tokens, counters) are
             # derivatives of withheld content — omitted entirely, and a direct
             # filter on one answers an empty list.
             if exclusions is not None and source is not None and source in exclusions.namespaces:
@@ -1829,7 +1835,7 @@ def create_app(
             )
 
     def _source_health(
-        session: Session, key: str, cfg: SourceConfig, current: datetime
+        session: Session, key: str, cfg: SourceConfig, current: datetime, excluded: frozenset[int]
     ) -> SourceHealth:
         runs = (
             session.execute(
@@ -1846,19 +1852,14 @@ def create_app(
         for run in runs:
             if run.outcome is not None:
                 totals[run.outcome.value] = totals.get(run.outcome.value, 0) + 1
-        occurrence_count = session.execute(
-            select(func.count(SourceOccurrence.id)).where(SourceOccurrence.source_key == key)
-        ).scalar_one()
-        vacancy_count = session.execute(
-            select(func.count(func.distinct(SourceOccurrence.vacancy_id))).where(
-                SourceOccurrence.source_key == key
-            )
-        ).scalar_one()
-        newest_observed = session.execute(
-            select(func.max(SourceOccurrence.last_observed_at)).where(
-                SourceOccurrence.source_key == key
-            )
-        ).scalar_one()
+        inventory = select(
+            func.count(SourceOccurrence.id),
+            func.count(func.distinct(SourceOccurrence.vacancy_id)),
+            func.max(SourceOccurrence.last_observed_at),
+        ).where(SourceOccurrence.source_key == key)
+        if excluded:
+            inventory = inventory.where(SourceOccurrence.vacancy_id.not_in(excluded))
+        occurrence_count, vacancy_count, newest_observed = session.execute(inventory).one()
         removals = session.execute(
             select(func.count(OccurrenceRemoval.id), func.max(OccurrenceRemoval.removed_at)).where(
                 OccurrenceRemoval.source_key == key
@@ -1871,7 +1872,7 @@ def create_app(
             last_scope = str(scope_value)
         # Recheck-due only means something when the source has a status route.
         recheck_due = (
-            count_recheck_due(session, key, current, settings_for(key))
+            count_recheck_due(session, key, current, settings_for(key), excluded_vacancies=excluded)
             if settings_for(key).has_status_route
             else 0
         )
@@ -1918,10 +1919,11 @@ def create_app(
     def list_sources() -> SourceHealthList:
         current = now()
         with snapshot() as session:
-            # M09C: excluded sources (health, counts, scopes) are derivatives of
+            # M09: excluded sources (health, counts, scopes) are derivatives of
             # withheld content — omitted from the list.
+            excluded = excluded_ids(session)
             items = [
-                _source_health(session, key, cfg, current)
+                _source_health(session, key, cfg, current, excluded)
                 for key, cfg in sorted(sources.items())
                 if exclusions is None or key not in exclusions.namespaces
             ]
@@ -1931,11 +1933,11 @@ def create_app(
     def get_source(source_key: str) -> SourceHealth:
         cfg = sources.get(source_key)
         if cfg is None or (exclusions is not None and source_key in exclusions.namespaces):
-            # M09C: an excluded source answers like an unknown one (404).
+            # M09: an excluded source answers like an unknown one (404).
             raise HTTPException(status_code=404, detail=f"unknown source: {source_key}")
         current = now()
         with snapshot() as session:
-            return _source_health(session, source_key, cfg, current)
+            return _source_health(session, source_key, cfg, current, excluded_ids(session))
 
     # ------------------------------------------------------------------
     # M04E mode-C live lookup (ADR 0007 C): one explicit action per click.

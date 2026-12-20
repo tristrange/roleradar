@@ -58,7 +58,7 @@ class ApiSettings(BaseModel):
     deployment_mode: str = DEPLOYMENT_LOCAL
     private_origin: str | None = None
     tailscale_owner_login: str | None = None
-    # M09C (ADR 0009 follow-up): optional private read-boundary exclusions —
+    # M09 (ADR 0009 follow-up): optional private read-boundary exclusions —
     # deployment-specific source namespaces withheld from the private read
     # boundary (validated in load_config; kept out of Git, placeholders only
     # in tracked examples). Valid only with `tailscale-serve`.
@@ -402,7 +402,7 @@ class Config:
     # M09A.1 (ADR 0009): the validated private deployment, or None in local
     # mode (the default). Validated at load; see roleradar.deployment.
     deployment: PrivateDeployment | None = None
-    # M09C (ADR 0009 follow-up): validated private read-boundary exclusions
+    # M09 (ADR 0009 follow-up): validated private read-boundary exclusions
     # (deployment-specific namespaces, external to Git), or None. Only set in
     # `tailscale-serve` mode; see _check_private_exclusions.
     private_excluded_namespaces: frozenset[str] | None = None
@@ -997,7 +997,7 @@ def _check_private_exclusions(
     sources: dict[str, SourceConfig],
     live_lookup: LiveLookupSettings,
 ) -> frozenset[str] | None:
-    """M09C (ADR 0009 follow-up): validate the private read-boundary exclusions.
+    """M09 (ADR 0009 follow-up): validate the private read-boundary exclusions.
 
     Fail closed on every invalid shape: the list is only valid in
     `tailscale-serve` mode (contradictory in local mode), each entry must be
@@ -1077,7 +1077,7 @@ def load_config(path: Path | None = None) -> Config:
         deployment_mode=_get_str(api_table, "deployment_mode", DEPLOYMENT_LOCAL),
         private_origin=_get_str_or_none(api_table, "private_origin"),
         tailscale_owner_login=_get_str_or_none(api_table, "tailscale_owner_login"),
-        # M09C: raw list validated after sources + live allowlists are known.
+        # M09: raw list validated after sources + live allowlists are known.
         private_excluded_namespaces=(
             list(raw_exclusions) if isinstance(raw_exclusions, list) else None
         ),
@@ -1196,7 +1196,7 @@ def load_config(path: Path | None = None) -> Config:
     # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C), validated after
     # the registry so allowlisted keys are known registered boards.
     live_lookup = _check_live_lookup(raw.get("live_lookup"), sources, registry)
-    # M09C (ADR 0009 follow-up): validated private read-boundary exclusions,
+    # M09 (ADR 0009 follow-up): validated private read-boundary exclusions,
     # checked against the live allowlists so an excluded namespace can never be
     # live-dispatched (fail closed on contradictory allowlists).
     private_excluded = _check_private_exclusions(

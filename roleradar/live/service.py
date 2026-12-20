@@ -486,7 +486,7 @@ class LiveLookupService:
         self._settings = settings
         self._allow = frozenset(settings.allow)
         self._search_allow = frozenset(settings.search_allow)
-        # M09C (ADR 0009 follow-up): private read-boundary exclusions. Config
+        # M09 (ADR 0009 follow-up): private read-boundary exclusions. Config
         # validation already rejects an excluded namespace on either allowlist;
         # this runtime guard fails closed again before any listing or dispatch.
         self._excluded = frozenset(excluded_namespaces)
@@ -524,7 +524,7 @@ class LiveLookupService:
 
     def boards(self) -> list[LiveBoardView]:
         """The allowlisted boards, resolved server-side from config+registry.
-        M09C: never lists a private-excluded namespace."""
+        M09: never lists a private-excluded namespace."""
         views: list[LiveBoardView] = []
         for key in sorted(self._allow):
             if key in self._excluded:
@@ -547,7 +547,7 @@ class LiveLookupService:
         views: list[LiveBoardView] = []
         for key in sorted(self._search_allow):
             if key in self._excluded:
-                continue  # M09C: never list a private-excluded namespace
+                continue  # M09: never list a private-excluded namespace
             cfg = self._sources.get(key)
             if cfg is None:
                 continue  # config load already rejected unknown keys
@@ -570,7 +570,7 @@ class LiveLookupService:
         if cfg is None:
             raise UnknownLiveSourceError(f"unknown source: {source_key!r}")
         if source_key in self._excluded:
-            # M09C: private-excluded namespace — refused before any dispatch.
+            # M09: private-excluded namespace — refused before any dispatch.
             raise LiveSourceNotAllowedError(
                 f"source {source_key!r} is withheld by the private read boundary; "
                 "no requests were made"
@@ -949,7 +949,7 @@ class LiveLookupService:
         if cfg is None:
             raise UnknownLiveSourceError(f"unknown source: {source_key!r}")
         if source_key in self._excluded:
-            # M09C: private-excluded namespace — refused before any dispatch.
+            # M09: private-excluded namespace — refused before any dispatch.
             raise LiveSourceNotAllowedError(
                 f"source {source_key!r} is withheld by the private read boundary; "
                 "no requests were made"
@@ -1397,6 +1397,6 @@ def build_live_lookup_service(
         search_provider_factory=search_provider_factory,
         mcp_inner_transport=mcp_inner_transport,
         embargo_marker_dir=embargo_marker_dir(config),
-        # M09C: private read-boundary exclusions guard the live surface too.
+        # M09: private read-boundary exclusions guard the live surface too.
         excluded_namespaces=frozenset(config.private_excluded_namespaces or ()),
     )

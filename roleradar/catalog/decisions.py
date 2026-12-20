@@ -86,7 +86,7 @@ class DecisionStatus(enum.StrEnum):
     REFERENCE_ONLY = "reference_only"  # associated group has no lawful content left
     UNRESOLVED = "unresolved"  # association cannot be determined (needs review)
     SUSPENDED = "suspended"  # group awaits retention cleanup (purge + replan)
-    # M09C (ADR 0009 follow-up): the resolved group is withheld by the private
+    # M09 (ADR 0009 follow-up): the resolved group is withheld by the private
     # read-boundary exclusion. Rendered as a content-free, non-actionable
     # reference; never carries provider content and never takes an action.
     EXCLUDED = "excluded"
@@ -132,6 +132,30 @@ def _vacancy_with_occurrences(session: Session, vacancy_id: int) -> Vacancy | No
     return session.get(Vacancy, vacancy_id, options=[selectinload(Vacancy.occurrences)])
 
 
+def reference_is_withheld(
+    session: Session,
+    handle_id: int,
+    occurrence_id: int | None,
+    excluded: frozenset[int] | None,
+) -> bool:
+    """Check all recorded associations before exposing or changing a reference."""
+    if not excluded:
+        return False
+    if handle_id in excluded:
+        return True
+    alias = session.get(VacancyAlias, handle_id)
+    if alias is not None:
+        if alias.current_vacancy_id in excluded:
+            return True
+        target = _resolve_alias_target(session, alias)
+        if target is not None and target.id in excluded:
+            return True
+    if occurrence_id is None:
+        return False
+    anchor = session.get(SourceOccurrence, occurrence_id)
+    return anchor is not None and anchor.vacancy_id in excluded
+
+
 def resolve_decision(
     session: Session,
     decision: VacancyDecision,
@@ -141,11 +165,15 @@ def resolve_decision(
 ) -> ResolvedDecision:
     """Resolve one decision once, against the given retention clock and scope.
 
-    M09C: `excluded` is the set of vacancy handles withheld by the private
+    M09: `excluded` is the set of vacancy handles withheld by the private
     read-boundary exclusion; a decision whose group (or original handle) is in
     it resolves to EXCLUDED — a content-free, non-actionable reference.
     """
     handle_id = decision.vacancy_id
+    if reference_is_withheld(session, handle_id, decision.occurrence_id, excluded):
+        return ResolvedDecision(
+            decision, DecisionStatus.EXCLUDED, None, "withheld_private_exclusion"
+        )
     handle_vac = _vacancy_with_occurrences(session, handle_id)
     alias = None if handle_vac is not None else session.get(VacancyAlias, handle_id)
     ambiguous_alias = alias is not None and alias.state == AliasState.REVIEW_NEEDED.value
@@ -163,11 +191,6 @@ def resolve_decision(
         group = _vacancy_with_occurrences(session, anchor.vacancy_id)
         if group is None:
             return ResolvedDecision(decision, DecisionStatus.UNRESOLVED, None, "anchor_orphaned")
-        if excluded and group.id in excluded:
-            # M09C: withheld group — content-free reference, no action.
-            return ResolvedDecision(
-                decision, DecisionStatus.EXCLUDED, None, "withheld_private_exclusion"
-            )
         members = list(group.occurrences)
         if any(is_retention_hidden(o, now, restricted) for o in members):
             # Persisted membership can still depend on the hidden occurrence:
@@ -186,19 +209,6 @@ def resolve_decision(
     # No captured anchor: a later catalog anchor or alias fallback never
     # repairs a lost decision anchor. The handle's own state only decides the
     # reference-only label when all associated content is unavailable.
-    if excluded:
-        # M09C: a decision on an excluded handle (directly or through a
-        # resolvable alias) is withheld, never resolved onto its content.
-        if handle_vac is not None and handle_vac.id in excluded:
-            return ResolvedDecision(
-                decision, DecisionStatus.EXCLUDED, None, "withheld_private_exclusion"
-            )
-        if alias is not None:
-            target = _resolve_alias_target(session, alias)
-            if target is not None and target.id in excluded:
-                return ResolvedDecision(
-                    decision, DecisionStatus.EXCLUDED, None, "withheld_private_exclusion"
-                )
     if handle_vac is not None and handle_vac.state == VacancyState.CONTENT_FREE:
         return ResolvedDecision(
             decision, DecisionStatus.REFERENCE_ONLY, handle_vac, "details_unavailable"
@@ -356,7 +366,7 @@ def resolve_action_target(
     occurrence can anchor even when stale or no longer active — availability
     aging alone never blocks a review action.
 
-    M09C: a handle resolving to a private-exclusion-withheld vacancy is never
+    M09: a handle resolving to a private-exclusion-withheld vacancy is never
     an eligible target — no basis is issued and no review write or Undo can
     act on it.
     """
@@ -394,7 +404,7 @@ def resolve_action_target(
             "through Review)",
         )
     if excluded and vac.id in excluded:
-        # M09C: withheld by the private read boundary — never actionable.
+        # M09: withheld by the private read boundary — never actionable.
         raise ActionTargetError(
             "withheld_private_exclusion",
             f"handle {handle_id} is withheld by the private read boundary and cannot take a "
@@ -601,7 +611,7 @@ def occurrence_reference_lawful(
 ) -> int | None:
     """Whether a captured occurrence reference may be recreated on Undo.
     An erased or now-prohibited (retention-hidden) reference is recreated as
-    detached (None) — never reattached. M09C: `occ_withheld` is an optional
+    detached (None) — never reattached. M09: `occ_withheld` is an optional
     predicate marking occurrences tied to a private-excluded namespace; such a
     reference is likewise recreated detached, so Undo can never reattach to
     withheld content."""

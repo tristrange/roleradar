@@ -61,6 +61,7 @@ from roleradar.catalog.decisions import (
     new_receipt_token,
     occurrence_reference_lawful,
     parse_basis,
+    reference_is_withheld,
     resolve_action_target,
     resolve_all,
     vacancy_basis_payload,
@@ -144,7 +145,7 @@ class ReviewWriter:
         self._factory = session_factory
         self._sources = sources
         self._now = now
-        # M09C (ADR 0009 follow-up): private read-boundary exclusions. Withheld
+        # M09 (ADR 0009 follow-up): private read-boundary exclusions. Withheld
         # vacancies never get an action basis and never accept a write or Undo.
         self._exclusions = exclusions
         # Per-process basis signing key: a restart invalidates outstanding
@@ -154,7 +155,7 @@ class ReviewWriter:
         self._receipt: UndoRecord | None = None
         self._last_request_key: str | None = None
 
-    # -- M09C exclusion helpers ------------------------------------------------
+    # -- M09 exclusion helpers ------------------------------------------------
 
     def _excluded_ids(self, session: Session) -> frozenset[int]:
         """Vacancy handles withheld by the private read boundary at this snapshot."""
@@ -178,12 +179,15 @@ class ReviewWriter:
         handle_id: int,
         now: datetime,
         resolutions: list[ResolvedDecision] | None = None,
+        *,
+        excluded: frozenset[int] | None = None,
     ) -> str | None:
         """Issue a vacancy action basis for a valid retained target, or None
         when the handle is not currently eligible (no basis is issued then).
-        M09C: a private-exclusion-withheld handle is never eligible."""
+        M09: a private-exclusion-withheld handle is never eligible."""
         restricted = restricted_sources(session, self._sources)
-        excluded = self._excluded_ids(session)
+        if excluded is None:
+            excluded = self._excluded_ids(session)
         try:
             target = resolve_action_target(session, handle_id, now, restricted, excluded=excluded)
         except ActionTargetError:
@@ -194,7 +198,7 @@ class ReviewWriter:
         return issue_basis(self._key, vacancy_basis_payload(target, affected))
 
     def issue_decision_basis(self, session: Session, resolved: ResolvedDecision) -> str:
-        # M09C: a withheld (EXCLUDED) reference is retained content-free but
+        # M09: a withheld (EXCLUDED) reference is retained content-free but
         # never actionable — no basis is issued for it.
         if resolved.status == DecisionStatus.EXCLUDED:
             return ""
@@ -240,6 +244,10 @@ class ReviewWriter:
         if not record.prior:
             return False
         p = record.prior[0]
+        if reference_is_withheld(
+            session, p["vacancy_id"], p.get("occurrence_id"), self._excluded_ids(session)
+        ):
+            return False
         if handle_status(session, record.handle) != record.identity.get("handle_status"):
             return False
         current = decision_association_context(session, p["vacancy_id"], p.get("occurrence_id"))
@@ -552,7 +560,7 @@ class ReviewWriter:
                 "this action cannot clear a resolved group; use the vacancy restore action",
             )
         if match.status == DecisionStatus.EXCLUDED:
-            # M09C: a withheld reference is retained content-free but inert.
+            # M09: a withheld reference is retained content-free but inert.
             raise ReviewError(
                 409,
                 "withheld_private_exclusion",
@@ -751,6 +759,10 @@ class ReviewWriter:
                 409, "stale_receipt", "the handle's identity changed after the original action"
             )
         p = record.prior[0]
+        if reference_is_withheld(session, p["vacancy_id"], p.get("occurrence_id"), excluded):
+            raise ReviewError(
+                409, "stale_receipt", "the reference is withheld by the private read boundary"
+            )
         # Revalidate the reference's full catalog association under the lock:
         # recreating against an occurrence whose group has since moved would
         # silently transfer the decision to a different vacancy.

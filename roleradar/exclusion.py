@@ -1,4 +1,4 @@
-"""M09C private read-boundary exclusions (ADR 0009 follow-up, "Source use").
+"""M09 private read-boundary exclusions (ADR 0009 follow-up, "Source use").
 
 When the first private deployment cannot lawfully serve some RETAINED board
 namespaces yet, the owner can withhold them from the private read boundary
@@ -13,8 +13,8 @@ Semantics (fail closed):
 - An occurrence is *tied* to an excluded namespace when its own `source_key`
   is excluded, OR when its typed identity resolves to an excluded board — an
   upstream board claim through the configured per-aggregator per-vendor
-  decoder, or a typed ATS posting URL, both resolved with the SAME registry
-  machinery the planner uses (`asserted_posting_keys`, ADR 0006). Claims or
+  decoder, or a typed ATS posting or application URL, resolved with the SAME registry
+  machinery the planner uses (ADR 0006). Claims or
   URLs that do not resolve to a registered board stay inspection evidence and
   do NOT tie the occurrence (ambiguous access is distinguished from permitted
   independent evidence; only resolution ties).
@@ -45,6 +45,7 @@ from sqlalchemy.orm import Session
 
 from roleradar.catalog.planner import MatchingConfig, asserted_posting_keys
 from roleradar.models import SourceOccurrence, VacancyClosureFact
+from roleradar.registry import parse_posting_url
 
 if TYPE_CHECKING:
     from roleradar.config import Config
@@ -68,10 +69,22 @@ class PrivateExclusions:
         if occ.source_key in self.namespaces:
             return True
         resolved = mc if mc is not None else self.matching
-        return any(
+        if any(
             key.domain == "ats_board" and key.scope in self.namespaces
             for key in asserted_posting_keys(occ, resolved)
-        )
+        ):
+            return True
+        # The private view also presents application links. A distinct typed
+        # link can identify an excluded board while the listing URL stays on
+        # the permitted aggregator. This does not change matching evidence.
+        if not occ.apply_url or occ.apply_url == occ.listing_url:
+            return False
+        for profile in resolved.ats_profiles:
+            posting = parse_posting_url(profile, occ.apply_url)
+            if posting is not None:
+                namespace = resolved.resolve_board(profile.vendor, profile.region, posting[0])
+                return namespace in self.namespaces
+        return False
 
     def vacancy_ids(self, session: Session) -> frozenset[int]:
         """All vacancy handles tied to an excluded namespace at this snapshot.
