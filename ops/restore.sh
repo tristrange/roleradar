@@ -156,7 +156,14 @@ cmd_run() {
     check_quiescent
     local release_dir="${ROLERADAR_RELEASE_DIR:-$REPO_DIR}"
     local dsn="${ROLERADAR_DATABASE_URL:-}"
-    local orig_db="${dsn##*/}"
+    # Split off any query string FIRST: a private DSN may carry libpq
+    # parameters (e.g. passfile=... for the owner-only credential file) —
+    # only the path holds the database name.
+    local dsn_query="" dsn_path="$dsn"
+    case "$dsn" in
+        *\?*) dsn_query="?${dsn#*\?}"; dsn_path="${dsn%%\?*}" ;;
+    esac
+    local orig_db="${dsn_path##*/}"
     # P1: NEVER target the production/original database, and never drop an
     # existing database — the restore target must be a fresh, nonexistent name.
     if [ "$target" = "${EXPECTED_DATABASE:-$orig_db}" ] || [ "$target" = "$orig_db" ]; then
@@ -169,12 +176,14 @@ cmd_run() {
         echo "restore: REFUSED — target database '$target' already exists; refusing to drop it (choose a fresh isolated name)" >&2
         exit 1
     fi
-    # Point at the restored database for the CLI steps below.
-    local base="${dsn%/*}"  # strip only the last path segment (the db name)
+    # Point at the restored database for the CLI steps below. Only the path's
+    # database segment is swapped; any query string (passfile, sslmode, ...)
+    # is preserved verbatim on the target DSN.
+    local base="${dsn_path%/*}"  # strip only the last path segment (the db name)
     local target_dsn
-    target_dsn="$(sqlalchemy_dsn "${base}/${target}")"
+    target_dsn="$(sqlalchemy_dsn "${base}/${target}${dsn_query}")"
     local target_libpq
-    target_libpq="$(libpq_dsn "${base}/${target}")"
+    target_libpq="$(libpq_dsn "${base}/${target}${dsn_query}")"
 
     # Backup creation time from the manifest — required to reconcile the
     # original's newer durable state; without it the high-water state is
@@ -193,27 +202,33 @@ cmd_run() {
     fi
     [ -n "$stamp" ] || { echo "restore: REFUSED — no manifest/stamp for the backup; high-water state uncertain, the copy would stay held offline" >&2; exit 1; }
 
-    echo "== restore: decrypt and validate the backup BEFORE creating anything =="
-    local tmp
-    tmp="$(mktemp "${TMPDIR:-/tmp}/roleradar-restore.XXXXXX.sql")"
-    cleanup() { rm -f "$tmp"; }
-    trap cleanup EXIT
-    trap 'exit 1' TERM INT HUP
-    chmod 600 "$tmp"
-    openssl enc -d -aes-256-cbc -pbkdf2 -in "$backup" -out "$tmp" -pass file:"$KEY_FILE" \
-        || { echo "restore: decryption failed (wrong key/corrupt backup); nothing was created" >&2; exit 1; }
-    [ -s "$tmp" ] || { echo "restore: decrypted backup is empty" >&2; exit 1; }
+    echo "== restore: validate the encrypted backup BEFORE creating anything =="
+    # Fail closed with the plaintext NEVER on disk (the encrypted-at-creation
+    # design of ops/backup.sh applies here too): the validation decrypt
+    # stream is discarded (counted, not stored).
+    local plain_bytes
+    if ! plain_bytes="$(openssl enc -d -aes-256-cbc -pbkdf2 -in "$backup" -pass file:"$KEY_FILE" | wc -c | tr -d '[:space:]')"; then
+        echo "restore: decryption failed (wrong key/corrupt backup); nothing was created" >&2
+        exit 1
+    fi
+    case "$plain_bytes" in ''|*[!0-9]*) plain_bytes=0 ;; esac
+    [ "$plain_bytes" -gt 0 ] || { echo "restore: decrypted backup is empty" >&2; exit 1; }
 
     echo "== restore: create fresh isolated target '$target' (original untouched) =="
     admin_psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE $target" || { echo "restore: CREATE failed" >&2; exit 1; }
 
-    echo "== restore: load the dump via stdin (the file need not exist inside the container) =="
+    echo "== restore: stream the decrypted dump straight into the isolated psql (no plaintext file) =="
+    # pipefail (set at the top) surfaces a failure of EITHER side of the
+    # pipeline; on failure the isolated copy stays held offline (never served).
     if [ -n "${ROLERADAR_PSQL_CMD:-}" ]; then
-        app_psql "$target_libpq" -v ON_ERROR_STOP=1 < "$tmp" || { echo "restore: load failed" >&2; exit 1; }
+        openssl enc -d -aes-256-cbc -pbkdf2 -in "$backup" -pass file:"$KEY_FILE" \
+            | app_psql "$target_libpq" -v ON_ERROR_STOP=1 \
+            || { echo "restore: load failed; the isolated copy '$target' stays held offline" >&2; exit 1; }
     else
-        app_psql -d "$target" -v ON_ERROR_STOP=1 < "$tmp" || { echo "restore: load failed" >&2; exit 1; }
+        openssl enc -d -aes-256-cbc -pbkdf2 -in "$backup" -pass file:"$KEY_FILE" \
+            | app_psql -d "$target" -v ON_ERROR_STOP=1 \
+            || { echo "restore: load failed; the isolated copy '$target' stays held offline" >&2; exit 1; }
     fi
-    rm -f "$tmp"; trap - EXIT; trap - TERM INT HUP
 
     echo "== restore: verify schema =="
     local head
