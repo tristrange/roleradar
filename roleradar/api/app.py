@@ -111,6 +111,22 @@ before any parsing. Forwarded headers carry no authority (`proxy_headers` is
 disabled), the scope scheme is forced to https so redirects stay on the
 configured origin, and private responses are no-store (except hashed assets),
 `Referrer-Policy: no-referrer`, and frame-blocked. Local mode is unchanged.
+
+M09C (ADR 0009 follow-up) adds the opt-in private read-boundary exclusions
+(`api.private_excluded_namespaces`, validated at config load and valid only in
+`tailscale-serve` mode; deployment-specific namespaces stay out of Git). When
+set, every read/write surface omits, at one request snapshot, each vacancy
+tied to an excluded namespace — by a direct occurrence, by a typed upstream
+claim or ATS listing identity from another provider resolving to that board
+(same registry machinery as the planner, ADR 0006), or by an excluded-source
+closure fact. The whole vacancy is omitted fail-closed (partial filtering
+could leak excluded contributions); unaffected records behave normally.
+`GET /jobs` (all views, filters, relevance, totals, pagination, both
+availability modes), `GET /jobs/{id}` (direct and aliased handles answer 404),
+`GET /catalog/summary`, `GET /ingestion-runs`, `GET /sources[/key]` and the
+Review surface (an excluded group is only a content-free, non-actionable
+reference; no basis is issued and writes/Undo are refused) all apply the set.
+The database is untouched and local mode is unchanged.
 """
 
 from __future__ import annotations
@@ -217,6 +233,7 @@ from roleradar.config import (
 )
 from roleradar.deployment import PrivateDeployment
 from roleradar.domain import DenmarkEligibility, WorkMode
+from roleradar.exclusion import PrivateExclusions, excluded_vacancy_ids
 from roleradar.ingestion.service import source_eligibility
 from roleradar.live.ranking import assess_live_rows
 from roleradar.live.service import (
@@ -268,6 +285,7 @@ def create_app(
     live_service: LiveLookupService | None = None,
     profile: PreferenceProfile | None = None,
     deployment: PrivateDeployment | None = None,
+    exclusions: PrivateExclusions | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="RoleRadar",
@@ -292,11 +310,12 @@ def create_app(
 
     # M07A: the review writer (mutations under the shared writer lock). Built
     # from the engine bound to the session factory; reads share the resolution
-    # module with the writer so both sides always agree.
+    # module with the writer so both sides always agree. M09C: the writer also
+    # enforces the private read-boundary exclusions on every action.
     bind = session_factory.kw.get("bind")
     writer: ReviewWriter | None = None
     if isinstance(bind, Engine):
-        writer = ReviewWriter(bind, session_factory, sources, now)
+        writer = ReviewWriter(bind, session_factory, sources, now, exclusions=exclusions)
 
     # M09A.2 (ADR 0009): `/ready` needs a BOUNDED database check, so it uses
     # its own single-connection engine with a short connect timeout and a 3 s
@@ -775,6 +794,16 @@ def create_app(
         the M07A decision resolution (roleradar.catalog.decisions)."""
         return not is_retention_hidden(occ, current, restricted)
 
+    def excluded_ids(session: Session) -> frozenset[int]:
+        """M09C (ADR 0009 follow-up): vacancy handles withheld by the private
+        read-boundary exclusion at this one snapshot — an occurrence on an
+        excluded namespace, a typed upstream claim / ATS listing identity from
+        another provider resolving to one, or an excluded-source closure fact.
+        Fail closed: the WHOLE vacancy is omitted (partial filtering could let
+        excluded contributions leak). Empty in local mode (no exclusions
+        configured), so the ordinary local view is unchanged."""
+        return excluded_vacancy_ids(session, exclusions)
+
     def availability_out(avail: OccurrenceAvailability | VacancyAvailability) -> AvailabilityOut:
         return AvailabilityOut(
             state=avail.state.value,
@@ -1091,7 +1120,10 @@ def create_app(
             # ordering and pagination in BOTH discoverable and inspect modes.
             # Saved and conflicted vacancies keep their usual position.
             restricted = restricted_sources(session, sources)
-            review_resolutions = resolve_all(session, current, restricted)
+            # M09C: withheld vacancies leave the feed before decisions,
+            # filters, totals, ordering and pagination in BOTH modes.
+            excluded = excluded_ids(session)
+            review_resolutions = resolve_all(session, current, restricted, excluded=excluded)
             review_groups = group_resolutions(review_resolutions)
             dismissed_ids = review_groups.effective_dismissed_ids()
             matched: list[
@@ -1103,6 +1135,8 @@ def create_app(
                 ]
             ] = []
             for vacancy, pairs, vac_avail in projected:
+                if vacancy.id in excluded:
+                    continue
                 if vacancy.id in dismissed_ids:
                     continue
                 presented = qualifying_pairs(pairs) if availability == "discoverable" else pairs
@@ -1279,25 +1313,53 @@ def create_app(
 
         current = now()
         with snapshot() as session:
-            total_vacancies = session.execute(select(func.count(Vacancy.id))).scalar_one()
-            total_occurrences = session.execute(
-                select(func.count(SourceOccurrence.id))
+            # M09C: excluded-source counts are derivatives of withheld content;
+            # every counter below runs over the non-withheld population only.
+            excluded = excluded_ids(session)
+            excl_namespaces = exclusions.namespaces if exclusions is not None else frozenset()
+
+            def _vacancy_stmt(stmt: Any) -> Any:
+                if excluded:
+                    stmt = stmt.where(Vacancy.id.not_in(tuple(excluded)))
+                return stmt
+
+            total_vacancies = session.execute(
+                _vacancy_stmt(select(func.count(Vacancy.id)))
             ).scalar_one()
+            occ_stmt = select(func.count(SourceOccurrence.id))
+            if excl_namespaces:
+                occ_stmt = occ_stmt.where(
+                    SourceOccurrence.source_key.not_in(tuple(excl_namespaces))
+                )
+            if excluded:
+                occ_stmt = occ_stmt.where(SourceOccurrence.vacancy_id.not_in(tuple(excluded)))
+            total_occurrences = session.execute(occ_stmt).scalar_one()
             mode_rows = session.execute(
-                select(Vacancy.work_mode, func.count(Vacancy.id)).group_by(Vacancy.work_mode)
+                _vacancy_stmt(
+                    select(Vacancy.work_mode, func.count(Vacancy.id)).group_by(Vacancy.work_mode)
+                )
             ).all()
             by_work_mode = {mode.value: count for mode, count in mode_rows}
             elig_rows = session.execute(
-                select(Vacancy.denmark_eligibility, func.count(Vacancy.id)).group_by(
-                    Vacancy.denmark_eligibility
+                _vacancy_stmt(
+                    select(Vacancy.denmark_eligibility, func.count(Vacancy.id)).group_by(
+                        Vacancy.denmark_eligibility
+                    )
                 )
             ).all()
             by_eligibility = {elig.value: count for elig, count in elig_rows}
-            source_rows = session.execute(
+            source_stmt = (
                 select(SourceOccurrence.source_key, func.count(SourceOccurrence.id))
                 .group_by(SourceOccurrence.source_key)
                 .order_by(SourceOccurrence.source_key)
-            ).all()
+            )
+            if excl_namespaces:
+                source_stmt = source_stmt.where(
+                    SourceOccurrence.source_key.not_in(tuple(excl_namespaces))
+                )
+            if excluded:
+                source_stmt = source_stmt.where(SourceOccurrence.vacancy_id.not_in(tuple(excluded)))
+            source_rows = session.execute(source_stmt).all()
             by_source = [
                 SourceCount(
                     key=key,
@@ -1306,6 +1368,7 @@ def create_app(
                     occurrences=count,
                 )
                 for key, count in source_rows
+                if key not in excl_namespaces
             ]
             # Availability-aware counts, clearly labelled and computed with the
             # same single clock over the same snapshot.
@@ -1321,7 +1384,10 @@ def create_app(
             local_in_area_mode_unknown = 0
             local_outside = 0
             local_unresolved = 0
-            for _vacancy, pairs, vac_avail in projected:
+            for vacancy, pairs, vac_avail in projected:
+                if vacancy.id in excluded:
+                    # M09C: withheld vacancy — no availability or local counts.
+                    continue
                 by_availability[vac_avail.state.value] = (
                     by_availability.get(vac_avail.state.value, 0) + 1
                 )
@@ -1443,6 +1509,12 @@ def create_app(
             # Detail is the inspection surface: every retention-visible
             # occurrence is shown, labelled with its availability.
             restricted = restricted_sources(session, sources)
+            excluded = excluded_ids(session)
+            # M09C: a handle resolving to a withheld vacancy (directly or via an
+            # alias) answers exactly like an unknown id — no content, no
+            # resolved_from, no basis.
+            if vacancy.id in excluded:
+                raise HTTPException(status_code=404, detail=f"unknown job id: {job_id}")
             visible = [o for o in vacancy.occurrences if visible_occurrence(o, current, restricted)]
             pairs = [
                 (o, occurrence_availability(o, current, settings_for(o.source_key)))
@@ -1533,7 +1605,7 @@ def create_app(
             personal_state: str | None = None
             action_basis: str | None = None
             if writer is not None and vacancy.state == VacancyState.ACTIVE:
-                review_resolutions = resolve_all(session, current, restricted)
+                review_resolutions = resolve_all(session, current, restricted, excluded=excluded)
                 review_groups = group_resolutions(review_resolutions)
                 personal_state = review_groups.state_of(vacancy.id) or "unreviewed"
                 action_basis = writer.issue_vacancy_basis(
@@ -1592,7 +1664,10 @@ def create_app(
         current = now()
         with snapshot() as session:
             restricted = restricted_sources(session, sources)
-            resolutions = resolve_all(session, current, restricted)
+            # M09C: withheld groups resolve as content-free EXCLUDED references
+            # (unlinked): rendered without catalog content and without a basis.
+            excluded = excluded_ids(session)
+            resolutions = resolve_all(session, current, restricted, excluded=excluded)
             groups = group_resolutions(resolutions)
             counts = ReviewCounts(**groups.counts())
             # Row key: (latest contributing decision time, kind, id) — sorted
@@ -1733,7 +1808,14 @@ def create_app(
         offset: int = Query(default=0, ge=0),
     ) -> IngestionRunList:
         with snapshot() as session:
+            # M09C: runs of an excluded namespace (scope tokens, counters) are
+            # derivatives of withheld content — omitted entirely, and a direct
+            # filter on one answers an empty list.
+            if exclusions is not None and source is not None and source in exclusions.namespaces:
+                return IngestionRunList(items=[], limit=limit, offset=offset, total=0)
             stmt = select(IngestionRun)
+            if exclusions is not None and exclusions.namespaces:
+                stmt = stmt.where(IngestionRun.source_key.not_in(tuple(exclusions.namespaces)))
             if source is not None:
                 stmt = stmt.where(IngestionRun.source_key == source)
             total = session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
@@ -1836,15 +1918,20 @@ def create_app(
     def list_sources() -> SourceHealthList:
         current = now()
         with snapshot() as session:
+            # M09C: excluded sources (health, counts, scopes) are derivatives of
+            # withheld content — omitted from the list.
             items = [
-                _source_health(session, key, cfg, current) for key, cfg in sorted(sources.items())
+                _source_health(session, key, cfg, current)
+                for key, cfg in sorted(sources.items())
+                if exclusions is None or key not in exclusions.namespaces
             ]
             return SourceHealthList(items=items, now=current)
 
     @app.get("/sources/{source_key}", response_model=SourceHealth)
     def get_source(source_key: str) -> SourceHealth:
         cfg = sources.get(source_key)
-        if cfg is None:
+        if cfg is None or (exclusions is not None and source_key in exclusions.namespaces):
+            # M09C: an excluded source answers like an unknown one (404).
             raise HTTPException(status_code=404, detail=f"unknown source: {source_key}")
         current = now()
         with snapshot() as session:

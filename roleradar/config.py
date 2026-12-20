@@ -58,6 +58,11 @@ class ApiSettings(BaseModel):
     deployment_mode: str = DEPLOYMENT_LOCAL
     private_origin: str | None = None
     tailscale_owner_login: str | None = None
+    # M09C (ADR 0009 follow-up): optional private read-boundary exclusions —
+    # deployment-specific source namespaces withheld from the private read
+    # boundary (validated in load_config; kept out of Git, placeholders only
+    # in tracked examples). Valid only with `tailscale-serve`.
+    private_excluded_namespaces: list[str] | None = None
 
 
 # Initial Copenhagen-area workplace definition for the read-side local feed
@@ -397,6 +402,10 @@ class Config:
     # M09A.1 (ADR 0009): the validated private deployment, or None in local
     # mode (the default). Validated at load; see roleradar.deployment.
     deployment: PrivateDeployment | None = None
+    # M09C (ADR 0009 follow-up): validated private read-boundary exclusions
+    # (deployment-specific namespaces, external to Git), or None. Only set in
+    # `tailscale-serve` mode; see _check_private_exclusions.
+    private_excluded_namespaces: frozenset[str] | None = None
 
     def source(self, source_key: str) -> SourceConfig:
         try:
@@ -982,6 +991,58 @@ def embargo_marker_dir(config: Config) -> Path | None:
     return Path(raw) if raw else None
 
 
+def _check_private_exclusions(
+    raw: object,
+    deployment: PrivateDeployment | None,
+    sources: dict[str, SourceConfig],
+    live_lookup: LiveLookupSettings,
+) -> frozenset[str] | None:
+    """M09C (ADR 0009 follow-up): validate the private read-boundary exclusions.
+
+    Fail closed on every invalid shape: the list is only valid in
+    `tailscale-serve` mode (contradictory in local mode), each entry must be
+    a well-formed, unique, CONFIGURED source key (unknown keys are rejected),
+    and an excluded namespace must never appear on either reviewed live
+    allowlist (`[live_lookup].allow` / `search_allow`) — that contradiction is
+    a config error at startup, so the live surface can never dispatch or list
+    excluded content.
+    """
+    if raw is None:
+        return None
+    if deployment is None:
+        raise ValueError(
+            "api.private_excluded_namespaces is only valid with api.deployment_mode = "
+            "'tailscale-serve' (contradictory settings in local mode)"
+        )
+    if not isinstance(raw, list) or not all(isinstance(k, str) and k for k in raw):
+        raise ValueError("api.private_excluded_namespaces must be a list of namespace strings")
+    namespaces: list[str] = []
+    for key in raw:
+        if not _KEY_RE_LOCAL.match(key):
+            raise ValueError(
+                f"api.private_excluded_namespaces entry {key!r} is not a valid namespace key "
+                "(^[a-z0-9][a-z0-9-]{0,49}$)"
+            )
+        if key in namespaces:
+            raise ValueError(f"api.private_excluded_namespaces lists {key!r} more than once")
+        if key not in sources:
+            raise ValueError(
+                f"api.private_excluded_namespaces entry {key!r} is not a configured [sources.*] "
+                "key (unknown keys fail closed)"
+            )
+        namespaces.append(key)
+    excluded = frozenset(namespaces)
+    live = set(live_lookup.allow) | set(live_lookup.search_allow)
+    overlap = sorted(excluded & live)
+    if overlap:
+        raise ValueError(
+            "api.private_excluded_namespaces contradicts the reviewed live allowlists: "
+            f"{overlap} is both excluded and live-allowlisted; remove it from [live_lookup] "
+            "or from the exclusion list"
+        )
+    return excluded
+
+
 def resolve_config_path(path: Path | None = None) -> Path:
     """The config file path that `load_config` would use (M09A.2: the
     scheduler-approval digest is computed over exactly this file)."""
@@ -1006,6 +1067,7 @@ def load_config(path: Path | None = None) -> Config:
         url=env_url if env_url else _get_str(database_table, "url", DatabaseSettings().url)
     )
     api_table = _table(raw, "api")
+    raw_exclusions: object = api_table.get("private_excluded_namespaces")
     api = ApiSettings(
         host=_get_str(api_table, "host", ApiSettings().host),
         port=_get_int(api_table, "port", ApiSettings().port),
@@ -1015,6 +1077,10 @@ def load_config(path: Path | None = None) -> Config:
         deployment_mode=_get_str(api_table, "deployment_mode", DEPLOYMENT_LOCAL),
         private_origin=_get_str_or_none(api_table, "private_origin"),
         tailscale_owner_login=_get_str_or_none(api_table, "tailscale_owner_login"),
+        # M09C: raw list validated after sources + live allowlists are known.
+        private_excluded_namespaces=(
+            list(raw_exclusions) if isinstance(raw_exclusions, list) else None
+        ),
     )
     deployment = private_deployment(
         api.deployment_mode, api.private_origin, api.tailscale_owner_login
@@ -1130,6 +1196,12 @@ def load_config(path: Path | None = None) -> Config:
     # M04E: reviewed mode-C live lookup allowlist (ADR 0007 C), validated after
     # the registry so allowlisted keys are known registered boards.
     live_lookup = _check_live_lookup(raw.get("live_lookup"), sources, registry)
+    # M09C (ADR 0009 follow-up): validated private read-boundary exclusions,
+    # checked against the live allowlists so an excluded namespace can never be
+    # live-dispatched (fail closed on contradictory allowlists).
+    private_excluded = _check_private_exclusions(
+        api_table.get("private_excluded_namespaces"), deployment, sources, live_lookup
+    )
     # M04F review fix: resolve a relative embargo marker dir against the config
     # file's directory so all processes share the same recovery markers.
     if live_lookup.embargo_marker_dir is not None:
@@ -1184,6 +1256,7 @@ def load_config(path: Path | None = None) -> Config:
         live_lookup=live_lookup,
         ranking=ranking,
         deployment=deployment,
+        private_excluded_namespaces=private_excluded,
     )
 
 

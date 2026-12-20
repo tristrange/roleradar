@@ -778,6 +778,13 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
         from roleradar.live.service import build_live_lookup_service
 
         live_service = build_live_lookup_service(config, engine)
+    # M09C (ADR 0009 follow-up): the validated private read-boundary exclusions
+    # (None in local mode / when unconfigured; config validation guarantees
+    # they are known sources, private-mode-only, and disjoint from the live
+    # allowlists).
+    from roleradar.exclusion import build_private_exclusions
+
+    exclusions = build_private_exclusions(config)
     app = create_app(
         make_session_factory(engine),
         config.sources,
@@ -790,6 +797,8 @@ def _cmd_serve(config: Config, args: argparse.Namespace) -> int:
         # M09A.1 (ADR 0009): the validated private deployment, or None in the
         # default local mode.
         deployment=config.deployment,
+        # M09C: enforce the private exclusions on every read/write surface.
+        exclusions=exclusions,
     )
     host = args.host or config.api.host
     port = args.port if args.port is not None else config.api.port

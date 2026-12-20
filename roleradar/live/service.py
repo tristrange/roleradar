@@ -475,6 +475,7 @@ class LiveLookupService:
         search_provider_factory: Callable[..., CareersdenmarkProvider] | None = None,
         mcp_inner_transport: httpx2.AsyncBaseTransport | None = None,
         embargo_marker_dir: Path | None = None,
+        excluded_namespaces: frozenset[str] = frozenset(),
     ) -> None:
         self._engine = engine
         self._sources = dict(sources)
@@ -485,6 +486,10 @@ class LiveLookupService:
         self._settings = settings
         self._allow = frozenset(settings.allow)
         self._search_allow = frozenset(settings.search_allow)
+        # M09C (ADR 0009 follow-up): private read-boundary exclusions. Config
+        # validation already rejects an excluded namespace on either allowlist;
+        # this runtime guard fails closed again before any listing or dispatch.
+        self._excluded = frozenset(excluded_namespaces)
         self._area = tuple(area_municipalities)
         self._sleep = sleep
         self._monotonic = monotonic
@@ -518,9 +523,12 @@ class LiveLookupService:
     # ------------------------------------------------------------------
 
     def boards(self) -> list[LiveBoardView]:
-        """The allowlisted boards, resolved server-side from config+registry."""
+        """The allowlisted boards, resolved server-side from config+registry.
+        M09C: never lists a private-excluded namespace."""
         views: list[LiveBoardView] = []
         for key in sorted(self._allow):
+            if key in self._excluded:
+                continue
             cfg = self._sources.get(key)
             if cfg is None:
                 continue  # config load already rejected unknown keys
@@ -538,6 +546,8 @@ class LiveLookupService:
         ingest/scheduler requests for them."""
         views: list[LiveBoardView] = []
         for key in sorted(self._search_allow):
+            if key in self._excluded:
+                continue  # M09C: never list a private-excluded namespace
             cfg = self._sources.get(key)
             if cfg is None:
                 continue  # config load already rejected unknown keys
@@ -559,6 +569,12 @@ class LiveLookupService:
         cfg = self._sources.get(source_key)
         if cfg is None:
             raise UnknownLiveSourceError(f"unknown source: {source_key!r}")
+        if source_key in self._excluded:
+            # M09C: private-excluded namespace — refused before any dispatch.
+            raise LiveSourceNotAllowedError(
+                f"source {source_key!r} is withheld by the private read boundary; "
+                "no requests were made"
+            )
         board = self._registry.boards.get(source_key)
         if source_key not in self._allow or board is None or board.state in ("blocked", "retired"):
             raise LiveSourceNotAllowedError(
@@ -932,6 +948,12 @@ class LiveLookupService:
         cfg = self._sources.get(source_key)
         if cfg is None:
             raise UnknownLiveSourceError(f"unknown source: {source_key!r}")
+        if source_key in self._excluded:
+            # M09C: private-excluded namespace — refused before any dispatch.
+            raise LiveSourceNotAllowedError(
+                f"source {source_key!r} is withheld by the private read boundary; "
+                "no requests were made"
+            )
         if source_key not in self._search_allow or cfg.provider_kind != "careersdenmark":
             raise LiveSourceNotAllowedError(
                 f"source {source_key!r} is not on the reviewed live search allowlist; "
@@ -1375,4 +1397,6 @@ def build_live_lookup_service(
         search_provider_factory=search_provider_factory,
         mcp_inner_transport=mcp_inner_transport,
         embargo_marker_dir=embargo_marker_dir(config),
+        # M09C: private read-boundary exclusions guard the live surface too.
+        excluded_namespaces=frozenset(config.private_excluded_namespaces or ()),
     )

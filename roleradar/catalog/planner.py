@@ -312,6 +312,19 @@ def _posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> tuple[frozenset[
     return frozenset(keys), incompatible
 
 
+def asserted_posting_keys(occ: SourceOccurrence, mc: MatchingConfig) -> frozenset[PostingKey]:
+    """Public read-only view of one occurrence's asserted posting keys.
+
+    Exactly the rule resolution the planner computes (ADR 0006): the own
+    namespace when registered as a board, typed upstream claims through the
+    explicit decoders, and typed ATS posting URLs — never the generic
+    canonical-URL fallback on an ATS host. Used by the M09C private
+    read-boundary exclusion to decide whether another provider's occurrence
+    resolves to an excluded board namespace.
+    """
+    return _posting_keys(occ, mc)[0]
+
+
 def plan_catalog(session: Session, mc: MatchingConfig) -> Plan:
     """Compute the full deterministic partition of the catalog (read-only)."""
     # Durable bindings win over the config view for their namespaces (ADR 0006).

@@ -61,6 +61,20 @@ Run the tests and approve the effective device list and policy before routing Ro
 
 3. Confirm one private root mapping to `127.0.0.1:8000` and no public mapping. If the status, target or origin differs, turn the mapping off and review it before proceeding.
 
+## Hold unresolved retained boards out of the private view (optional)
+
+If a retained source's private display is unresolved in the [source register](SOURCES.md), you can keep it out of the first private deployment with an enforceable read-boundary exclusion instead of relying on acquisition being off. Add the deployment-specific namespaces to the git-ignored `config.toml` under `[api]`:
+
+```toml
+[api]
+deployment_mode = "tailscale-serve"
+private_origin = "https://<machine>.<tailnet>.ts.net"
+tailscale_owner_login = "<owner-login>"
+private_excluded_namespaces = ["<namespace-a>", "<namespace-b>"]   # placeholders only
+```
+
+The list is valid only in `tailscale-serve` mode. Startup fails closed on invalid or unknown keys, duplicates, and any namespace that also appears in `[live_lookup]` `allow` or `search_allow`. When set, every vacancy tied to an excluded namespace — directly, through a typed upstream claim or ATS listing link from another provider that resolves to that board, or through a closure fact from it — is omitted from all private reads (catalog list, views, filters, ranking, totals, pagination, inspection, detail, direct and aliased handles, summary, ingestion runs, source health) and from Review actions; a mixed-source vacancy is omitted entirely, unaffected records behave normally, and the live board/search actions never list or dispatch an excluded namespace. The database is not touched and the ordinary local view (`local` mode) is unchanged. Remove the key and restart to roll back. See [ADR 0009](decisions/0009-private-mac-deployment.md#enforceable-read-boundary-exclusion-for-unresolved-retained-boards-m09c).
+
 ## Verify private access before using live data
 
 Approve the test window and a disposable catalog. Record the build and client versions, test path, expected result and observed result. Keep full hostnames, login names, addresses, tokens, screenshots with real content and private policy files out of shared reports.
