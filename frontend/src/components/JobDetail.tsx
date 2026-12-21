@@ -16,6 +16,7 @@ import {
 import type { Job, Occurrence } from "../types";
 import type { ReviewFx } from "../reviewActions";
 import { ReviewActions } from "./ReviewActions";
+import { SourceCredit } from "./SourceCredit";
 import { ErrorBox, Loading } from "./Status";
 
 /** Collect distinct supported action URLs across the presented occurrences.
@@ -283,6 +284,9 @@ export function JobDetail({
               <div className="detail-sub">
                 {job.employer_label ?? "Unknown employer"} · {workModeLabel(job.work_mode)} ·{" "}
                 {job.location_text ?? "workplace unresolved"}
+                {job.occurrences.length > 0 && (
+                  <> · <SourceCredit occurrences={job.occurrences} /></>
+                )}
               </div>
             )}
           </div>

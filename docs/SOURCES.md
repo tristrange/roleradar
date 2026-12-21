@@ -32,6 +32,15 @@ The [adoption review](milestones/04-source-adoption-review-2026-12-04.md#board-d
 
 The current Himalayas API documentation allows display in an app the operator runs under its link, expiry and redistribution rules. It requires removal on expiry and gives a `410` signal for jobs that close early. Device or backup copies still need a workable removal policy. The existing Careers Denmark and Lever approvals cover bounded interactive mode C. Keep both out of scheduling and caches. This review changes no source adoption state. [Himalayas API](https://himalayas.app/api) · [Himalayas API terms](https://himalayas.app/terms#terms-and-conditions-for-api-users) · [Careers Denmark policies](https://careersdenmark.dk/policies) · [Lever Postings API](https://github.com/Lever/postings-api#introduction)
 
+## M09 retained-row link evidence (2026-12-16)
+
+Browse, For You, retained inspection, resolved Review rows and the Detail header show linked credit. A retained listing supplies the credit target when its host matches the provider site. Off-site listings open through their Detail actions. Source credit follows the content visibility rules for retained rows and personal references.
+
+- **Remote OK.** The legal page requires a link to Remote OK on the screen using its data. The feed FAQ asks public aggregators to link to the original job post. Use the original Remote OK job URL when recorded and verified as on-site. Historical rows missing that URL link to the Remote OK home page for source credit. [Terms](https://www.remoteok.com/legal) · [Feed FAQ](https://www.remoteok.com/faq#feeds-sponsorship)
+- **Himalayas.** The terms require visible credit linking to the job on Himalayas or to himalayas.app. The existing Apply action uses the recorded applicationLink. Keep read-time expiry suppression and the separately operated retention process. [API terms, section 113](https://himalayas.app/terms#terms-and-conditions-for-api-users)
+- **Arbeitnow, Remotive and We Work Remotely** have documented link-back requirements. Their source links use the provider site if the retained listing points off-site or is unavailable. Existing listing and apply targets remain available from Detail. [Arbeitnow terms](https://www.arbeitnow.com/terms/) · [Remotive API terms](https://github.com/remotive-com/remote-jobs-api#terms-of-services) · [We Work Remotely RSS](https://weworkremotely.com/remote-job-rss-feed)
+
+
 ## Milestone 01 sources
 
 ### Freehire

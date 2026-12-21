@@ -14,6 +14,7 @@ import {
 } from "../format";
 import type { Job } from "../types";
 import { ReviewActions } from "./ReviewActions";
+import { SourceCredit } from "./SourceCredit";
 
 /**
  * M05B: one semantic list of compact vacancy rows. Reading order per row:
@@ -41,7 +42,6 @@ export function JobList({
     <ul className="job-list">
       {jobs.map((job) => {
         const areaBadge = workplaceBadge(job);
-        const sources = [...new Set(job.occurrences.map((o) => o.source.name))].join(", ");
         // One explicit date: publication when the source gave one (with its
         // precision), otherwise the first RoleRadar discovery. Both stay
         // distinctly labelled in the detail surface.
@@ -100,7 +100,10 @@ export function JobList({
                 </span>
               )}
               <span className="job-date">{date}</span>
-              <span className="job-source">{sources}</span>
+              {/* M09: source credit as linked names (original listing when
+                  recorded, else the source site) — plain text when no safe
+                  URL exists. */}
+              <SourceCredit occurrences={job.occurrences} />
             </div>
             {job.relevance && (
               <div className="relevance-line" title={relevanceTooltip(job.relevance)}>

@@ -6,6 +6,7 @@ import { useFetch } from "../hooks";
 import type { ReviewRow, ReviewTab } from "../types";
 import type { ReviewFx } from "../reviewActions";
 import { Pagination } from "./Pagination";
+import { SourceCredit } from "./SourceCredit";
 import { EmptyState, ErrorBox, Loading } from "./Status";
 
 export const REVIEW_PAGE_SIZE = 25;
@@ -122,6 +123,10 @@ function ReviewRowItem({
             conflict: {personal.conflict.states.join(" / ")}
           </span>
         )}
+        {/* M09: resolved retained rows carry the same linked source credit as
+            the discovery rows. Reference rows above stay content-free and
+            deliberately get no source link. */}
+        <SourceCredit occurrences={job.occurrences} />
       </div>
       <div className="review-row-actions">
         {personal.basis && (
