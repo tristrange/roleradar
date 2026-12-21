@@ -41,6 +41,9 @@ def probe_cases(origin: str, login: str) -> list[ProbeCase]:
     real Serve proxy would set are simulated explicitly."""
     ok = frozenset({200})
     rejected = frozenset({403})
+    # This route is mounted with both live allowlists empty. The empty JSON
+    # object fails schema validation before any review decision can change.
+    review_path = "/review/vacancies/0"
     return [
         ProbeCase(
             "valid read passes the boundary",
@@ -105,7 +108,7 @@ def probe_cases(origin: str, login: str) -> list[ProbeCase]:
             ok,
         ),
         ProbeCase(
-            "write without Origin rejected",
+            "live write without Origin rejected",
             "POST",
             "/live/lookup",
             (("tailscale-user-login", login),),
@@ -113,7 +116,7 @@ def probe_cases(origin: str, login: str) -> list[ProbeCase]:
             rejected,
         ),
         ProbeCase(
-            "write with foreign Origin rejected",
+            "live write with foreign Origin rejected",
             "POST",
             "/live/lookup",
             (("tailscale-user-login", login), ("origin", "https://evil.example.com")),
@@ -121,12 +124,28 @@ def probe_cases(origin: str, login: str) -> list[ProbeCase]:
             rejected,
         ),
         ProbeCase(
-            "write with exact Origin passes the origin guard (sanitized 404)",
-            "POST",
-            "/live/lookup",
+            "review write without Origin rejected",
+            "PUT",
+            review_path,
+            (("tailscale-user-login", login),),
+            {},
+            rejected,
+        ),
+        ProbeCase(
+            "review write with foreign Origin rejected",
+            "PUT",
+            review_path,
+            (("tailscale-user-login", login), ("origin", "https://evil.example.com")),
+            {},
+            rejected,
+        ),
+        ProbeCase(
+            "review write with exact Origin reaches request validation",
+            "PUT",
+            review_path,
             (("tailscale-user-login", login), ("origin", origin)),
-            {"source": "synthetic-probe"},
-            frozenset({404}),
+            {},
+            frozenset({422}),
         ),
         ProbeCase(
             "ready endpoint passes the boundary",

@@ -769,6 +769,11 @@ uv run python -m roleradar probe-private-boundary \
   --login <owner-login>
 ```
 
+Keep both live allowlists empty for the installed synthetic probe. The
+positive exact-Origin case reaches review request validation (HTTP 422) with
+an empty JSON object. The review decision stays unchanged, and the negative
+live requests reach neither provider route.
+
 Encrypted local backup/restore (INERT until the owner approves storage, copy
 scope, erasure and restore):
 
