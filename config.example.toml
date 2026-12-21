@@ -23,6 +23,19 @@ port = 8000
 # deployment_mode = "tailscale-serve"
 # private_origin = "https://<machine>.<tailnet>.ts.net"   # implicit port 443 only
 # tailscale_owner_login = "<owner-login>"                  # one exact Serve login
+# M09 (ADR 0009 follow-up): optional private read-boundary exclusions — the
+# deployment-specific retained board namespaces that must NOT be served by the
+# first private deployment. Valid ONLY together with deployment_mode =
+# "tailscale-serve"; every entry must be a unique, configured [sources.*] key
+# and must NOT appear in [live_lookup] allow / search_allow — invalid or
+# unknown keys and contradictory live allowlists fail at startup. When set,
+# each vacancy tied to an excluded namespace (directly, via a typed upstream
+# claim / ATS listing identity resolving to that board, or via an
+# excluded-source closure fact) is omitted fail-closed from every private read
+# and review surface; the database and the ordinary local view are unchanged.
+# Keep real namespace names in your git-ignored config.toml only — the values
+# below are placeholders.
+# private_excluded_namespaces = ["ashby-<board-a>", "ashby-<board-b>"]
 
 [http]
 # Finite budgets for one ingestion run.

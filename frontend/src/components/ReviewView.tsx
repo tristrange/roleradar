@@ -59,28 +59,32 @@ function ReviewRowItem({
           <span className="job-sep" aria-hidden="true">·</span>
           <span>acted {formatDateTime(row.decided_at)}</span>
         </div>
-        <div className="job-meta">
-          <span className="job-source">Restore clears the personal decision. It does not reopen a vacancy.</span>
-        </div>
-        <div className="review-row-actions">
-          <button
-            type="button"
-            className="review-btn"
-            disabled={reviewFx.pending || hidden}
-            aria-label={`Restore decision ${row.decision_id} (clears the personal decision)`}
-            onClick={() => {
-              onActStart();
-              settle(
-                reviewFx.act(
-                  { kind: "decision", id: row.decision_id, basis: row.basis },
-                  { label: `decision #${row.decision_id}` },
-                ),
-              );
-            }}
-          >
-            Restore
-          </button>
-        </div>
+        {row.basis && (
+          <>
+            <div className="job-meta">
+              <span className="job-source">Restore clears the personal decision. It does not reopen a vacancy.</span>
+            </div>
+            <div className="review-row-actions">
+              <button
+                type="button"
+                className="review-btn"
+                disabled={reviewFx.pending || hidden}
+                aria-label={`Restore decision ${row.decision_id} (clears the personal decision)`}
+                onClick={() => {
+                  onActStart();
+                  settle(
+                    reviewFx.act(
+                      { kind: "decision", id: row.decision_id, basis: row.basis },
+                      { label: `decision #${row.decision_id}` },
+                    ),
+                  );
+                }}
+              >
+                Restore
+              </button>
+            </div>
+          </>
+        )}
       </li>
     );
   }
@@ -193,7 +197,7 @@ function RestoreButton({
  * Dismissed and Conflicts beside it; Review counts (all personal decisions,
  * independent of Browse filters) label the tabs. Rows sort by latest
  * contributing decision time; reference-only entries keep their original tab
- * with a plain description, the action date and Restore.
+ * with a plain description, the action date and Restore when available.
  */
 export function ReviewView({
   tab,

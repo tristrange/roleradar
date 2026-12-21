@@ -308,6 +308,27 @@ describe("M07A Review destination", () => {
     expect(await screen.findByText(/No conflicting decisions/)).toBeTruthy();
   });
 
+  it("shows a withheld reference without a Restore action or instructions", async () => {
+    const { decisions } = installMockApi();
+    decisions.set(901, {
+      id: 901,
+      vacancyId: 4243,
+      state: "saved",
+      decidedAt: "2026-12-06T09:00:00+00:00",
+      basis: "",
+      reference: {
+        vacancy_id: 4243,
+        resolution: "Withheld in private mode",
+        reason: "withheld_private_exclusion",
+      },
+    });
+    renderAppAt("/?dest=review");
+
+    expect(await screen.findByText("Withheld in private mode")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Restore decision 901/ })).toBeNull();
+    expect(screen.queryByText(/Restore clears the personal decision/)).toBeNull();
+  });
+
   it("renders a reference-only row with plain description, action date and Restore", async () => {
     installMockApi({ withReference: true });
     renderAppAt("/?dest=review");

@@ -50,6 +50,7 @@ from roleradar.catalog.decisions import (
     UNDO_RECEIPT_MAX_AGE_SECONDS,
     ActionTarget,
     ActionTargetError,
+    DecisionStatus,
     ResolvedDecision,
     affected_entries,
     decision_association_context,
@@ -60,12 +61,14 @@ from roleradar.catalog.decisions import (
     new_receipt_token,
     occurrence_reference_lawful,
     parse_basis,
+    reference_is_withheld,
     resolve_action_target,
     resolve_all,
     vacancy_basis_payload,
 )
 from roleradar.catalog.policies import restricted_sources
 from roleradar.config import SourceConfig
+from roleradar.exclusion import PrivateExclusions
 from roleradar.ingestion.lock import InfrastructureError, IngestionLock, LockBusyError
 from roleradar.models import VacancyDecision
 
@@ -136,17 +139,37 @@ class ReviewWriter:
         session_factory: sessionmaker[Session],
         sources: dict[str, SourceConfig],
         now: Any,
+        exclusions: PrivateExclusions | None = None,
     ) -> None:
         self._engine = engine
         self._factory = session_factory
         self._sources = sources
         self._now = now
+        # M09 (ADR 0009 follow-up): private read-boundary exclusions. Withheld
+        # vacancies never get an action basis and never accept a write or Undo.
+        self._exclusions = exclusions
         # Per-process basis signing key: a restart invalidates outstanding
         # bases, which then answer typed 409 and are refreshed by a fresh read.
         self._key = new_basis_key()
         self._receipt_token: str | None = None
         self._receipt: UndoRecord | None = None
         self._last_request_key: str | None = None
+
+    # -- M09 exclusion helpers ------------------------------------------------
+
+    def _excluded_ids(self, session: Session) -> frozenset[int]:
+        """Vacancy handles withheld by the private read boundary at this snapshot."""
+        if self._exclusions is None:
+            return frozenset()
+        return self._exclusions.vacancy_ids(session)
+
+    def _occ_withheld(self, session: Session) -> Any:
+        """Predicate marking occurrences tied to an excluded namespace (Undo)."""
+        if self._exclusions is None:
+            return None
+        exclusions = self._exclusions
+        mc = exclusions.matching.with_persisted_boards(session)
+        return lambda occ: exclusions.occurrence_tied(occ, mc)
 
     # -- basis issuance (read side; called from app.py) ----------------------
 
@@ -156,20 +179,29 @@ class ReviewWriter:
         handle_id: int,
         now: datetime,
         resolutions: list[ResolvedDecision] | None = None,
+        *,
+        excluded: frozenset[int] | None = None,
     ) -> str | None:
         """Issue a vacancy action basis for a valid retained target, or None
-        when the handle is not currently eligible (no basis is issued then)."""
+        when the handle is not currently eligible (no basis is issued then).
+        M09: a private-exclusion-withheld handle is never eligible."""
         restricted = restricted_sources(session, self._sources)
+        if excluded is None:
+            excluded = self._excluded_ids(session)
         try:
-            target = resolve_action_target(session, handle_id, now, restricted)
+            target = resolve_action_target(session, handle_id, now, restricted, excluded=excluded)
         except ActionTargetError:
             return None
         if resolutions is None:
-            resolutions = resolve_all(session, now, restricted)
+            resolutions = resolve_all(session, now, restricted, excluded=excluded)
         affected = affected_entries(resolutions, target.vacancy.id)
         return issue_basis(self._key, vacancy_basis_payload(target, affected))
 
     def issue_decision_basis(self, session: Session, resolved: ResolvedDecision) -> str:
+        # M09: a withheld (EXCLUDED) reference is retained content-free but
+        # never actionable — no basis is issued for it.
+        if resolved.status == DecisionStatus.EXCLUDED:
+            return ""
         return issue_basis(self._key, decision_basis_payload(session, resolved))
 
     # -- retry preconditions (under the writer lock) ---------------------------
@@ -212,6 +244,10 @@ class ReviewWriter:
         if not record.prior:
             return False
         p = record.prior[0]
+        if reference_is_withheld(
+            session, p["vacancy_id"], p.get("occurrence_id"), self._excluded_ids(session)
+        ):
+            return False
         if handle_status(session, record.handle) != record.identity.get("handle_status"):
             return False
         current = decision_association_context(session, p["vacancy_id"], p.get("occurrence_id"))
@@ -285,12 +321,13 @@ class ReviewWriter:
     ) -> tuple[ReviewActionResult, UndoRecord | None]:
         now = self._now()
         restricted = restricted_sources(session, self._sources)
+        excluded = self._excluded_ids(session)
         try:
-            target = resolve_action_target(session, job_id, now, restricted)
+            target = resolve_action_target(session, job_id, now, restricted, excluded=excluded)
         except ActionTargetError as exc:
             status = 404 if exc.code == "unknown_target" else 409
             raise ReviewError(status, exc.code, exc.args[0] if exc.args else exc.code) from None
-        resolutions = resolve_all(session, now, restricted)
+        resolutions = resolve_all(session, now, restricted, excluded=excluded)
         affected = affected_entries(resolutions, target.vacancy.id)
         current = vacancy_basis_payload(target, affected)
         states = {e[1] for e in affected}
@@ -514,13 +551,20 @@ class ReviewWriter:
                     None,
                 )
             raise ReviewError(404, "unknown_target", f"unknown decision: {decision_id}")
-        resolved = resolve_all(session, now, restricted)
+        resolved = resolve_all(session, now, restricted, excluded=self._excluded_ids(session))
         match = next((r for r in resolved if r.decision.id == decision_id), None)
         if match is None or match.status.value == "resolved":
             raise ReviewError(
                 409,
                 "invalid_transition",
                 "this action cannot clear a resolved group; use the vacancy restore action",
+            )
+        if match.status == DecisionStatus.EXCLUDED:
+            # M09: a withheld reference is retained content-free but inert.
+            raise ReviewError(
+                409,
+                "withheld_private_exclusion",
+                "this reference is withheld by the private read boundary and cannot be changed",
             )
         current = decision_basis_payload(session, match)
         if current != payload:
@@ -632,14 +676,17 @@ class ReviewWriter:
         self, session: Session, record: UndoRecord, now: datetime
     ) -> ReviewActionResult:
         restricted = restricted_sources(session, self._sources)
+        excluded = self._excluded_ids(session)
         if record.action == "vacancy":
             try:
-                target = resolve_action_target(session, record.handle, now, restricted)
+                target = resolve_action_target(
+                    session, record.handle, now, restricted, excluded=excluded
+                )
             except ActionTargetError as exc:
                 raise ReviewError(
                     409, "stale_receipt", exc.args[0] if exc.args else exc.code
                 ) from None
-            resolutions = resolve_all(session, now, restricted)
+            resolutions = resolve_all(session, now, restricted, excluded=excluded)
             affected = affected_entries(resolutions, target.vacancy.id)
             identity = {
                 "handle": record.handle,
@@ -673,7 +720,11 @@ class ReviewWriter:
             # detached).
             for p in record.prior:
                 occ_ref = occurrence_reference_lawful(
-                    session, p.get("occurrence_id"), now, restricted
+                    session,
+                    p.get("occurrence_id"),
+                    now,
+                    restricted,
+                    occ_withheld=self._occ_withheld(session),
                 )
                 session.add(
                     VacancyDecision(
@@ -708,6 +759,10 @@ class ReviewWriter:
                 409, "stale_receipt", "the handle's identity changed after the original action"
             )
         p = record.prior[0]
+        if reference_is_withheld(session, p["vacancy_id"], p.get("occurrence_id"), excluded):
+            raise ReviewError(
+                409, "stale_receipt", "the reference is withheld by the private read boundary"
+            )
         # Revalidate the reference's full catalog association under the lock:
         # recreating against an occurrence whose group has since moved would
         # silently transfer the decision to a different vacancy.
@@ -721,7 +776,13 @@ class ReviewWriter:
                 "the reference's catalog association changed after the original action "
                 "(merge, split or retention replan); the undo receipt no longer applies",
             )
-        occ_ref = occurrence_reference_lawful(session, p.get("occurrence_id"), now, restricted)
+        occ_ref = occurrence_reference_lawful(
+            session,
+            p.get("occurrence_id"),
+            now,
+            restricted,
+            occ_withheld=self._occ_withheld(session),
+        )
         session.add(
             VacancyDecision(
                 state=p["state"],
