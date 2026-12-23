@@ -9,6 +9,8 @@ import { OperationsView } from "./components/OperationsView";
 import { ReviewView } from "./components/ReviewView";
 import { useFetch, useQueryState } from "./hooks";
 import { useReviewActions } from "./reviewActions";
+import { WorkspaceShell } from "./workspace/WorkspaceShell";
+import type { DetailMode } from "./workspace/WorkspaceShell";
 import type {
   AvailabilityMode,
   Destination,
@@ -23,29 +25,15 @@ export interface AppProps {
   isPrivate?: boolean;
 }
 
-const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
-  { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
-  {
-    id: "foryou",
-    label: "For You",
-    hint: "Combined scope in deterministic relevance order (your private profile, read-time only)",
-  },
-  {
-    id: "review",
-    label: "Review",
-    hint: "your saved, dismissed and conflicting vacancies (personal decisions, ADR 0008)",
-  },
-  {
-    id: "live",
-    label: "Live search",
-    hint: "explicit, transient provider lookups — nothing is saved",
-  },
-  {
-    id: "ops",
-    label: "Operations",
-    hint: "catalog inventory, ingestion runs, source health and retention diagnostics",
-  },
-];
+/**
+ * Task 02 integration point for the detail presentation mode.
+ * "modal" (current): the existing focus-trapped JobDetail overlay; the
+ * background app is inert while it is open.
+ * "panel" (integration): the detail renders as a nonmodal sibling of the
+ * list via WorkspaceShell's detailPane slot; the list is never inert.
+ * The integrator flips this constant and supplies the panel variant.
+ */
+const DETAIL_MODE: DetailMode = "modal";
 
 function parseDest(raw: string | null): Destination {
   return raw === "foryou" || raw === "review" || raw === "live" || raw === "ops" ? raw : "browse";
@@ -190,47 +178,13 @@ export default function App({ isPrivate = false }: AppProps = {}) {
 
   const discoveryOpen = dest === "browse" || dest === "foryou";
 
-  return (
-    <>
-      {/* While the detail dialog is open the background app is inert, so
-          focus and screen readers stay inside the modal. */}
-      <div className="app" {...(jobId !== null ? { inert: true } : {})}>
-      <header className="header">
-        <div className="brand">
-          <h1>RoleRadar</h1>
-          <p className="tagline">Private job search · local catalog only</p>
-        </div>
-        <nav className="nav" aria-label="Destinations">
-          {DESTINATIONS.map((d) => (
-            <a
-              key={d.id}
-              href={hrefFor(d.id)}
-              className={dest === d.id ? "nav-link nav-active" : "nav-link"}
-              aria-current={dest === d.id ? "page" : undefined}
-              title={d.hint}
-              onClick={(e) => {
-                e.preventDefault();
-                goTo(d.id);
-              }}
-            >
-              {d.label}
-            </a>
-          ))}
-        </nav>
-        <label className="appearance-label">
-          <span className="appearance-text">Appearance</span>
-          <select
-            aria-label="Appearance"
-            value={appearance}
-            onChange={(e) => setAppearance(e.target.value as "system" | "light" | "dark")}
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </label>
-      </header>
+  // Task 02: inert applies ONLY to the modal detail variant. When the
+  // integration switches DETAIL_MODE to "panel", the list stays interactive
+  // beside the nonmodal detail pane.
+  const modalDetailOpen = DETAIL_MODE === "modal" && jobId !== null;
 
+  const viewContent = (
+    <>
       {discoveryOpen && (
         <DiscoveryView
           dest={dest}
@@ -272,13 +226,44 @@ export default function App({ isPrivate = false }: AppProps = {}) {
       {dest === "ops" && (
         <OperationsView onInspectRetained={() => wrappedUpdate({ dest: null, inspect: "1", page: null, job: null })} />
       )}
-
       <footer className="footer">
         Browsing the local catalog never contacts providers — only an explicit Live search sends the
         necessary request parameters to the selected provider. Provider links open the source's own
         listing.
       </footer>
+    </>
+  );
 
+  return (
+    <>
+      {/* While the modal detail dialog is open the background app is inert,
+          so focus and screen readers stay inside the modal. In panel mode
+          the list is never inert — the detail is a sibling, not an overlay.
+          The `app` class is retained for shared-test compatibility; the
+          rr-ws-app-root class neutralizes the legacy global .app box styles. */}
+      <div className="app rr-ws-app-root" {...(modalDetailOpen ? { inert: true } : {})}>
+        <WorkspaceShell
+          dest={dest}
+          hrefFor={hrefFor}
+          onNavigate={goTo}
+          appearance={appearance}
+          onAppearanceChange={setAppearance}
+          detailMode={DETAIL_MODE}
+          detailPane={
+            DETAIL_MODE === "panel" && jobId !== null ? (
+              <JobDetail
+                jobId={jobId}
+                state={detail}
+                onClose={() => wrappedUpdate({ job: null })}
+                onInspect={() => wrappedUpdate({ inspect: "1" })}
+                fallbackFocus={resultsHeadingRef}
+                reviewFx={reviewFx}
+              />
+            ) : undefined
+          }
+        >
+          {viewContent}
+        </WorkspaceShell>
       </div>
 
       {/* M07A: committed review changes are announced without moving focus,
@@ -310,7 +295,10 @@ export default function App({ isPrivate = false }: AppProps = {}) {
         </div>
       )}
 
-      {jobId !== null && (
+      {/* Modal detail variant (DETAIL_MODE === "modal"): the existing
+          focus-trapped overlay. In panel mode the detail renders inside
+          WorkspaceShell's detailPane slot instead. */}
+      {DETAIL_MODE === "modal" && jobId !== null && (
         <JobDetail
           jobId={jobId}
           state={detail}
