@@ -65,6 +65,9 @@ class FakeOcc:
         ("Canada", False),
         ("Australia", False),
         ("United Kingdom", False),
+        ("United States", False),
+        ("United States of America", False),
+        ("🇺🇸 United States of America", False),  # WWR country-element shape
         # Qualified or unrecognized phrases must NOT count as evidence:
         ("Anywhere in the US", None),  # cover phrase qualified by a non-DK place
         ("Toronto", None),  # a city is not a reliable exclusion signal
@@ -86,6 +89,8 @@ def test_item_covers_denmark_three_states(item: str, expected: bool | None) -> N
         (["Anywhere in the US"], "unknown"),  # unreliable -> unknown, not eligible
         (["Toronto"], "unknown"),
         (["US Only"], "ineligible"),
+        (["United States"], "ineligible"),
+        (["United States", "Canada"], "ineligible"),
         (["Europe", "US Only"], "eligible"),  # OR alternatives: Europe permits DK
     ],
 )
