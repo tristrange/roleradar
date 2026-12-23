@@ -199,7 +199,6 @@ export function DetailBody({
 }) {
   const TitleTag = `h${headingLevel}` as "h1" | "h2" | "h3";
   const whyId = `${titleId}-why`;
-  const reviewId = `${titleId}-review`;
 
   return (
     <div className="rr-detail-body" data-presentation={presentation}>
@@ -239,8 +238,7 @@ export function DetailBody({
           <ActionLinks job={job} />
 
           {reviewFx && job.action_basis && (
-            <div className="detail-review rr-detail-review" role="group" aria-labelledby={reviewId}>
-              <h3 id={reviewId}>Review</h3>
+            <div className="detail-review rr-detail-review" role="group" aria-label="Review actions">
               <div className="detail-review-row">
                 <span
                   className={`badge ${
@@ -305,12 +303,9 @@ export function DetailBody({
           <div className="rr-detail-why" role="group" aria-labelledby={whyId}>
             <h3 id={whyId}>{job.relevance ? "Why ranked here" : "Why this appears"}</h3>
             <dl className="kv">
-              <dt>Workplace (shared verdict)</dt>
+              <dt>Workplace</dt>
               <dd title={job.workplace?.evidence ?? ""}>
                 {workplaceLabel(job.workplace)}
-                {job.workplace?.field && job.workplace?.source_key
-                  ? ` — via ${job.workplace.field}, source ${job.workplace.source_key}`
-                  : ""}
               </dd>
               <dt>Work mode</dt>
               <dd>{workModeLabel(job.work_mode)}</dd>
@@ -348,20 +343,30 @@ export function DetailBody({
                       {job.relevance.suitability}
                     </span>{" "}
                     <span className="badge badge-unknown">
-                      uncertainty {job.relevance.uncertainty}
-                    </span>{" "}
-                    <span className="badge badge-unknown">
                       role: {roleMatchLabel(job.relevance.role_match)}
-                    </span>{" "}
-                    <span className="relevance-note">
-                      read-time, not saved · rules v{job.relevance.rules_version} · profile{" "}
-                      {job.relevance.profile_source} · scope {job.relevance.scope} · order key [
-                      {job.relevance.sort_key.join(", ")}]
                     </span>
+                    {job.relevance.unknowns.length > 0 && (
+                      <span className="relevance-note">
+                        {" "}· unknown: {job.relevance.unknowns.join(", ")}
+                      </span>
+                    )}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {job.relevance && (
+              <details className="disclosure rr-detail-disclosure">
+                <summary>Ranking detail — dimensions, evidence and rule metadata</summary>
+                <dl className="kv">
+                  <dt>Rule set</dt>
+                  <dd>
+                    rules v{job.relevance.rules_version} · profile {job.relevance.profile_source} ·
+                    scope {job.relevance.scope} · order key [{job.relevance.sort_key.join(", ")}] ·
+                    uncertainty {job.relevance.uncertainty} · read-time, not saved
                   </dd>
                   {job.relevance.dimensions.map((d) => (
                     <Fragment key={d.dimension}>
-                      <dt>Relevance · {d.dimension}</dt>
+                      <dt>{d.dimension}</dt>
                       <dd>
                         {d.value}
                         {d.unknown && <span className="badge badge-unknown">unknown</span>}
@@ -371,13 +376,11 @@ export function DetailBody({
                       </dd>
                     </Fragment>
                   ))}
-                  <dt>Relevance · unknowns</dt>
-                  <dd>{job.relevance.unknowns.join(", ") || "none"}</dd>
-                  <dt>Relevance · reasons</dt>
+                  <dt>Reasons</dt>
                   <dd>{job.relevance.reasons.join(" · ") || "none"}</dd>
-                </>
-              )}
-            </dl>
+                </dl>
+              </details>
+            )}
           </div>
 
           <details className="disclosure rr-detail-disclosure">

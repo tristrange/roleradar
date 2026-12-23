@@ -158,7 +158,7 @@ describe("JobList Copenhagen cards", () => {
     expect(screen.queryByText(/Published/)).toBeNull();
   });
 
-  it("preserves day-precision publication labeling", () => {
+  it("preserves day-precision publication labeling (compact card form)", () => {
     const j = job({
       id: 1,
       title: "Data Engineer",
@@ -166,7 +166,7 @@ describe("JobList Copenhagen cards", () => {
       published_at_precision: "day",
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
-    expect(screen.getByText(/Published 2026-11-30 \(day precision\)/)).toBeTruthy();
+    expect(screen.getByText(/Published 2026-11-30 \(day\)/)).toBeTruthy();
   });
 
   it("applies rr-card-selected and aria-current when selectedId matches", () => {
@@ -207,7 +207,7 @@ describe("JobList Copenhagen cards", () => {
     expect(screen.getByText("outside area")).toBeTruthy();
   });
 
-  it("preserves eligibility labels for remote rows", () => {
+  it("preserves eligibility labels for remote rows (compact card form)", () => {
     const j = job({
       id: 1,
       title: "Remote Role",
@@ -215,7 +215,7 @@ describe("JobList Copenhagen cards", () => {
       denmark_eligibility: "unknown",
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
-    expect(screen.getByText("Denmark eligibility unverified")).toBeTruthy();
+    expect(screen.getByText("DK eligibility unknown")).toBeTruthy();
   });
 
   it("preserves content-removed and unknown-employer fallbacks", () => {
@@ -372,7 +372,7 @@ describe("ReviewActions one-tap decisions", () => {
     expect(id0).not.toBe(id1);
   });
 
-  it("shows the detail-variant hint text", () => {
+  it("omits the verbose hint text in the detail variant (pre-PR correction: instructions moved to contextual help)", () => {
     render(
       <ReviewActions
         job={{ ...baseJob, personal_state: "unreviewed", action_basis: "basis-1" }}
@@ -381,10 +381,10 @@ describe("ReviewActions one-tap decisions", () => {
         variant="detail"
       />,
     );
-    expect(screen.getByText(/Save keeps this vacancy in Browse/)).toBeTruthy();
+    expect(screen.queryByText(/Save keeps this vacancy in Browse/)).toBeNull();
   });
 
-  it("shows the conflict-specific hint in the detail variant", () => {
+  it("omits the conflict-specific hint in the detail variant (pre-PR correction)", () => {
     render(
       <ReviewActions
         job={{ ...baseJob, personal_state: "conflict", action_basis: "basis-1" }}
@@ -393,7 +393,7 @@ describe("ReviewActions one-tap decisions", () => {
         variant="detail"
       />,
     );
-    expect(screen.getByText(/Restore both decisions clears all contributing/)).toBeTruthy();
+    expect(screen.queryByText(/Restore both decisions clears all contributing/)).toBeNull();
   });
 
   it("supports keyboard operation (Enter and Space activate buttons)", async () => {
@@ -514,7 +514,7 @@ describe("source attribution in cards", () => {
 // --- Role match distinction -------------------------------------------------------
 
 describe("role match distinction in cards", () => {
-  it("renders the role match label and reasons when relevance is present", () => {
+  it("renders the role match label and unknowns when relevance is present (reasons move to tooltip/detail)", () => {
     const j = job({
       id: 1,
       title: "Backend Engineer",
@@ -529,13 +529,16 @@ describe("role match distinction in cards", () => {
         suitability: "strong",
         uncertainty: "low",
         reasons: ["backend family match"],
-        unknowns: [],
+        unknowns: ["seniority", "technical"],
         dimensions: [],
       },
     });
     render(<JobList jobs={[j]} onSelect={() => {}} />);
     expect(screen.getByText("preferred role family")).toBeTruthy();
-    expect(screen.getByText("backend family match")).toBeTruthy();
+    // Pre-PR correction: the card shows the role-match label + unknowns;
+    // full reasons live in the tooltip and detail surface.
+    expect(screen.getByText(/unknown: seniority, technical/)).toBeTruthy();
+    expect(screen.queryByText("backend family match")).toBeNull();
   });
 
   it("omits the relevance line when relevance is absent (newest order)", () => {

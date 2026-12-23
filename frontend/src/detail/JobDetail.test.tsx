@@ -223,7 +223,7 @@ describe("JobDetail presentation=modal (default)", () => {
     expect(within(dialog).getByText(/Apply: no supported application link recorded/)).toBeInTheDocument();
   });
 
-  it("shows 'Why ranked here' with relevance dimensions when relevance is present", () => {
+  it("shows 'Why ranked here' with relevance summary and dimensions behind a disclosure", () => {
     const job = makeJob({ id: 1, relevance: RELEVANCE_STRONG });
     renderDetail(
       <JobDetail
@@ -234,9 +234,12 @@ describe("JobDetail presentation=modal (default)", () => {
     );
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Why ranked here")).toBeInTheDocument();
-    expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
-    expect(within(dialog).getByText("Relevance · unknowns")).toBeInTheDocument();
-    expect(within(dialog).getByText(/read-time, not saved/)).toBeInTheDocument();
+    // The summary shows suitability and role match in normal language.
+    expect(within(dialog).getByText(/strong/)).toBeInTheDocument();
+    // Raw dimensions, order keys and rule versions are behind a disclosure.
+    expect(
+      within(dialog).getByText(/Ranking detail — dimensions, evidence and rule metadata/),
+    ).toBeInTheDocument();
   });
 
   it("shows 'Why this appears' without relevance, keeping uncertainty visible", () => {
@@ -288,7 +291,7 @@ describe("JobDetail presentation=modal (default)", () => {
       />,
     );
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Review", { selector: "h3" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("group", { name: "Review actions" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Save Backend Engineer" })).toBeInTheDocument();
     // Undo is inside the dialog.
     expect(within(dialog).getByRole("button", { name: /Undo / })).toBeInTheDocument();

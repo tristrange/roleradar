@@ -94,15 +94,6 @@ export function ReviewActions({
           Dismiss
         </button>
       )}
-      {variant === "detail" && (
-        <p className="review-hint">
-          {isUnreviewed
-            ? "Save keeps this vacancy in Browse and For You and collects it in Review. Dismiss hides it from discovery (Review → Dismissed → Restore recovers it)."
-            : state === "conflict"
-              ? "Restore both decisions clears all contributing decisions for this group. It does not reopen a vacancy."
-              : "Restore clears the personal decision. It does not reopen a vacancy. To change one decision into the other, restore first."}
-        </p>
-      )}
     </div>
   );
 }

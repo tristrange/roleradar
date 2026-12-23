@@ -535,7 +535,7 @@ describe("Browse discovery", () => {
     await userEvent.click(screen.getByRole("button", { name: "Remote" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=remote"));
     expect(await findResultText("Remote Python Developer")).toBeInTheDocument();
-    expect(screen.getAllByText("Denmark eligibility unverified").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("DK eligibility unknown").length).toBeGreaterThan(0);
     // Combined = union of both groups.
     await userEvent.click(screen.getByRole("button", { name: "Combined" }));
     await waitFor(() => expect(jobsCalls(calls).at(-1)).toContain("view=combined"));
@@ -723,7 +723,8 @@ describe("Browse discovery", () => {
     installMockApi();
     window.history.replaceState(null, "", "/?q=Data%20Engineer");
     render(<App />);
-    expect(await screen.findByText(/Published 2026-11-30 \(day precision\)/)).toBeInTheDocument();
+    // Card shows the compact form; the full precision label is in the tooltip.
+    expect(await screen.findByText(/Published 2026-11-30 \(day\)/)).toBeInTheDocument();
     expect(screen.queryByText("2026-11-30 00:00 UTC")).not.toBeInTheDocument();
   });
 
@@ -991,9 +992,11 @@ describe("Detail modal", () => {
     );
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Why ranked here")).toBeInTheDocument();
-    expect(within(dialog).getByText("Relevance · occupation")).toBeInTheDocument();
-    expect(within(dialog).getByText("Relevance · unknowns")).toBeInTheDocument();
-    expect(within(dialog).getByText(/read-time, not saved/)).toBeInTheDocument();
+    // Raw dimensions and rule metadata are behind a disclosure (pre-PR
+    // correction: compact hierarchy, raw fields in disclosures).
+    expect(
+      within(dialog).getByText(/Ranking detail — dimensions, evidence and rule metadata/),
+    ).toBeInTheDocument();
   });
 
   it("keeps the committed query in the URL while a detail is open", async () => {

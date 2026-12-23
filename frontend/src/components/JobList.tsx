@@ -18,6 +18,33 @@ import "../cards/cards.css";
 import { ReviewActions } from "./ReviewActions";
 import { SourceCredit } from "./SourceCredit";
 
+/** Compact date for the card meta row: the date part only, with the full
+ * timestamp preserved in the title tooltip. Publication and discovery stay
+ * distinctly labelled (M05). */
+function compactCardDate(job: Job): { label: string; full: string } {
+  if (job.published_at) {
+    const full = `Published ${formatPublished(job.published_at, job.published_at_precision)}`;
+    const day = job.published_at.slice(0, 10);
+    const precision = job.published_at_precision === "day" ? " (day)" : "";
+    return { label: `Published ${day}${precision}`, full };
+  }
+  const full = `Discovered ${formatDateTime(firstDiscoveredAt(job))}`;
+  return { label: `Discovered ${firstDiscoveredAt(job).slice(0, 10)}`, full };
+}
+
+/** Compact eligibility label for the card; the full label stays in the
+ * tooltip and detail surface. Unknowns remain explicitly labelled. */
+function compactEligibilityLabel(eligibility: Job["denmark_eligibility"]): string {
+  switch (eligibility) {
+    case "eligible":
+      return "DK-eligible";
+    case "ineligible":
+      return "Not DK-eligible";
+    case "unknown":
+      return "DK eligibility unknown";
+  }
+}
+
 /**
  * M05B: one semantic list of compact vacancy rows. Reading order per row:
  * title first (the row action), employer and location second, then mode,
@@ -57,10 +84,9 @@ export function JobList({
         const selected = selectedId != null && selectedId === job.id;
         // One explicit date: publication when the source gave one (with its
         // precision), otherwise the first RoleRadar discovery. Both stay
-        // distinctly labelled in the detail surface.
-        const date = job.published_at
-          ? `Published ${formatPublished(job.published_at, job.published_at_precision)}`
-          : `Discovered ${formatDateTime(firstDiscoveredAt(job))}`;
+        // distinctly labelled in the detail surface. The card shows a compact
+        // form; the full timestamp is in the tooltip.
+        const date = compactCardDate(job);
         return (
           <li
             key={job.id}
@@ -100,13 +126,16 @@ export function JobList({
               )}
             </div>
             <div className="job-meta">
-              <span className="job-date rr-card-date">{date}</span>
+              <span className="job-date rr-card-date" title={date.full}>{date.label}</span>
               <span className={`badge badge-mode-${job.work_mode}`}>
                 {workModeLabel(job.work_mode)}
               </span>
               {job.work_mode === "remote" && (
-                <span className={eligibilityClass(job.denmark_eligibility)}>
-                  {eligibilityLabel(job.denmark_eligibility)}
+                <span
+                  className={eligibilityClass(job.denmark_eligibility)}
+                  title={eligibilityLabel(job.denmark_eligibility)}
+                >
+                  {compactEligibilityLabel(job.denmark_eligibility)}
                 </span>
               )}
               {areaBadge && (
@@ -132,13 +161,18 @@ export function JobList({
             </div>
             {job.relevance && (
               <div className="relevance-line" title={relevanceTooltip(job.relevance)}>
-                {/* M06A.1: the list line prefers the occupational role-match
-                    label plus short evidence; the overall suitability stays in
-                    the tooltip and the detail. */}
+                {/* M06A.1: the list line shows only the occupational role-match
+                    label; full reasons, dimensions and rule metadata live in
+                    the tooltip and the detail surface (pre-PR correction:
+                    raw evidence moves to disclosures, cards stay compact). */}
                 <span className={roleMatchClass(job.relevance.role_match)}>
                   {roleMatchLabel(job.relevance.role_match)}
                 </span>
-                <span className="relevance-reasons">{job.relevance.reasons.join(" · ")}</span>
+                {job.relevance.unknowns.length > 0 && (
+                  <span className="relevance-reasons">
+                    unknown: {job.relevance.unknowns.join(", ")}
+                  </span>
+                )}
               </div>
             )}
           </li>

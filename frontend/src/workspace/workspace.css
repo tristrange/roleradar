@@ -399,7 +399,7 @@ div.app.rr-ws-app-root {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 60px;
+  height: 52px;
   padding: 0 14px;
   padding-top: env(safe-area-inset-top, 0px);
   background: var(--rr-ws-tint);
@@ -637,7 +637,7 @@ div.app.rr-ws-app-root {
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 20px 22px 32px;
+  padding: 14px 18px 24px;
 }
 
 .rr-ws-detail-pane {
@@ -652,11 +652,11 @@ div.app.rr-ws-app-root {
 
 @media (min-width: 781px) and (max-width: 1150px) {
   .rr-ws-content {
-    padding: 16px 18px 28px;
+    padding: 12px 14px 20px;
   }
 
   .rr-ws-detail-pane {
-    padding: 16px 18px 28px;
+    padding: 12px 14px 20px;
   }
 }
 
@@ -673,7 +673,7 @@ div.app.rr-ws-app-root {
 
   .rr-ws-content {
     flex: 1;
-    padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 12px calc(10px + env(safe-area-inset-bottom, 0px));
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
   }
@@ -688,7 +688,7 @@ div.app.rr-ws-app-root {
 
 @media (max-width: 375px) {
   .rr-ws-content {
-    padding: 12px 10px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 10px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 }
 

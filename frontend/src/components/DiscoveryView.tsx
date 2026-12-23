@@ -750,44 +750,7 @@ export function DiscoveryView({
         </h2>
         {headingAction != null && <div className="cph-head-action">{headingAction}</div>}
       </div>
-      {forYouNote && <p className="area-note cph-note">{forYouNote}</p>}
-      {dest === "foryou" && (
-        <p className="area-note cph-note">
-          <a
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
-              // Keep the current geographic scope explicitly; the order change
-              // alters the result set, so pagination and any selection reset.
-              // M05D follow-up (M05C review finding 2): set the EXPLICIT
-              // newest-first override — dropping `order` would fall back to
-              // the saved private Browse preference, which may be relevance.
-              update({
-                dest: null,
-                order: "newest",
-                view: view === "all" ? null : view,
-                page: null,
-                job: null,
-              });
-            }}
-          >
-            Browse the same scope newest-first
-          </a>
-        </p>
-      )}
       <ViewTabs view={view} onChange={setView} />
-      {/* Copenhagen: the scope explanations moved from permanent panels to
-          contextual help beside the scope tabs (on demand). The ranking /
-          profile fallback (forYouNote) and the inspection status below stay
-          visible. */}
-      {(areaNote || combinedNote || remoteNote) && (
-        <details className="cph-scope-help">
-          <summary className="cph-scope-help-summary">About this scope</summary>
-          {areaNote && <p className="area-note">{areaNote}</p>}
-          {combinedNote && <p className="area-note">{combinedNote}</p>}
-          {remoteNote && <p className="area-note">{remoteNote}</p>}
-        </details>
-      )}
       <FilterBar
         dest={dest}
         view={view}
@@ -852,7 +815,8 @@ export function DiscoveryView({
 
       {/* One count for the active query, with a page range; never a stale
           count while a new query loads. Copenhagen: the count shares an
-          always-visible row with the order (sort) control. */}
+          always-visible row with the order (sort) control and the contextual
+          help disclosure (pre-PR correction: no extra vertical row). */}
       <div className="cph-countrow">
         {!jobs.loading && jobs.data && jobs.data.total > 0 && (
           <p className="result-count" role="status">
@@ -860,6 +824,39 @@ export function DiscoveryView({
             {Math.min(jobs.data.offset + jobs.data.items.length, jobs.data.total)} of{" "}
             {jobs.data.total} matching {availability === "inspect" ? "retained entries" : "jobs"}
           </p>
+        )}
+        {(areaNote || combinedNote || remoteNote || forYouNote || dest === "foryou") && (
+          <details className="cph-scope-help">
+            <summary className="cph-scope-help-summary">About this view</summary>
+            {forYouNote && <p className="area-note">{forYouNote}</p>}
+            {areaNote && <p className="area-note">{areaNote}</p>}
+            {combinedNote && <p className="area-note">{combinedNote}</p>}
+            {remoteNote && <p className="area-note">{remoteNote}</p>}
+            {dest === "foryou" && (
+              <p className="area-note">
+                <a
+                  href="#"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    // Keep the current geographic scope explicitly; the order
+                    // change alters the result set, so pagination and any
+                    // selection reset. Set the EXPLICIT newest-first override —
+                    // dropping `order` would fall back to the saved private
+                    // Browse preference, which may be relevance.
+                    update({
+                      dest: null,
+                      order: "newest",
+                      view: view === "all" ? null : view,
+                      page: null,
+                      job: null,
+                    });
+                  }}
+                >
+                  Browse the same scope newest-first
+                </a>
+              </p>
+            )}
+          </details>
         )}
         <div className="cph-sort">
           <span className="cph-sort-label">Order</span>
