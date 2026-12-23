@@ -87,6 +87,10 @@ case "$cmd" in
       touch "$STUB_STATE/running-$label"
       if [ "$label" = "com.roleradar.scheduler" ]; then
         nohup bash -c 'exec -a "roleradar schedule" sleep 120' >/dev/null 2>&1 &
+        echo $! > "$STUB_STATE/scheduler-fake.pid"
+        # register the fake in the stub ps table so the wrapper's
+        # token-verified process detection can see it (and only it)
+        echo "$! roleradar schedule 120" >> "${ROLERADAR_PS_TABLE:-$STUB_STATE/ps-table}"
       fi
       if [ "$label" = "com.roleradar.web" ] && [ "${STUB_LAUNCHCTL_RUN_WEB:-0}" = "1" ]; then
         # simulate launchd actually running the job: run the real wrapper with
@@ -106,8 +110,9 @@ case "$cmd" in
     if [ "${STUB_LAUNCHCTL_BOOTOUT_FAIL:-0}" = "1" ]; then exit 1; fi
     if [ -f "$STUB_STATE/bootout-after-start" ]; then exit 1; fi
     rm -f "$STUB_STATE/loaded-$label" "$STUB_STATE/running-$label"
-    if [ "$label" = "com.roleradar.scheduler" ]; then
-      pkill -TERM -f "roleradar schedule" 2>/dev/null || true
+    if [ "$label" = "com.roleradar.scheduler" ] && [ -f "$STUB_STATE/scheduler-fake.pid" ]; then
+      kill -TERM "$(cat "$STUB_STATE/scheduler-fake.pid")" 2>/dev/null || true
+      rm -f "$STUB_STATE/scheduler-fake.pid"
     fi
     if [ "$label" = "com.roleradar.web" ] && [ -f "$STUB_STATE/web-wrapper.pid" ]; then
       kill -TERM "$(cat "$STUB_STATE/web-wrapper.pid")" 2>/dev/null || true
@@ -356,6 +361,9 @@ def stubs(tmp_path: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["STUB_STATE"] = str(state)
+    # per-test stub ps table (the session default ROLERADAR_PS_BIN from
+    # conftest reads it); keeps detection isolated from real processes
+    env["ROLERADAR_PS_TABLE"] = str(state / "ps-table")
     return env
 
 

@@ -180,6 +180,37 @@ listener_pids() {
     fi
 }
 
+# Verified RoleRadar writer/server processes for the update quiescence gate.
+# Same token-verified argv rules as ops/scheduler.sh (never a bare substring
+# match): the CLI token (`python -m roleradar`, direct or under `uv run`, or
+# the `roleradar` console script), then global options (only --config takes a
+# value), then EXACTLY one writer subcommand. The released entry points place
+# --config before the subcommand, which the old
+# `pgrep -f "roleradar (ingest|…|serve)"` substring missed. The scan command
+# is injectable (ROLERADAR_PS_BIN) so tests never see real processes.
+roleradar_writer_pids() {
+    "${ROLERADAR_PS_BIN:-ps}" -eo pid=,command= 2>/dev/null | awk '
+        {
+            pid = $1
+            cli = 0
+            for (i = 2; i <= NF; i++) {
+                if ($i == "roleradar" && i >= 4 && $(i - 1) == "-m" \
+                    && $(i - 2) ~ /(^|\/)python[0-9.]*$/) { cli = i; break }
+                if (i == 2) {
+                    b = $2
+                    sub(/^.*\//, "", b)
+                    if (b == "roleradar") { cli = i; break }
+                }
+            }
+            if (cli == 0) next
+            j = cli + 1
+            while (j <= NF && $j ~ /^--/) {
+                if ($j == "--config") j += 2; else j++
+            }
+            if (j <= NF && $j ~ /^(ingest|schedule|retention|matches|reconcile-matches|serve)$/) print pid
+        }'
+}
+
 # --- process-tree ownership (update readiness probe) --------------------------
 ppid_of() {
     ps -o ppid= -p "$1" 2>/dev/null | tr -d '[:space:]'
@@ -970,8 +1001,10 @@ PY
         die_post "web server still draining (record pids: ${pids:-none}; port $port listener pids: $(listener_pids "$port" | tr '\n' ' '))"
     fi
     QUIESCED=1
-    if pgrep -f "roleradar (ingest|schedule|retention|matches|reconcile|serve)" >/dev/null 2>&1; then
-        die_post "a manual roleradar writer/server process is running (pids: $(pgrep -f 'roleradar (ingest|schedule|retention|matches|reconcile|serve)' | tr '\n' ' '))"
+    local writer_pids
+    writer_pids="$(roleradar_writer_pids)"
+    if [ -n "$writer_pids" ]; then
+        die_post "a manual roleradar writer/server process is running (pids: $(echo "$writer_pids" | tr '\n' ' '))"
     fi
     echo "quiesced: scheduler stopped, web job booted out and verified, no manual writers"
 

@@ -51,7 +51,9 @@
 # ROLERADAR_AGENT_DIR, ROLERADAR_STATE_DIR, ROLERADAR_LOG_DIR, ROLERADAR_CONFIG,
 # ROLERADAR_SCHEDULER_APPROVAL (default $ROLERADAR_STATE_DIR/scheduler-approval.json),
 # ROLERADAR_UV_BIN (absolute uv; default: well-known Apple Silicon Homebrew
-# locations, then PATH — launchd jobs do not inherit the interactive PATH).
+# locations, then PATH — launchd jobs do not inherit the interactive PATH),
+# ROLERADAR_PS_BIN (process scan command for scheduler detection; default ps —
+# tests point it at a stub so they never see or signal real processes).
 # Logs: ~/Library/Logs/roleradar/scheduler.log (persistent, unbuffered).
 
 set -euo pipefail
@@ -93,8 +95,49 @@ if [ -z "$UV_BIN" ]; then
     exit 1
 fi
 
+# Process scan command for the detection below (injectable for tests, so they
+# never see or signal real processes — e.g. a production scheduler running on
+# the owner's Mac). Defaults to the system `ps`.
+PS_BIN="${ROLERADAR_PS_BIN:-ps}"
+
 scheduler_pids() {
-    pgrep -f "roleradar schedule" 2>/dev/null || true
+    # Actual process ownership, verified per process — never a bare substring
+    # match. A process counts only when its argv shows the RoleRadar CLI
+    # running the `schedule` subcommand:
+    #   python -m roleradar [global options] schedule ...   (direct, or under
+    #   `uv run`, whose own argv carries the same tokens)
+    #   roleradar [global options] schedule ...             (console script)
+    # Global options (only --config, with a separate or = value) may precede
+    # the subcommand, so the released `--config <path> schedule` argv form IS
+    # detected — the old `pgrep -f "roleradar schedule"` substring missed it
+    # (start reported "no process found" while the scheduler was running,
+    # status reported none, and ensure-stopped passed) and it also matched
+    # unrelated processes that merely contain the string. Other subcommands
+    # never match: the first non-option token after `roleradar` must be
+    # exactly `schedule` (so `schedule-approval` is excluded).
+    "$PS_BIN" -eo pid=,command= 2>/dev/null | awk '
+        {
+            pid = $1
+            cli = 0
+            for (i = 2; i <= NF; i++) {
+                # python -m roleradar: exact token, preceded by -m and a python
+                if ($i == "roleradar" && i >= 4 && $(i - 1) == "-m" \
+                    && $(i - 2) ~ /(^|\/)python[0-9.]*$/) { cli = i; break }
+                # console script: first command token, basename roleradar
+                if (i == 2) {
+                    b = $2
+                    sub(/^.*\//, "", b)
+                    if (b == "roleradar") { cli = i; break }
+                }
+            }
+            if (cli == 0) next
+            # skip global options; only --config takes a separate value
+            j = cli + 1
+            while (j <= NF && $j ~ /^--/) {
+                if ($j == "--config") j += 2; else j++
+            }
+            if (j <= NF && $j == "schedule") print pid
+        }'
 }
 
 job_loaded() {
@@ -213,8 +256,12 @@ cmd_stop() {
     local pids
     pids="$(scheduler_pids)"
     if [ -n "$pids" ] && ! job_loaded; then
-        # Not launchd-managed (e.g. started manually): SIGTERM directly.
-        pkill -TERM -f "roleradar schedule" 2>/dev/null || true
+        # Not launchd-managed (e.g. started manually, or a child that
+        # outlived its job): SIGTERM the VERIFIED scheduler processes only —
+        # never a pattern that can miss the --config argv form or hit an
+        # unrelated process.
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
     fi
     local i
     for i in $(seq 1 10); do

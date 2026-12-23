@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,36 @@ from roleradar.config import HttpBudgets, SourceConfig
 from roleradar.ingestion.service import IngestionService
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+# --- ops process-scan isolation ---------------------------------------------
+# ops/scheduler.sh and ops/host.sh detect RoleRadar scheduler/writer processes
+# by scanning `ps` output (token-verified argv matching). Tests must never see
+# or signal REAL processes — e.g. a production scheduler running on the
+# owner's Mac — so the scan command defaults to this stub for the whole test
+# session: it emulates `ps -eo pid=,command=` from an optional table file
+# (ROLERADAR_PS_TABLE, one "<pid> <command...>" line per process, filtered to
+# live pids) and delegates every other ps invocation to the real ps. Tests
+# that exercise detection override ROLERADAR_PS_BIN / ROLERADAR_PS_TABLE.
+_PS_STUB_DIR = Path(tempfile.mkdtemp(prefix="roleradar-test-ps-"))
+_PS_STUB = _PS_STUB_DIR / "ps"
+_PS_STUB.write_text(
+    """#!/usr/bin/env bash
+if [ "${1:-}" = "-eo" ] && [ "${2:-}" = "pid=,command=" ]; then
+  table="${ROLERADAR_PS_TABLE:-}"
+  if [ -n "$table" ] && [ -f "$table" ]; then
+    while read -r pid cmd; do
+      [ -n "$pid" ] || continue
+      case "$pid" in *[!0-9]*) continue ;; esac
+      kill -0 "$pid" 2>/dev/null && printf '%s %s\\n' "$pid" "$cmd"
+    done < "$table"
+  fi
+  exit 0
+fi
+exec /bin/ps "$@"
+"""
+)
+_PS_STUB.chmod(0o755)
+os.environ.setdefault("ROLERADAR_PS_BIN", str(_PS_STUB))
 
 TEST_DATABASE_URL = os.environ.get(
     "ROLERADAR_TEST_DATABASE_URL",
