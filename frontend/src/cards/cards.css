@@ -1,0 +1,596 @@
+/* Copenhagen vacancy cards (Task 04 redesign).
+   Scoped under .rr-cards so LiveResults and other .job-list consumers keep
+   their existing presentation. All colors use the shared --rr-* tokens with
+   local fallbacks; dark appearance is handled through prefers-color-scheme
+   and the existing data-appearance attribute on <html>. */
+
+/* --- Design tokens (local fallbacks; integrator may override globally) --- */
+.rr-cards {
+  --rr-card-bg: var(--rr-bg, #f8f7ef);
+  --rr-card-paper: var(--rr-paper, #fffefa);
+  --rr-card-ink: var(--rr-ink, #193f35);
+  --rr-card-muted: var(--rr-muted, #60726b);
+  --rr-card-accent: var(--rr-accent, #175844);
+  --rr-card-rail: var(--rr-rail, #123e34);
+  --rr-card-tint: var(--rr-tint, #e7efe4);
+  --rr-card-line: var(--rr-line, #dfe3d8);
+  --rr-card-gold: var(--rr-gold, #f8cd85);
+  --rr-card-body: var(--rr-body, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  --rr-card-display: var(--rr-display, Georgia, "Times New Roman", serif);
+  --rr-card-radius: 16px;
+  --rr-card-selected-bg: #eef4e9;
+  --rr-card-selected-border: #21654d;
+  --rr-card-chip-bg: #edf1e8;
+  --rr-card-chip-selected-bg: #dceada;
+  --rr-card-hover-border: #709786;
+  --rr-card-shadow: 0 4px 12px rgba(23, 43, 69, 0.05);
+  --rr-card-focus: #d88f5c;
+}
+
+/* Dark appearance: align with the existing data-appearance system. */
+:root[data-appearance="dark"] .rr-cards {
+  --rr-card-bg: #12161b;
+  --rr-card-paper: #1a2027;
+  --rr-card-ink: #e4e9ef;
+  --rr-card-muted: #9aa6b2;
+  --rr-card-accent: #8ab4f8;
+  --rr-card-rail: #0d1117;
+  --rr-card-tint: #223350;
+  --rr-card-line: #2d3642;
+  --rr-card-gold: #e0b45c;
+  --rr-card-selected-bg: #1d2a24;
+  --rr-card-selected-border: #3d6b5a;
+  --rr-card-chip-bg: #262e37;
+  --rr-card-chip-selected-bg: #2d3a44;
+  --rr-card-hover-border: #3d6b5a;
+  --rr-card-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  --rr-card-focus: #e0b45c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .rr-cards {
+    --rr-card-bg: #12161b;
+    --rr-card-paper: #1a2027;
+    --rr-card-ink: #e4e9ef;
+    --rr-card-muted: #9aa6b2;
+    --rr-card-accent: #8ab4f8;
+    --rr-card-rail: #0d1117;
+    --rr-card-tint: #223350;
+    --rr-card-line: #2d3642;
+    --rr-card-gold: #e0b45c;
+    --rr-card-selected-bg: #1d2a24;
+    --rr-card-selected-border: #3d6b5a;
+    --rr-card-chip-bg: #262e37;
+    --rr-card-chip-selected-bg: #2d3a44;
+    --rr-card-hover-border: #3d6b5a;
+    --rr-card-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    --rr-card-focus: #e0b45c;
+  }
+}
+
+/* --- List container ------------------------------------------------------ */
+.rr-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: var(--rr-card-body);
+}
+
+/* --- Card (replaces the old border-bottom row within .rr-cards) ---------- */
+.rr-cards .job-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--rr-card-paper);
+  border: 1px solid var(--rr-card-line);
+  border-radius: var(--rr-card-radius);
+  padding: 16px 14px 14px 16px;
+  margin: 0;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+
+.rr-cards .job-row:hover {
+  border-color: var(--rr-card-hover-border);
+  box-shadow: var(--rr-card-shadow);
+}
+
+.rr-cards .job-row:last-child {
+  border-bottom: 1px solid var(--rr-card-line);
+}
+
+/* Selected card: sage tint with a stronger border (desktop split view). */
+.rr-cards .job-row.rr-card-selected {
+  background: var(--rr-card-selected-bg);
+  border-color: var(--rr-card-selected-border);
+  box-shadow: 0 0 0 0.6px var(--rr-card-selected-border);
+}
+
+/* --- Card grid: monogram | content | actions ----------------------------- */
+.rr-card-grid {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 4px 12px;
+}
+
+/* --- Monogram (deterministic local initials, never a remote logo) -------- */
+.rr-card-monogram {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  flex: none;
+  color: #ffffff;
+  font-family: var(--rr-card-body);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+/* --- Card content column -------------------------------------------------- */
+.rr-card-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Employer + date line (above the title, matching the prototype hierarchy). */
+.rr-card-employer-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.rr-cards .job-employer {
+  color: var(--rr-card-ink);
+  font-weight: 590;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.rr-card-employer-sep {
+  color: var(--rr-card-muted);
+  font-weight: 400;
+}
+
+.rr-cards .job-date {
+  color: var(--rr-card-muted);
+  font-size: 13px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* Title: serif display face, ink color (not accent-link blue). */
+.rr-cards .job-title {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  margin: 0;
+  font-family: var(--rr-card-display);
+  font-size: 19px;
+  font-weight: 550;
+  line-height: 1.28;
+  letter-spacing: -0.028em;
+  color: var(--rr-card-ink);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  min-height: 44px;
+}
+
+.rr-cards .job-title:hover {
+  text-decoration: none;
+  color: var(--rr-card-accent);
+}
+
+.rr-cards .job-title:focus-visible {
+  outline: 2px solid var(--rr-card-focus);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+/* Location / workplace line below the title. */
+.rr-cards .job-sub {
+  margin-top: 1px;
+  font-size: 13.5px;
+  color: var(--rr-card-muted);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.rr-cards .job-sep {
+  margin: 0 4px;
+  color: var(--rr-card-muted);
+}
+
+/* --- Card actions column (review buttons, top-right) --------------------- */
+.rr-card-actions-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+}
+
+/* --- Evidence chips row (below the grid, full width) --------------------- */
+.rr-cards .job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rr-card-line);
+  font-size: 12.5px;
+  color: var(--rr-card-muted);
+}
+
+.rr-card-selected .job-meta {
+  border-top-color: var(--rr-card-selected-border);
+}
+
+/* Evidence chips: sparse, pill-shaped, only when supported by real fields. */
+.rr-cards .badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
+  margin: 0;
+  overflow-wrap: anywhere;
+  background: var(--rr-card-chip-bg);
+  color: var(--rr-card-muted);
+}
+
+.rr-card-selected .badge {
+  background: var(--rr-card-chip-selected-bg);
+}
+
+.rr-cards .badge-mode-remote {
+  background: var(--rr-card-tint);
+  color: var(--rr-card-accent);
+}
+
+.rr-cards .badge-mode-hybrid,
+.rr-cards .badge-mode-onsite {
+  background: var(--rr-card-chip-bg);
+  color: var(--rr-card-muted);
+}
+
+.rr-cards .badge-mode-unknown {
+  background: var(--rr-card-chip-bg);
+  color: var(--rr-card-muted);
+}
+
+.rr-cards .badge-unknown {
+  background: var(--rr-card-chip-bg);
+  color: var(--rr-card-muted);
+}
+
+.rr-cards .badge-ok {
+  background: var(--rr-card-tint);
+  color: var(--rr-card-accent);
+}
+
+.rr-cards .badge-warn {
+  background: #fbf0d3;
+  color: #8a5a00;
+}
+
+:root[data-appearance="dark"] .rr-cards .badge-warn {
+  background: #3a2f16;
+  color: #e0b45c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .rr-cards .badge-warn {
+    background: #3a2f16;
+    color: #e0b45c;
+  }
+}
+
+.rr-cards .badge-suitability-plausible {
+  background: var(--rr-card-tint);
+  color: var(--rr-card-accent);
+}
+
+/* Source credit stays a linked name, right-aligned in the chips row. */
+.rr-cards .job-source {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--rr-card-muted);
+  text-align: right;
+}
+
+.rr-cards .job-source a {
+  color: var(--rr-card-accent);
+  text-decoration: none;
+}
+
+.rr-cards .job-source a:hover {
+  text-decoration: underline;
+}
+
+.rr-cards .job-source a:focus-visible {
+  outline: 2px solid var(--rr-card-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* --- Relevance line (role match distinction, below chips) ---------------- */
+.rr-cards .relevance-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--rr-card-muted);
+  overflow-wrap: anywhere;
+}
+
+.rr-cards .relevance-reasons {
+  margin-left: 0;
+}
+
+/* --- Review action buttons (one-tap, Copenhagen styling) ----------------- */
+.rr-cards .review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rr-cards .review-state-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+/* One-tap action buttons: pill shape, 44px minimum target. */
+.rr-cards .review-toggle,
+.rr-cards .review-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-family: var(--rr-card-body);
+  font-size: 13.5px;
+  font-weight: 620;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: normal;
+  text-align: center;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+/* Primary action (Save / Remove from saved / Restore): filled accent. */
+.rr-cards .review-toggle {
+  border: 1px solid var(--rr-card-accent);
+  background: var(--rr-card-accent);
+  color: #ffffff;
+}
+
+.rr-cards .review-toggle:hover {
+  background: var(--rr-card-rail);
+  border-color: var(--rr-card-rail);
+  color: #ffffff;
+}
+
+.rr-cards .review-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.rr-cards .review-toggle:focus-visible,
+.rr-cards .review-btn:focus-visible {
+  outline: 2px solid var(--rr-card-focus);
+  outline-offset: 2px;
+}
+
+/* Secondary action (Dismiss): outlined, muted danger. */
+.rr-cards .review-btn {
+  border: 1px solid var(--rr-card-line);
+  background: transparent;
+  color: var(--rr-card-muted);
+}
+
+.rr-cards .review-btn:hover {
+  border-color: var(--rr-card-hover-border);
+  color: var(--rr-card-ink);
+  background: var(--rr-card-tint);
+  text-decoration: none;
+}
+
+.rr-cards .review-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.rr-cards .review-btn-danger {
+  border-color: var(--rr-card-line);
+  background: transparent;
+  color: var(--rr-card-muted);
+}
+
+.rr-cards .review-btn-danger:hover {
+  border-color: #c66d3f;
+  color: #c66d3f;
+  background: transparent;
+}
+
+:root[data-appearance="dark"] .rr-cards .review-btn-danger:hover {
+  border-color: #e0b45c;
+  color: #e0b45c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .rr-cards .review-btn-danger:hover {
+    border-color: #e0b45c;
+    color: #e0b45c;
+  }
+}
+
+/* Detail-variant actions inherit the same pill styling. */
+.rr-cards .review-actions-detail .review-toggle,
+.rr-cards .review-actions-detail .review-btn {
+  min-height: 44px;
+}
+
+/* Review hint text (when shown in detail variant). */
+.rr-cards .review-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--rr-card-muted);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+/* --- Responsive: compact split (781–1150px) ------------------------------ */
+@media (max-width: 1150px) {
+  .rr-cards .job-row {
+    padding: 14px 12px 12px 14px;
+  }
+
+  .rr-cards .job-title {
+    font-size: 17px;
+  }
+
+  .rr-card-monogram {
+    width: 38px;
+    height: 38px;
+    font-size: 14px;
+    border-radius: 10px;
+  }
+
+  .rr-cards .review-toggle,
+  .rr-cards .review-btn {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+}
+
+/* --- Responsive: phone (<=780px) ------------------------------------------ */
+@media (max-width: 780px) {
+  .rr-cards {
+    gap: 10px;
+  }
+
+  .rr-cards .job-row {
+    padding: 14px 10px 12px 12px;
+    border-radius: 14px;
+    gap: 6px;
+  }
+
+  /* Selected state is subtle on phones (no split view to reinforce). */
+  .rr-cards .job-row.rr-card-selected {
+    background: var(--rr-card-paper);
+    border-color: var(--rr-card-line);
+    box-shadow: none;
+  }
+
+  .rr-card-grid {
+    gap: 4px 10px;
+  }
+
+  .rr-card-monogram {
+    width: 40px;
+    height: 40px;
+    font-size: 14px;
+  }
+
+  .rr-cards .job-title {
+    font-size: 18px;
+    min-height: 44px;
+  }
+
+  .rr-cards .job-sub {
+    font-size: 13px;
+  }
+
+  .rr-cards .job-meta {
+    gap: 4px;
+    padding-top: 6px;
+  }
+
+  .rr-cards .badge {
+    font-size: 11.5px;
+    padding: 3px 8px;
+  }
+
+  .rr-cards .review-toggle,
+  .rr-cards .review-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  .rr-cards .job-source {
+    margin-left: 0;
+    flex-basis: 100%;
+    text-align: left;
+    padding-top: 2px;
+  }
+}
+
+/* --- Responsive: narrow phone (<=375px) ----------------------------------- */
+@media (max-width: 375px) {
+  .rr-cards .job-row {
+    padding: 12px 8px 10px 10px;
+  }
+
+  .rr-card-monogram {
+    width: 36px;
+    height: 36px;
+    font-size: 13px;
+    border-radius: 10px;
+  }
+
+  .rr-cards .job-title {
+    font-size: 17px;
+  }
+
+  .rr-cards .job-employer {
+    font-size: 13px;
+  }
+
+  .rr-cards .badge {
+    font-size: 11px;
+    padding: 3px 6px;
+  }
+
+  .rr-cards .review-toggle,
+  .rr-cards .review-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+}
+
+/* --- Reduced motion -------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .rr-cards .job-row,
+  .rr-cards .review-toggle,
+  .rr-cards .review-btn {
+    transition: none;
+  }
+}

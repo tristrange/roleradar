@@ -13,6 +13,8 @@ import {
   workplaceBadge,
 } from "../format";
 import type { Job } from "../types";
+import { Monogram } from "../cards/monogram";
+import "../cards/cards.css";
 import { ReviewActions } from "./ReviewActions";
 import { SourceCredit } from "./SourceCredit";
 
@@ -26,22 +28,34 @@ import { SourceCredit } from "./SourceCredit";
  * M07A: each retained row also carries one compact "Review actions" button
  * next to the title (Save / Dismiss / Restore) and a short Saved label for
  * saved rows.
+ *
+ * Copenhagen redesign (Task 04): compact ivory cards with a deterministic
+ * local monogram, typographic hierarchy (serif display title, muted employer
+ * + date line), sage selected styling via the optional selectedId prop, and
+ * sparse evidence chips rendered only when the underlying fields support
+ * them. All M05B/M07A text contracts, class hooks and anchor IDs are
+ * preserved; the visual layer lives in cards/cards.css scoped under .rr-cards.
  */
 export function JobList({
   jobs,
   onSelect,
   onReviewAction,
   pendingReview,
+  selectedId,
 }: {
   jobs: Job[];
   onSelect: (id: number) => void;
   onReviewAction?: (job: Job, state: "saved" | "dismissed" | "unreviewed") => void;
   pendingReview?: boolean;
+  /** Currently selected vacancy id (detail open). Drives sage card styling
+   *  and aria-current; null/undefined means no selection. */
+  selectedId?: number | null;
 }) {
   return (
-    <ul className="job-list">
+    <ul className="job-list rr-cards">
       {jobs.map((job) => {
         const areaBadge = workplaceBadge(job);
+        const selected = selectedId != null && selectedId === job.id;
         // One explicit date: publication when the source gave one (with its
         // precision), otherwise the first RoleRadar discovery. Both stay
         // distinctly labelled in the detail surface.
@@ -49,30 +63,42 @@ export function JobList({
           ? `Published ${formatPublished(job.published_at, job.published_at_precision)}`
           : `Discovered ${formatDateTime(firstDiscoveredAt(job))}`;
         return (
-          <li key={job.id} className="job-row">
-            <div className="job-title-row">
-              <button
-                type="button"
-                id={`job-row-${job.id}`}
-                className="job-title"
-                onClick={() => onSelect(job.id)}
-              >
-                {job.title ?? "(content removed)"}
-              </button>
+          <li
+            key={job.id}
+            className={`job-row rr-card-item${selected ? " rr-card-selected" : ""}`}
+            aria-current={selected ? "true" : undefined}
+          >
+            <div className="rr-card-grid">
+              <Monogram employerLabel={job.employer_label} vacancyId={job.id} />
+              <div className="rr-card-content">
+                <div className="rr-card-employer-line">
+                  <span className="job-employer">{job.employer_label ?? "Unknown employer"}</span>
+                  <span className="rr-card-employer-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="job-date">{date}</span>
+                </div>
+                <button
+                  type="button"
+                  id={`job-row-${job.id}`}
+                  className="job-title"
+                  onClick={() => onSelect(job.id)}
+                >
+                  {job.title ?? "(content removed)"}
+                </button>
+                <div className="job-sub">
+                  <span>{job.location_text ?? "workplace unresolved"}</span>
+                </div>
+              </div>
               {onReviewAction && (
-                <ReviewActions
-                  job={job}
-                  pending={pendingReview ?? false}
-                  onAct={(state) => onReviewAction(job, state)}
-                />
+                <div className="rr-card-actions-col">
+                  <ReviewActions
+                    job={job}
+                    pending={pendingReview ?? false}
+                    onAct={(state) => onReviewAction(job, state)}
+                  />
+                </div>
               )}
-            </div>
-            <div className="job-sub">
-              <span className="job-employer">{job.employer_label ?? "Unknown employer"}</span>
-              <span className="job-sep" aria-hidden="true">
-                ·
-              </span>
-              <span>{job.location_text ?? "workplace unresolved"}</span>
             </div>
             <div className="job-meta">
               <span className={`badge badge-mode-${job.work_mode}`}>
@@ -99,7 +125,6 @@ export function JobList({
                   {availabilityLabel(job.availability)}
                 </span>
               )}
-              <span className="job-date">{date}</span>
               {/* M09: source credit as linked names (original listing when
                   recorded, else the source site) — plain text when no safe
                   URL exists. */}
