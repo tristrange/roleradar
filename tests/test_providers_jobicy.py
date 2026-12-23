@@ -45,6 +45,9 @@ def test_parses_page_and_maps_fields() -> None:
     assert first.employment_type == "Full-Time"
     assert first.geography_text == "Denmark"
     assert first.location_text == "Denmark"
+    # jobGeo is the provider-stated candidate-location restriction: it must
+    # reach candidate_locations so the deterministic classifier can use it.
+    assert first.candidate_locations == ("Denmark",)
     assert first.listing_url == "https://jobicy.example.com/jobs/9001-synthetic-python-developer"
     assert first.apply_url == first.listing_url
     assert first.published_at is not None and first.published_at_precision == "second"
@@ -53,9 +56,11 @@ def test_parses_page_and_maps_fields() -> None:
     date_only = page.observations[2]
     assert date_only.published_at_precision == "day"  # date-only precision preserved
     assert date_only.expires_at is None
+    assert date_only.candidate_locations == ("Anywhere",)
 
     multi_type = page.observations[1]
     assert multi_type.employment_type == "Full-Time, Contract"
+    assert multi_type.candidate_locations == ("Europe",)
 
 
 def test_cursor_is_passed_as_param() -> None:
@@ -119,3 +124,37 @@ def test_throttling_maps_retry_after() -> None:
     with pytest.raises(ThrottledError) as exc_info:
         provider.fetch_page(make_client(httpx.MockTransport(handler)), scope(), None, 3)
     assert exc_info.value.retry_after == 30.0
+
+
+def test_jobgeo_reaches_eligibility_classifier() -> None:
+    """jobGeo mapped to candidate_locations lets the classifier resolve
+    Denmark eligibility from Jobicy's explicit per-job restriction evidence.
+    Before this mapping, all Jobicy vacancies stayed `unknown` because the
+    classifier only reads candidate_locations/timezone_restrictions."""
+    from roleradar.catalog.geo import classify_eligibility
+    from roleradar.domain import DenmarkEligibility
+
+    provider, _ = make_provider()
+    transport = paged_transport({"": load_fixture("jobicy", "page0.json")}, first_key="")
+    page = provider.fetch_page(make_client(transport), scope(), None, 3)
+
+    class FakeOcc:
+        def __init__(self, source_key: str, candidate_locations):
+            self.source_key = source_key
+            self.candidate_locations = candidate_locations
+            self.timezone_restrictions = None
+
+    # "Denmark" → eligible
+    occ_dk = FakeOcc("jobicy", list(page.observations[0].candidate_locations or []))
+    decision, _ = classify_eligibility([occ_dk])
+    assert decision is DenmarkEligibility.ELIGIBLE
+
+    # "Europe" → eligible (cover phrase includes Denmark)
+    occ_eu = FakeOcc("jobicy", list(page.observations[1].candidate_locations or []))
+    decision, _ = classify_eligibility([occ_eu])
+    assert decision is DenmarkEligibility.ELIGIBLE
+
+    # "Anywhere" → eligible (worldwide cover phrase)
+    occ_any = FakeOcc("jobicy", list(page.observations[2].candidate_locations or []))
+    decision, _ = classify_eligibility([occ_any])
+    assert decision is DenmarkEligibility.ELIGIBLE

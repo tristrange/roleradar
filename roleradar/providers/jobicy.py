@@ -5,8 +5,13 @@ opaque via `nextCursor` passed back as the `cursor` parameter. Jobicy asks for
 at most one automated pass per hour; RoleRadar enforces a configurable minimum
 interval between requests within a pass (one second by default) and honors
 `Retry-After`. The feed is Jobicy's remote-jobs feed, so work mode is a
-feed-level claim; the `geo` filter is a discovery signal only and never
-confirms Denmark eligibility.
+feed-level claim. The `geo` QUERY filter is a discovery signal only and never
+confirms Denmark eligibility. The per-job `jobGeo` field IS the provider-stated
+candidate-location restriction: it is mapped to `candidate_locations` so the
+deterministic classifier (`roleradar.catalog.geo`) can classify Denmark
+eligibility from it. It is also preserved in `location_text`/`geography_text`
+for search and display; Jobicy is not in `WORKPLACE_LOCATION_KINDS`, so those
+fields never supply a workplace.
 
 M03B adds the documented batch status route `GET {base_url}/status?ids=...`
 (1-100 known positive numeric IDs, shared quota with the feed, refreshed
@@ -264,6 +269,12 @@ class JobicyProvider:
             work_mode=WorkMode.REMOTE,
             employment_type=employment_type,
             geography_text=geo,
+            # jobGeo is the provider-stated candidate-location restriction
+            # (ARCHITECTURE.md: "Jobicy jobGeo" is a candidate_locations
+            # example). The geo query filter remains a discovery signal only;
+            # this per-job field is the explicit restriction evidence the
+            # deterministic classifier reads.
+            candidate_locations=(geo,) if geo else None,
             listing_url=url,
             apply_url=url,
             published_at=published[0] if published else None,
