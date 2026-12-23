@@ -7,8 +7,11 @@ import { JobDetail } from "./components/JobDetail";
 import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
 import { ReviewView } from "./components/ReviewView";
+import { ReviewFeedback } from "./components/ReviewFeedback";
 import { useFetch, useQueryState } from "./hooks";
 import { useReviewActions } from "./reviewActions";
+import { WorkspaceFrame } from "./workspace/WorkspaceFrame";
+import type { DetailMode } from "./workspace/WorkspaceShell";
 import type {
   AvailabilityMode,
   Destination,
@@ -23,29 +26,10 @@ export interface AppProps {
   isPrivate?: boolean;
 }
 
-const DESTINATIONS: { id: Destination; label: string; hint: string }[] = [
-  { id: "browse", label: "Browse", hint: "the full discoverable catalog, newest first (bare URL)" },
-  {
-    id: "foryou",
-    label: "For You",
-    hint: "Combined scope in deterministic relevance order (your private profile, read-time only)",
-  },
-  {
-    id: "review",
-    label: "Review",
-    hint: "your saved, dismissed and conflicting vacancies (personal decisions, ADR 0008)",
-  },
-  {
-    id: "live",
-    label: "Live search",
-    hint: "explicit, transient provider lookups — nothing is saved",
-  },
-  {
-    id: "ops",
-    label: "Operations",
-    hint: "catalog inventory, ingestion runs, source health and retention diagnostics",
-  },
-];
+/** The workspace maps this panel to a pane above 780px and to an explicit
+ *  selection's modal at phone widths. Auto-preview never supplies a phone
+ *  modal, so resizing cannot expose a detail that was not requested. */
+const DETAIL_MODE: DetailMode = "panel";
 
 function parseDest(raw: string | null): Destination {
   return raw === "foryou" || raw === "review" || raw === "live" || raw === "ops" ? raw : "browse";
@@ -189,49 +173,43 @@ export default function App({ isPrivate = false }: AppProps = {}) {
   };
 
   const discoveryOpen = dest === "browse" || dest === "foryou";
+  const footer = (
+    <footer className="footer">
+      Browsing the local catalog never contacts providers — only an explicit Live search sends the
+      necessary request parameters to the selected provider. Provider links open the source's own
+      listing.
+    </footer>
+  );
+  const shellProps = {
+    dest,
+    hrefFor,
+    onNavigate: goTo,
+    appearance,
+    onAppearanceChange: setAppearance,
+  };
+  const detailNode = (presentation: "pane" | "modal") => {
+    if (jobId === null) return null;
+    return (
+      <JobDetail
+        jobId={jobId}
+        state={detail}
+        onClose={() => wrappedUpdate({ job: null })}
+        onInspect={() => wrappedUpdate({ inspect: "1" })}
+        fallbackFocus={resultsHeadingRef}
+        reviewFx={reviewFx}
+        presentation={presentation}
+      />
+    );
+  };
+  const announce = (
+    <div className="sr-only" aria-live="polite" role="status">
+      {reviewFx.announce}
+    </div>
+  );
 
-  return (
-    <>
-      {/* While the detail dialog is open the background app is inert, so
-          focus and screen readers stay inside the modal. */}
-      <div className="app" {...(jobId !== null ? { inert: true } : {})}>
-      <header className="header">
-        <div className="brand">
-          <h1>RoleRadar</h1>
-          <p className="tagline">Private job search · local catalog only</p>
-        </div>
-        <nav className="nav" aria-label="Destinations">
-          {DESTINATIONS.map((d) => (
-            <a
-              key={d.id}
-              href={hrefFor(d.id)}
-              className={dest === d.id ? "nav-link nav-active" : "nav-link"}
-              aria-current={dest === d.id ? "page" : undefined}
-              title={d.hint}
-              onClick={(e) => {
-                e.preventDefault();
-                goTo(d.id);
-              }}
-            >
-              {d.label}
-            </a>
-          ))}
-        </nav>
-        <label className="appearance-label">
-          <span className="appearance-text">Appearance</span>
-          <select
-            aria-label="Appearance"
-            value={appearance}
-            onChange={(e) => setAppearance(e.target.value as "system" | "light" | "dark")}
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </label>
-      </header>
-
-      {discoveryOpen && (
+  if (discoveryOpen) {
+    return (
+      <>
         <DiscoveryView
           dest={dest}
           view={view}
@@ -255,8 +233,35 @@ export default function App({ isPrivate = false }: AppProps = {}) {
           resultsHeadingRef={resultsHeadingRef}
           reviewFx={reviewFx}
           reviewNonce={reviewNonce}
+          selectedId={jobId}
+          autoPreview
+          focusEnabled
+          jobId={jobId}
+          detailState={detail}
+          renderWorkspace={({ content, detailPane, modalDetail, focusNode, feedback, notice }) => (
+            <>
+              <WorkspaceFrame
+                {...shellProps}
+                detailMode={DETAIL_MODE}
+                detailPane={detailPane}
+                modalDetail={modalDetail}
+              >
+                {content}
+                {footer}
+              </WorkspaceFrame>
+              {focusNode}
+              {feedback}
+              {notice}
+            </>
+          )}
         />
-      )}
+        {announce}
+      </>
+    );
+  }
+
+  const viewContent = (
+    <>
       {dest === "review" && (
         <ReviewView
           tab={reviewTab}
@@ -272,54 +277,22 @@ export default function App({ isPrivate = false }: AppProps = {}) {
       {dest === "ops" && (
         <OperationsView onInspectRetained={() => wrappedUpdate({ dest: null, inspect: "1", page: null, job: null })} />
       )}
+      {footer}
+    </>
+  );
 
-      <footer className="footer">
-        Browsing the local catalog never contacts providers — only an explicit Live search sends the
-        necessary request parameters to the selected provider. Provider links open the source's own
-        listing.
-      </footer>
-
-      </div>
-
-      {/* M07A: committed review changes are announced without moving focus,
-          and Undo stays reachable (in the page, or inside the open detail
-          dialog) while the receipt lives in this page session. */}
-      <div className="sr-only" aria-live="polite" role="status">
-        {reviewFx.announce}
-      </div>
-      {reviewFx.error && jobId === null && (
-        <div className="undo-bar" role="alert">
-          <span>{reviewFx.error}</span>
-          <button type="button" className="tab" onClick={reviewFx.clearError}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {reviewFx.undo && jobId === null && (
-        <div className="undo-bar">
-          <span>{reviewFx.undo.label}.</span>
-          <button
-            type="button"
-            className="tab undo-btn"
-            onClick={() => void reviewFx.undoNow()}
-            disabled={reviewFx.pending}
-            aria-label={`Undo ${reviewFx.undo.label}`}
-          >
-            Undo
-          </button>
-        </div>
-      )}
-
-      {jobId !== null && (
-        <JobDetail
-          jobId={jobId}
-          state={detail}
-          onClose={() => wrappedUpdate({ job: null })}
-          onInspect={() => wrappedUpdate({ inspect: "1" })}
-          fallbackFocus={resultsHeadingRef}
-          reviewFx={reviewFx}
-        />
-      )}
+  return (
+    <>
+      <WorkspaceFrame
+        {...shellProps}
+        detailMode={DETAIL_MODE}
+        detailPane={detailNode("pane")}
+        modalDetail={detailNode("modal")}
+      >
+        {viewContent}
+      </WorkspaceFrame>
+      {announce}
+      {jobId === null ? <ReviewFeedback reviewFx={reviewFx} /> : null}
     </>
   );
 }

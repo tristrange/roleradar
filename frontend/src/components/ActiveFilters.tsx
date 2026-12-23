@@ -22,13 +22,13 @@ export function ActiveFilters({
 }) {
   if (filters.length === 0) return null;
   return (
-    <div className="active-filters" aria-label="Active filters">
-      <span className="active-filters-label">Active filters:</span>
+    <div className="active-filters cph-active" aria-label="Active filters">
+      <span className="active-filters-label cph-active-label">Active filters:</span>
       {filters.map((f) => (
         <button
           key={f.key}
           type="button"
-          className="chip chip-remove"
+          className="chip chip-remove cph-chip"
           onClick={() => onRemove(f.key)}
           aria-label={`Remove filter ${f.label}`}
           title={`Remove ${f.label}`}
@@ -36,7 +36,7 @@ export function ActiveFilters({
           {f.label} ✕
         </button>
       ))}
-      <button type="button" className="tab" onClick={onClearAll}>
+      <button type="button" className="tab cph-clear" onClick={onClearAll}>
         Clear all
       </button>
     </div>

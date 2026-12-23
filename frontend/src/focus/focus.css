@@ -1,0 +1,452 @@
+/* Focus mode (Task 07, Copenhagen redesign): optional full-screen dark-pine
+   review of one loaded discoverable page. Every selector is scoped under
+   .rr-focus — no global resets, no styles leak into the host app. Shared
+   contract variables (--rr-*) are used with local fallbacks so the mode
+   renders correctly before the shared foundation lands; the local
+   --rr-focus-* properties can be overridden by the integrator. */
+
+.rr-focus {
+  --rr-focus-pine: #2a584a;
+  --rr-focus-pine-deep: #0f342e;
+  --rr-focus-ivory: #fffefa;
+  --rr-focus-on-dark: #d8e5d8;
+  --rr-focus-meter-track: #dce3d6;
+  --rr-focus-meter-fill: #c66d3f;
+  --rr-focus-primary-hover: #103e31;
+
+  position: fixed;
+  inset: 0;
+  z-index: 50; /* above the app chrome (30) and the detail overlay (40) */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  padding-left: calc(20px + env(safe-area-inset-left));
+  padding-right: calc(20px + env(safe-area-inset-right));
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: radial-gradient(
+    ellipse at 70% 20%,
+    var(--rr-focus-pine),
+    var(--rr-focus-pine-deep) 80%
+  );
+  color: var(--rr-focus-ivory);
+  font-family: var(
+    --rr-body,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    Helvetica,
+    Arial,
+    sans-serif
+  );
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.rr-focus *,
+.rr-focus *::before,
+.rr-focus *::after {
+  box-sizing: border-box;
+}
+
+.rr-focus :focus-visible {
+  outline: 2px solid var(--rr-gold, #f8cd85);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* On the cream card the gold outline would be low-contrast; use the accent. */
+.rr-focus-deck :focus-visible {
+  outline-color: var(--rr-accent, #175844);
+}
+
+.rr-focus-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --- Top bar: wordmark + visible exit ---------------------------------- */
+
+.rr-focus-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 1050px;
+  padding: 18px 0 0;
+}
+
+.rr-focus-brand {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--rr-focus-ivory);
+}
+
+.rr-focus-exit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid rgba(255, 255, 255, 0.27);
+  border-radius: 24px;
+  background: transparent;
+  color: var(--rr-focus-ivory);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rr-focus-exit:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* --- The cream reading card --------------------------------------------- */
+
+.rr-focus-deck {
+  display: flex;
+  flex-direction: column;
+  width: min(710px, 100%);
+  min-height: 0;
+  max-height: 100%;
+  margin: auto 0; /* center when content is short; shrink+scroll when tall */
+  overflow: hidden;
+  background: var(--rr-paper, #fffefa);
+  color: var(--rr-ink, #193f35);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 18px;
+  box-shadow: 0 18px 50px rgba(14, 41, 44, 0.27);
+}
+
+/* Progress strip: previous / "n of count" + meter / next. Fixed above the
+   scrolling content. */
+.rr-focus-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 25px;
+  background: var(--rr-bg, #f8f7ef);
+  border-bottom: 1px solid var(--rr-line, #dfe3d8);
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: 0.03em;
+}
+
+.rr-focus-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 50%;
+  background: var(--rr-paper, #fffefa);
+  color: var(--rr-ink, #193f35);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rr-focus-nav:hover:not(:disabled) {
+  background: var(--rr-tint, #e7efe4);
+}
+
+.rr-focus-nav:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.rr-focus-position {
+  white-space: nowrap;
+  color: var(--rr-ink, #193f35);
+}
+
+.rr-focus-meter {
+  flex: 1;
+  height: 5px;
+  border-radius: 6px;
+  background: var(--rr-focus-meter-track);
+  overflow: hidden;
+}
+
+.rr-focus-meter-fill {
+  height: 100%;
+  border-radius: 6px;
+  background: var(--rr-focus-meter-fill);
+  transition: width 0.2s ease;
+}
+
+/* The one scrolling region: the integrator's detail body (children). */
+.rr-focus-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.rr-focus-loading {
+  margin: 0;
+  padding: 32px 25px;
+  color: var(--rr-muted, #60726b);
+}
+
+/* Honest end state, fixed outside the scrolling content. */
+.rr-focus-end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 25px;
+  background: var(--rr-tint, #e7efe4);
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+}
+
+.rr-focus-end-title {
+  margin: 0;
+  font-family: var(--rr-display, Georgia, "Times New Roman", serif);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--rr-ink, #193f35);
+}
+
+.rr-focus-end-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--rr-muted, #60726b);
+}
+
+.rr-focus-return {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 24px;
+  background: var(--rr-paper, #fffefa);
+  color: var(--rr-accent, #175844);
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.rr-focus-return:hover {
+  background: var(--rr-tint, #e7efe4);
+}
+
+/* Fixed action bar, outside the scrolling content. */
+.rr-focus-decide {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 15px 25px;
+  background: var(--rr-bg, #f8f7ef);
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+}
+
+.rr-focus-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--rr-muted, #60726b);
+}
+
+.rr-focus-skip,
+.rr-focus-primary {
+  flex: 1 1 140px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 19px;
+  border-radius: 26px;
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.rr-focus-skip {
+  border: 1px solid var(--rr-line, #dfe3d8);
+  background: transparent;
+  color: var(--rr-ink, #193f35);
+}
+
+.rr-focus-skip:hover:not(:disabled) {
+  background: var(--rr-tint, #e7efe4);
+}
+
+.rr-focus-primary {
+  border: 1px solid var(--rr-accent, #175844);
+  background: var(--rr-accent, #175844);
+  color: var(--rr-focus-ivory);
+}
+
+.rr-focus-primary:hover:not(:disabled) {
+  background: var(--rr-focus-primary-hover);
+  border-color: var(--rr-focus-primary-hover);
+}
+
+.rr-focus-skip:disabled,
+.rr-focus-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rr-focus-saved-pill {
+  flex: none;
+  padding: 4px 12px;
+  border-radius: 20px;
+  background: var(--rr-tint, #e7efe4);
+  color: var(--rr-accent, #175844);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* --- Keyboard hints (pointer-fine screens only) -------------------------- */
+
+.rr-focus-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 18px;
+  color: var(--rr-focus-on-dark);
+  font-size: 13px;
+}
+
+.rr-focus-keys kbd {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+}
+
+/* --- Compact split (781–1150px) ------------------------------------------ */
+
+@media (min-width: 781px) and (max-width: 1150px) {
+  .rr-focus {
+    padding-left: calc(14px + env(safe-area-inset-left));
+    padding-right: calc(14px + env(safe-area-inset-right));
+  }
+
+  .rr-focus-strip,
+  .rr-focus-decide,
+  .rr-focus-end {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+
+/* --- Phone (780px and below) --------------------------------------------- */
+
+@media (max-width: 780px) {
+  .rr-focus {
+    gap: 10px;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    padding-left: calc(9px + env(safe-area-inset-left));
+    padding-right: calc(9px + env(safe-area-inset-right));
+  }
+
+  .rr-focus-top {
+    padding: 10px 6px 0;
+  }
+
+  .rr-focus-brand {
+    font-size: 18px;
+  }
+
+  .rr-focus-deck {
+    flex: 1 1 auto;
+    width: 100%;
+    margin: 0;
+    border-radius: 14px;
+  }
+
+  .rr-focus-strip {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .rr-focus-nav {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .rr-focus-end {
+    padding: 12px 16px;
+  }
+
+  .rr-focus-decide {
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .rr-focus-skip,
+  .rr-focus-primary {
+    min-height: 48px;
+    padding: 0 12px;
+    font-size: 14px;
+  }
+
+  .rr-focus-keys {
+    display: none; /* no hardware keyboard on phones */
+  }
+}
+
+@media (max-width: 375px) {
+  .rr-focus-skip,
+  .rr-focus-primary {
+    font-size: 13px;
+    padding: 0 9px;
+  }
+
+  .rr-focus-saved-pill {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+}
+
+/* --- Reduced motion ------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-focus *,
+  .rr-focus *::before,
+  .rr-focus *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

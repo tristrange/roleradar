@@ -1,0 +1,534 @@
+/* Copenhagen task 03 — discovery controls: heading row, scopes, compact
+   search, filters (desktop disclosure + phone sheet), active choices and the
+   count/sort row. Every rule is scoped under the unique .cph-discovery
+   prefix (specificity above the legacy single-class rules, independent of
+   bundle order) and consumes the shared --rr-* variables with local
+   fallbacks, so this branch builds and looks right standalone until task 01
+   (foundation) maps the variables for light/dark/system. Job rows (task 04)
+   and the page layout (task 02) are deliberately NOT restyled here. */
+
+.cph-discovery {
+  --cph-bg: var(--rr-bg, #f8f7ef);
+  --cph-paper: var(--rr-paper, #fffefa);
+  --cph-ink: var(--rr-ink, #193f35);
+  --cph-muted: var(--rr-muted, #60726b);
+  --cph-accent: var(--rr-accent, #175844);
+  --cph-rail: var(--rr-rail, #123e34);
+  --cph-tint: var(--rr-tint, #e7efe4);
+  --cph-line: var(--rr-line, #dfe3d8);
+  --cph-gold: var(--rr-gold, #f8cd85);
+  --cph-body: var(--rr-body, "DM Sans", system-ui, -apple-system, sans-serif);
+  --cph-display: var(--rr-display, "Lora", Georgia, serif);
+  --cph-focus: #d88f5c;
+  --cph-on-accent: var(--cph-bg);
+}
+
+/* Dark fallbacks apply only where the shared --rr-* variables are absent;
+   once task 01 remaps them per appearance, var(--rr-*) wins. */
+:root[data-appearance="dark"] .cph-discovery {
+  --cph-bg: var(--rr-bg, #101815);
+  --cph-paper: var(--rr-paper, #1a2622);
+  --cph-ink: var(--rr-ink, #e9f0ea);
+  --cph-muted: var(--rr-muted, #9db3a8);
+  --cph-accent: var(--rr-accent, #8fd0b2);
+  --cph-rail: var(--rr-rail, #0d2b24);
+  --cph-tint: var(--rr-tint, #24352e);
+  --cph-line: var(--rr-line, #33453d);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .cph-discovery {
+    --cph-bg: var(--rr-bg, #101815);
+    --cph-paper: var(--rr-paper, #1a2622);
+    --cph-ink: var(--rr-ink, #e9f0ea);
+    --cph-muted: var(--rr-muted, #9db3a8);
+    --cph-accent: var(--rr-accent, #8fd0b2);
+    --cph-rail: var(--rr-rail, #0d2b24);
+    --cph-tint: var(--rr-tint, #24352e);
+    --cph-line: var(--rr-line, #33453d);
+  }
+}
+
+/* Visible focus ring on the Copenhagen controls (the legacy global ring
+   still covers everything else). */
+.cph-discovery .cph-head :focus-visible,
+.cph-discovery .cph-scopes :focus-visible,
+.cph-discovery .cph-scope-help :focus-visible,
+.cph-discovery .cph-controls :focus-visible,
+.cph-discovery .cph-active :focus-visible,
+.cph-discovery .cph-countrow :focus-visible,
+.cph-discovery .cph-sheet :focus-visible {
+  outline: 2px solid var(--cph-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* --- Heading row with the optional focusAction slot ---------------------- */
+.cph-discovery .cph-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cph-discovery .cph-title {
+  font-family: var(--cph-display);
+  font-weight: 550;
+  font-size: clamp(22px, 2.4vw, 28px);
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  text-transform: none;
+  color: var(--cph-ink);
+  margin: 0;
+}
+.cph-discovery .cph-head-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- Geographic scopes as a segmented control ---------------------------- */
+.cph-discovery .cph-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--cph-tint);
+  border: 1px solid var(--cph-line);
+  border-radius: 14px;
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+}
+.cph-discovery .cph-scope {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--cph-muted);
+  font-weight: 580;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.cph-discovery .cph-scope:hover {
+  color: var(--cph-accent);
+  background: var(--cph-paper);
+}
+.cph-discovery .cph-scope[aria-pressed="true"] {
+  background: var(--cph-paper);
+  color: var(--cph-accent);
+  box-shadow: 0 1px 3px rgba(23, 63, 53, 0.14);
+}
+
+/* --- Contextual scope help (explanations on demand, not permanent panels)
+   Pre-PR correction: the disclosure lives INSIDE the count row as a compact
+   inline trigger, so it adds zero vertical height when collapsed. When
+   opened, its content expands below (user-initiated, not always-visible). */
+.cph-discovery .cph-scope-help {
+  font-size: 13px;
+  color: var(--cph-muted);
+  flex: none;
+}
+.cph-discovery .cph-scope-help-summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 10px;
+  font-weight: 560;
+  color: var(--cph-accent);
+  width: fit-content;
+  font-size: 12px;
+  border: 1px solid var(--cph-line);
+  border-radius: 999px;
+  background: var(--cph-paper);
+  white-space: nowrap;
+  list-style: none;
+}
+.cph-discovery .cph-scope-help-summary::-webkit-details-marker {
+  display: none;
+}
+.cph-discovery .cph-scope-help[open] .cph-scope-help-summary {
+  border-color: var(--cph-accent);
+}
+.cph-discovery .cph-scope-help[open] {
+  flex-basis: 100%;
+}
+.cph-discovery .cph-scope-help p {
+  margin: 4px 0 0;
+  max-width: 72ch;
+}
+
+/* --- Compact search row --------------------------------------------------- */
+.cph-discovery .cph-controls {
+  margin-top: 4px;
+}
+.cph-discovery .cph-searchrow {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.cph-discovery .cph-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 42px;
+  background: var(--cph-paper);
+  border: 1px solid var(--cph-line);
+  border-radius: 13px;
+  padding: 0 14px;
+  color: var(--cph-ink);
+  font: inherit;
+  font-size: 15px;
+}
+.cph-discovery .cph-search::placeholder {
+  color: var(--cph-muted);
+}
+.cph-discovery .cph-search:focus-visible {
+  border-color: var(--cph-accent);
+  outline-offset: -2px;
+}
+.cph-discovery .cph-filter-btn {
+  flex: none;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--cph-line);
+  border-radius: 13px;
+  background: var(--cph-paper);
+  color: var(--cph-ink);
+  font-weight: 620;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cph-discovery .cph-filter-btn:hover {
+  border-color: var(--cph-accent);
+  color: var(--cph-accent);
+}
+.cph-discovery .cph-filter-btn-active,
+.cph-discovery .cph-filter-btn-active:hover {
+  background: var(--cph-accent);
+  border-color: var(--cph-accent);
+  color: var(--cph-on-accent);
+}
+
+/* --- Desktop filter disclosure ------------------------------------------- */
+.cph-discovery .cph-more {
+  margin-top: 8px;
+}
+.cph-discovery .cph-more > summary {
+  min-height: 44px;
+  border-radius: 13px;
+  background: var(--cph-paper);
+  border-color: var(--cph-line);
+  color: var(--cph-ink);
+  font-weight: 620;
+}
+.cph-discovery .cph-more[open] > summary {
+  border-color: var(--cph-accent);
+  color: var(--cph-accent);
+}
+.cph-discovery .cph-select {
+  min-height: 44px;
+  max-width: 100%;
+  background: var(--cph-paper);
+  color: var(--cph-ink);
+  border: 1px solid var(--cph-line);
+  border-radius: 10px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 14px;
+}
+.cph-discovery .cph-inspect {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--cph-ink);
+  font-size: 14px;
+}
+.cph-discovery .cph-inspect input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--cph-accent);
+}
+.cph-discovery .cph-pref {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.cph-discovery .cph-pref-btn {
+  color: var(--cph-accent);
+  font-weight: 600;
+}
+
+/* --- Active filter choices (removable chips) ------------------------------ */
+.cph-discovery .cph-active {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+}
+.cph-discovery .cph-active-label {
+  color: var(--cph-muted);
+  font-size: 13px;
+}
+.cph-discovery .cph-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--cph-tint);
+  border: 1px solid var(--cph-line);
+  color: var(--cph-ink);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.cph-discovery .cph-chip:hover {
+  border-color: var(--cph-accent);
+  color: var(--cph-accent);
+}
+.cph-discovery .cph-clear {
+  min-height: 36px;
+  color: var(--cph-accent);
+  font-weight: 620;
+}
+
+/* --- Status notes ---------------------------------------------------------- */
+.cph-discovery .cph-note {
+  margin: 6px 0 0;
+}
+.cph-discovery .cph-inspect-note {
+  margin-top: 10px;
+  border: 1px solid var(--cph-line);
+  background: var(--cph-tint);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+/* --- Result count + always-visible order (sort) control ------------------- */
+.cph-discovery .cph-countrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 6px;
+}
+.cph-discovery .cph-countrow .result-count {
+  margin: 0;
+}
+.cph-discovery .cph-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.cph-discovery .cph-sort-label {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--cph-muted);
+}
+.cph-discovery .cph-sort-select {
+  min-height: 44px;
+  background: var(--cph-paper);
+  border: 1px solid var(--cph-line);
+  border-radius: 999px;
+  padding: 0 12px;
+  color: var(--cph-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 580;
+}
+
+/* --- Phone filter sheet (<=780px, rendered only in the phone layout) ------- */
+.cph-discovery .cph-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(16, 22, 37, 0.45);
+}
+.cph-discovery .cph-sheet {
+  width: min(560px, 100%);
+  max-height: min(86dvh, 720px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--cph-paper);
+  color: var(--cph-ink);
+  border: 1px solid var(--cph-line);
+  border-bottom: 0;
+  border-radius: 20px 20px 0 0;
+  padding: 18px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -12px 40px rgba(16, 22, 37, 0.25);
+}
+.cph-discovery .cph-sheet:focus {
+  outline: none;
+}
+.cph-discovery .cph-sheet-title {
+  font-family: var(--cph-display);
+  font-size: 22px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+.cph-discovery .cph-sheet-body {
+  display: grid;
+  gap: 10px;
+  justify-items: stretch;
+}
+.cph-discovery .cph-sheet-body .cph-select {
+  width: 100%;
+  min-height: 48px;
+  font-size: 16px;
+}
+.cph-discovery .cph-sheet-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--cph-line);
+  padding-top: 12px;
+}
+.cph-discovery .cph-sheet-actions .tab {
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-weight: 620;
+  font-size: 15px;
+}
+.cph-discovery .cph-sheet-cancel {
+  border: 1px solid var(--cph-line);
+  background: var(--cph-paper);
+  color: var(--cph-ink);
+}
+.cph-discovery .cph-sheet-reset {
+  border: 1px solid var(--cph-line);
+  background: transparent;
+  color: var(--cph-accent);
+}
+.cph-discovery .cph-sheet-apply {
+  border: 1px solid var(--cph-accent);
+  background: var(--cph-accent);
+  color: var(--cph-on-accent);
+}
+
+/* --- Responsive adjustments (phone <=780px, compact split 781-1150px) ------ */
+@media (max-width: 780px) {
+  .cph-discovery .cph-title {
+    font-size: 22px;
+  }
+  .cph-discovery .cph-scopes {
+    width: 100%;
+  }
+  .cph-discovery .cph-scope {
+    flex: 1 1 auto;
+    min-height: 44px;
+    padding: 0 8px;
+    font-size: 13px;
+    white-space: normal;
+    text-align: center;
+  }
+  .cph-discovery .cph-search {
+    font-size: 16px; /* keep iOS from zooming on focus */
+  }
+  .cph-discovery .cph-chip,
+  .cph-discovery .cph-clear {
+    min-height: 44px;
+  }
+  .cph-discovery .cph-sort-select {
+    min-height: 44px;
+  }
+}
+@media (min-width: 781px) and (max-width: 1150px) {
+  .cph-discovery .cph-title {
+    font-size: 24px;
+  }
+}
+
+/* --- Integration: compact result controls --------------------------------- */
+.cph-discovery .cph-countrow {
+  gap: 6px;
+  margin: 4px 0 2px;
+}
+
+.cph-discovery .cph-sort {
+  gap: 6px;
+}
+
+.cph-discovery .cph-sort-select {
+  max-width: 170px;
+  padding: 0 10px;
+  font-size: 13px;
+  min-height: 40px;
+}
+
+@media (max-width: 780px) {
+  .cph-discovery .cph-head {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .cph-discovery .cph-title {
+    font-size: 22px;
+  }
+
+  .cph-discovery .cph-scopes {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+    width: 100%;
+    margin-top: 4px;
+    padding: 3px;
+  }
+
+  .cph-discovery .cph-scope {
+    min-width: 0;
+    min-height: 44px;
+    padding: 3px 2px;
+    font-size: 11px;
+    line-height: 1.15;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .cph-discovery .cph-controls {
+    margin-top: 4px;
+  }
+
+  .cph-discovery .cph-countrow {
+    flex-wrap: nowrap;
+    margin: 2px 0;
+  }
+
+  .cph-discovery .cph-sort-label {
+    display: none;
+  }
+
+  .cph-discovery .cph-sort-select {
+    max-width: 145px;
+    min-height: 44px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 375px) {
+  .cph-discovery .cph-title {
+    font-size: 20px;
+  }
+
+  .cph-discovery .cph-head-action .rr-focus-entry {
+    padding: 0 10px;
+  }
+}

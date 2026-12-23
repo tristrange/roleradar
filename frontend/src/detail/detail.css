@@ -1,0 +1,660 @@
+/* Copenhagen detail redesign — scoped to the detail feature.
+   All classes use the rr-detail- prefix and consume the shared --rr-* tokens
+   from design/tokens.css without redefining them locally. No global resets;
+   no competing element selectors outside .rr-detail-*. */
+
+.rr-detail-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--rr-paper);
+  color: var(--rr-ink);
+  font-family: var(--rr-body);
+  font-size: 15px;
+  line-height: 1.48;
+  letter-spacing: -0.012em;
+}
+
+/* --- Presentation containers (topbar, pane, focus) ------------------------- */
+
+/* The modal dialog keeps the legacy .detail layout (width, height, overflow)
+   from styles.css but drops its padding so the harbour banner is full-bleed.
+   The rr-detail-modal class is more specific and loads after styles.css. */
+.detail.rr-detail-modal {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail.rr-detail-modal .rr-detail-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rr-detail-topbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 10px 16px 0;
+  flex: none;
+}
+
+.rr-detail-topbar .detail-close {
+  border: 1px solid var(--rr-line, #dfe3d8);
+  background: var(--rr-paper, #fffefa);
+  color: var(--rr-ink, #193f35);
+  border-radius: 50%;
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 15px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rr-detail-topbar .detail-close:hover {
+  background: var(--rr-tint, #e7efe4);
+}
+
+.rr-detail-back {
+  border-radius: 24px !important;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 600;
+  gap: 6px;
+}
+
+.rr-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--rr-paper, #fffefa);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.rr-detail-pane .rr-detail-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.rr-detail-focus {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.rr-detail-title-fallback {
+  margin: 0;
+  padding: 23px clamp(23px, 2.4vw, 47px) 12px;
+  font-family: var(--rr-display, "Lora", Georgia, serif);
+  font-size: 28px;
+  font-weight: 550;
+  line-height: 1.17;
+  letter-spacing: -0.04em;
+  color: var(--rr-ink, #193f35);
+  overflow-wrap: anywhere;
+}
+
+/* --- Harbour banner ------------------------------------------------------- */
+
+.rr-detail-banner {
+  position: relative;
+  overflow: hidden;
+  height: clamp(105px, 14vh, 165px);
+  background: linear-gradient(118deg, #e4eee0, #f6ebcb);
+  flex: none;
+}
+
+.rr-detail-banner::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 28.2%;
+  background: linear-gradient(90deg, #adc8af, #4e8279 58%);
+}
+
+.rr-detail-harbour {
+  display: block;
+  width: auto;
+  height: 97%;
+  position: absolute;
+  bottom: 0;
+  right: -2%;
+}
+
+/* --- Inside padding ------------------------------------------------------- */
+
+.rr-detail-inside {
+  padding: 0 clamp(23px, 2.4vw, 47px) 28px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  scrollbar-width: thin;
+}
+
+/* --- Company identity header ----------------------------------------------- */
+
+.rr-detail-header {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin-top: -17px;
+  position: relative;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.rr-detail-monogram {
+  display: grid;
+  place-items: center;
+  border-radius: 19px;
+  outline: 5px solid var(--rr-paper);
+  flex: none;
+  color: #fffdf1;
+  font-family: var(--rr-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+.rr-detail-monogram-lg {
+  width: 73px;
+  height: 73px;
+  font-size: 26px;
+}
+
+.rr-detail-monogram-md {
+  width: 55px;
+  height: 55px;
+  border-radius: 15px;
+  font-size: 20px;
+}
+
+.rr-detail-monogram-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.rr-detail-identity {
+  min-width: 0;
+  flex: 1;
+  padding-bottom: 2px;
+}
+
+.rr-detail-title {
+  margin: 0 0 4px;
+  font-family: var(--rr-display);
+  font-size: 28px;
+  font-weight: 550;
+  line-height: 1.17;
+  letter-spacing: -0.04em;
+  color: var(--rr-ink);
+  overflow-wrap: anywhere;
+}
+
+.rr-detail-sub {
+  color: var(--rr-muted);
+  font-size: 13.5px;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+.rr-detail-body .rr-detail-sub a {
+  color: var(--rr-accent);
+}
+
+/* --- Content area ---------------------------------------------------------- */
+
+.rr-detail-content {
+  padding-top: 4px;
+}
+
+/* Action links: Copenhagen pill buttons */
+.rr-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 20px 0 4px;
+}
+
+.rr-detail-actions .action-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 10px 19px;
+  border-radius: 26px;
+  background: var(--rr-tint);
+  color: var(--rr-accent);
+  font-weight: 620;
+  font-size: 14px;
+  text-decoration: none;
+  border: 1px solid var(--rr-line);
+  transition: background 0.15s;
+}
+
+.rr-detail-actions .action-link:hover {
+  background: var(--rr-line);
+  text-decoration: none;
+}
+
+.rr-detail-actions .action-apply {
+  background: var(--rr-accent);
+  color: #fffdf1;
+  border-color: var(--rr-accent);
+}
+
+.rr-detail-actions .action-apply:hover {
+  background: var(--rr-rail);
+}
+
+.rr-detail-actions .link-missing {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 10px 4px;
+  color: var(--rr-muted);
+  font-style: italic;
+  font-size: 13.5px;
+}
+
+/* --- Review section --------------------------------------------------------- */
+
+.rr-detail-review {
+  margin-top: 18px;
+  border-top: 1px solid var(--rr-line);
+  padding-top: 14px;
+}
+
+.rr-detail-review h3 {
+  margin: 0 0 8px;
+  font-family: var(--rr-display);
+  font-size: 17px;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+  color: var(--rr-ink);
+}
+
+/* --- Why this role / Why this appears --------------------------------------- */
+
+.rr-detail-why {
+  margin-top: 20px;
+  padding: 18px 20px;
+  border-radius: 15px;
+  background: var(--rr-tint);
+}
+
+.rr-detail-why h3 {
+  margin: 0 0 10px;
+  font-family: var(--rr-display);
+  font-size: 17px;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+  color: var(--rr-accent);
+}
+
+.rr-detail-why .kv {
+  margin: 0;
+}
+
+.rr-detail-why .kv dt {
+  color: var(--rr-muted);
+}
+
+/* --- Disclosures ------------------------------------------------------------- */
+
+.rr-detail-disclosure {
+  border: none;
+  border-top: 1px solid var(--rr-line);
+  border-radius: 0;
+  padding: 16px 0 0;
+  margin: 23px 0 0;
+}
+
+.rr-detail-disclosure summary {
+  cursor: pointer;
+  font-weight: 560;
+  font-size: 14px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+  color: var(--rr-muted);
+  list-style: none;
+}
+
+.rr-detail-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.rr-detail-disclosure summary::after {
+  content: "▾";
+  font-size: 12px;
+  transition: transform 0.15s;
+}
+
+.rr-detail-disclosure[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.rr-detail-occurrence {
+  border: 1px solid var(--rr-line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  background: var(--rr-paper);
+}
+
+.rr-detail-occurrence h4 {
+  margin: 0 0 8px;
+  font-size: 14.5px;
+  font-family: var(--rr-body);
+  overflow-wrap: anywhere;
+}
+
+.rr-detail-occurrence h4 a {
+  color: var(--rr-accent);
+}
+
+.rr-detail-body .rr-detail-occurrence .links a {
+  color: var(--rr-accent);
+}
+
+/* --- Focus presentation: tighter padding inside the Focus agent's deck ------ */
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-inside {
+  padding: 21px 32px;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-banner {
+  display: none;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-header {
+  margin-top: 0;
+  align-items: center;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-monogram-lg {
+  width: 55px;
+  height: 55px;
+  border-radius: 15px;
+  outline: none;
+  font-size: 20px;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-title {
+  font-size: 24px;
+  margin: 0 0 4px;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-actions {
+  margin: 16px 0;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-actions .action-link {
+  background: transparent;
+  color: var(--rr-ink);
+  border: 1px solid var(--rr-line);
+  min-height: 40px;
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-actions .action-link:hover {
+  background: var(--rr-tint);
+}
+
+.rr-detail-body[data-presentation="focus"] .rr-detail-why {
+  margin-top: 15px;
+}
+
+/* --- Pane presentation: named region, no overlay ---------------------------- */
+
+.rr-detail-body[data-presentation="pane"] .rr-detail-banner {
+  height: clamp(90px, 12vh, 140px);
+}
+
+/* --- Responsive: compact split 781–1150px ---------------------------------- */
+
+@media (max-width: 1150px) {
+  .rr-detail-inside {
+    padding: 0 20px 20px;
+  }
+
+  .rr-detail-title {
+    font-size: 24px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 58px;
+    height: 58px;
+    border-radius: 15px;
+    font-size: 22px;
+  }
+
+  .rr-detail-header {
+    margin-top: -10px;
+  }
+
+  .rr-detail-actions .action-link {
+    padding: 0 14px;
+    font-size: 14px;
+  }
+}
+
+/* --- Responsive: phone ≤780px ----------------------------------------------- */
+
+@media (max-width: 780px) {
+  .rr-detail-banner {
+    height: 94px;
+  }
+
+  .rr-detail-inside {
+    padding: 0 17px 18px;
+  }
+
+  .rr-detail-header {
+    margin-top: -10px;
+    gap: 10px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 58px;
+    height: 58px;
+    border-radius: 15px;
+    font-size: 20px;
+  }
+
+  .rr-detail-title {
+    font-size: 24px;
+    margin: 12px 0 8px;
+  }
+
+  .rr-detail-sub {
+    font-size: 12.5px;
+  }
+
+  .rr-detail-actions {
+    gap: 7px;
+    margin: 16px 0;
+  }
+
+  .rr-detail-actions .action-link {
+    font-size: 13px;
+    padding: 0 12px;
+    min-height: 44px;
+  }
+
+  .rr-detail-why {
+    padding: 14px;
+    margin-top: 16px;
+  }
+
+  .rr-detail-why h3 {
+    font-size: 16px;
+  }
+
+  .rr-detail-body[data-presentation="focus"] .rr-detail-inside {
+    padding: 15px;
+  }
+
+  .rr-detail-body[data-presentation="focus"] .rr-detail-title {
+    font-size: 22px;
+  }
+}
+
+@media (max-width: 375px) {
+  .rr-detail-inside {
+    padding-inline: 12px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 49px;
+    height: 49px;
+    font-size: 18px;
+  }
+
+  .rr-detail-header {
+    margin-top: 0;
+    padding-top: 5px;
+    gap: 8px;
+  }
+
+  .rr-detail-title {
+    font-size: 22px;
+  }
+
+  .rr-detail-sub {
+    font-size: 12px;
+  }
+
+  .rr-detail-actions .action-link {
+    font-size: 12px;
+    padding: 0 10px;
+  }
+}
+
+/* --- Reduced motion ----------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-detail-disclosure summary::after {
+    transition: none;
+  }
+
+  .rr-detail-actions .action-link {
+    transition: none;
+  }
+}
+
+/* --- Dark appearance ------------------------------------------------------------ */
+
+:root[data-appearance="dark"] .rr-detail-banner {
+  background: linear-gradient(118deg, #1d3527, #3a2f16);
+}
+
+:root[data-appearance="dark"] .rr-detail-monogram {
+  outline-color: var(--rr-paper);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .rr-detail-banner {
+    background: linear-gradient(118deg, #1d3527, #3a2f16);
+  }
+
+  :root[data-appearance="system"] .rr-detail-monogram {
+    outline-color: var(--rr-paper);
+  }
+}
+
+/* --- Integration: bounded banner and normal-flow identity ----------------- */
+.rr-detail-banner,
+.rr-detail-body[data-presentation="pane"] .rr-detail-banner,
+.rr-detail-body[data-presentation="modal"] .rr-detail-banner {
+  position: relative;
+  z-index: 0;
+  height: clamp(96px, 12vh, 140px);
+}
+
+.rr-detail-harbour {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.rr-detail-inside {
+  position: relative;
+  z-index: 1;
+}
+
+.rr-detail-header {
+  position: relative;
+  z-index: 2;
+  align-items: flex-start;
+  margin-top: 12px;
+}
+
+.rr-detail-identity,
+.rr-detail-title {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rr-detail-title {
+  position: relative;
+  z-index: 2;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 780px) {
+  .rr-detail-banner,
+  .rr-detail-body[data-presentation="pane"] .rr-detail-banner,
+  .rr-detail-body[data-presentation="modal"] .rr-detail-banner {
+    height: 92px;
+  }
+
+  .rr-detail-header {
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 56px;
+    height: 56px;
+    font-size: 20px;
+    outline-width: 3px;
+  }
+
+  .rr-detail-title {
+    font-size: 24px;
+  }
+}
+
+@media (max-width: 375px) {
+  .rr-detail-header {
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 48px;
+    height: 48px;
+    font-size: 17px;
+  }
+
+  .rr-detail-title {
+    font-size: 21px;
+  }
+}

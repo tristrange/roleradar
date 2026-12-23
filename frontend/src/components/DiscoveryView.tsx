@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
-import { useFetch } from "../hooks";
+import "../discovery/discovery.css";
+import { useFetch, type FetchState } from "../hooks";
 import type { ReviewFx } from "../reviewActions";
+import { JobDetail } from "./JobDetail";
+import { ReviewFeedback } from "./ReviewFeedback";
+import { usePhoneLayout } from "../discovery/usePhoneLayout";
+import { useDiscoveryFocus } from "../discovery/useDiscoveryFocus";
 import type {
   AvailabilityMode,
   DenmarkEligibility,
@@ -25,7 +30,9 @@ import {
   FilterBar,
   MAX_Q_LENGTH,
   MODE_OPTIONS,
+  ORDERS,
   SENIORITY_OPTIONS,
+  type FilterDraft,
 } from "./FilterBar";
 import { JobList } from "./JobList";
 import { Pagination } from "./Pagination";
@@ -33,6 +40,18 @@ import { EmptyState, ErrorBox, Loading } from "./Status";
 import { ViewTabs } from "./ViewTabs";
 
 export const PAGE_SIZE = 20;
+
+export interface DiscoveryWorkspaceContext {
+  content: ReactNode;
+  visibleJobs: Job[];
+  selectedId: number | null;
+  isPhone: boolean;
+  detailPane?: ReactNode;
+  modalDetail?: ReactNode;
+  focusNode?: ReactNode;
+  feedback?: ReactNode;
+  notice?: ReactNode;
+}
 
 const VIEW_LABEL: Record<View, string> = {
   all: "All",
@@ -90,6 +109,39 @@ function incompatibleConstraints(
 }
 
 /**
+ * Copenhagen task 03: the committed result surface. renderResults is invoked
+ * inside this CHILD component, never directly in DiscoveryView's render:
+ * useFetch resets stale data through a render-phase state adjustment, and
+ * React discards that first pass BEFORE rendering children — so the
+ * integration seam is only ever called with the fresh visible rows of the
+ * current query, never with a cached previous query's rows.
+ */
+function ResultsSurface({
+  visibleJobs,
+  jobList,
+  renderResults,
+  total,
+  limit,
+  offset,
+  onPage,
+}: {
+  visibleJobs: Job[];
+  jobList: ReactNode;
+  renderResults?: (jobs: Job[], list: ReactNode) => ReactNode;
+  total: number;
+  limit: number;
+  offset: number;
+  onPage: (page: number) => void;
+}) {
+  return (
+    <>
+      {renderResults ? renderResults(visibleJobs, jobList) : jobList}
+      <Pagination total={total} limit={limit} offset={offset} onPage={onPage} />
+    </>
+  );
+}
+
+/**
  * M05B/M05C Browse / For You discovery screen (shared by both destinations;
  * For You only changes the URL defaults: scope Combined, order relevance).
  * Keeps the existing root + query-state model: scope, committed search, all
@@ -129,6 +181,14 @@ export function DiscoveryView({
   resultsHeadingRef,
   reviewFx,
   reviewNonce,
+  selectedId,
+  autoPreview = false,
+  focusEnabled = false,
+  jobId = null,
+  detailState,
+  renderWorkspace,
+  renderResults,
+  focusAction,
 }: {
   dest: "browse" | "foryou";
   view: View;
@@ -155,7 +215,31 @@ export function DiscoveryView({
   // M07A: personal review actions shared with the detail dialog and Review.
   reviewFx: ReviewFx;
   reviewNonce: number;
+  /** Explicit URL selection; autoPreview may supply a desktop-only fallback. */
+  selectedId?: number | null;
+  autoPreview?: boolean;
+  focusEnabled?: boolean;
+  jobId?: number | null;
+  detailState?: FetchState<Job | null>;
+  /** Stable integration slot, called for loading and settled renders alike. */
+  renderWorkspace?: (context: DiscoveryWorkspaceContext) => ReactNode;
+  /**
+   * Copenhagen integration seam (task 03): render the result list differently
+   * (e.g. a split-workspace detail sibling) while DiscoveryView keeps owning
+   * fetchJobs, the optimistic overlay and pagination. Receives the exact
+   * visible rows of the CURRENT query (after overlay and dismissal) plus the
+   * same callback-bound JobList element; falls back to the plain list when
+   * absent. Never sees a cached previous query's rows.
+   */
+  renderResults?: (jobs: Job[], list: ReactNode) => ReactNode;
+  /**
+   * Copenhagen integration seam (task 03): an optional action rendered in the
+   * heading row beside the results heading (e.g. the Focus button). Deliberately
+   * not wired by this branch.
+   */
+  focusAction?: ReactNode;
 }) {
+  const phone = usePhoneLayout();
   // Local search-box state. The URL `q` is the source of truth: browser
   // back/forward mirrors it back into the input, and a debounced timer pushes
   // typing into the URL. The navNonce dep cancels a pending push when history
@@ -205,7 +289,7 @@ export function DiscoveryView({
   const [overlay, setOverlay] = useState<Record<number, PersonalState>>({});
   // M07A: for a non-removing action (Save/Restore) on the focused row, focus is
   // recovered to the same row's review toggle after the post-commit refetch
-  // reconciles the list (the action button unmounted with the disclosure).
+  // reconciles the list after the mutation.
   const focusRowIdRef = useRef<number | null>(null);
   // The summary endpoint supplies the browse source names and the
   // municipality list; it is NOT an operational-diagnostics endpoint.
@@ -510,38 +594,165 @@ export function DiscoveryView({
   ];
   const activeCount = activeFilters.length;
 
-  return (
-    <main className="content discovery-view">
-      <h2 className="section-title results-heading" tabIndex={-1} ref={resultsHeadingRef}>
-        {dest === "foryou" ? "For You" : "Browse"} — results
-      </h2>
-      {forYouNote && <p className="area-note">{forYouNote}</p>}
-      {dest === "foryou" && (
-        <p className="area-note">
-          For You opens {scopeLabel} {orderLabel}.{" "}
-          <a
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
-              // Keep the current geographic scope explicitly; the order change
-              // alters the result set, so pagination and any selection reset.
-              // M05D follow-up (M05C review finding 2): set the EXPLICIT
-              // newest-first override — dropping `order` would fall back to
-              // the saved private Browse preference, which may be relevance.
-              update({
-                dest: null,
-                order: "newest",
-                view: view === "all" ? null : view,
-                page: null,
-                job: null,
-              });
-            }}
-          >
-            Browse the same scope newest-first
-          </a>
-          .
-        </p>
-      )}
+  // Copenhagen task 03: the exact visible array passed to JobList after the
+  // optimistic overlay and dismissal filtering, extracted into ONE local
+  // variable so renderResults always sees the fresh rows of the CURRENT
+  // query (useFetch drops the previous query's data while a new one loads) —
+  // never a cached previous result set.
+  const visibleJobs: Job[] = jobs.data
+    ? jobs.data.items
+        .map((item) => (overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item))
+        .filter((item) => overlay[item.id] !== "dismissed")
+    : [];
+  const freshResults = !jobs.loading && jobs.error === null && jobs.data !== null;
+  const activeSelectedId =
+    selectedId ??
+    (autoPreview && !phone && freshResults ? visibleJobs[0]?.id ?? null : null);
+  const closeDetail = () => update({ job: null });
+  const inspectDetail = () => update({ inspect: "1" });
+  const focus = useDiscoveryFocus({
+    enabled: focusEnabled && availability === "discoverable",
+    visibleJobs,
+    selectedId: activeSelectedId,
+    loading: jobs.loading,
+    error: jobs.error,
+    reload: jobs.reload,
+    reviewFx,
+    reviewNonce,
+    navNonce,
+    jobId,
+    detailState,
+    resultsHeadingRef,
+    onInspect: inspectDetail,
+    onSessionEnd: (lastId, reason) => {
+      if (reason !== "ordinary" || lastId === null) return;
+      if (phone) {
+        // Mobile: return to the list with the last visible role in view,
+        // without opening a detail. The hook already restored the window
+        // scroll position; ensure the specific card is visible. The URL is
+        // deliberately left untouched (list-only exit).
+        requestAnimationFrame(() => {
+          document
+            .getElementById(`job-row-${lastId}`)
+            ?.scrollIntoView({ block: "nearest" });
+        });
+      } else {
+        // Desktop: sync the URL selection so the detail pane shows the same
+        // role the Focus session ended on. URL replacement (not push) keeps
+        // per-step navigation out of history.
+        replace({ job: String(lastId) });
+      }
+    },
+  });
+
+  const explicitDetail = (presentation: "pane" | "modal") => {
+    if (jobId === null || !detailState) return null;
+    return (
+      <JobDetail
+        jobId={jobId}
+        state={detailState}
+        onClose={closeDetail}
+        onInspect={inspectDetail}
+        fallbackFocus={resultsHeadingRef}
+        reviewFx={reviewFx}
+        presentation={presentation}
+      />
+    );
+  };
+  const autoJob =
+    autoPreview && !phone && jobId === null && freshResults
+      ? visibleJobs.find((job) => job.id === activeSelectedId) ?? null
+      : null;
+  const detailPane =
+    phone || focus.open
+      ? undefined
+      : jobId !== null
+        ? explicitDetail("pane")
+        : autoJob
+          ? (
+              <JobDetail
+                jobId={autoJob.id}
+                state={{ data: autoJob, error: null, loading: false, reload: jobs.reload }}
+                onClose={closeDetail}
+                onInspect={inspectDetail}
+                fallbackFocus={resultsHeadingRef}
+                reviewFx={reviewFx}
+                presentation="pane"
+                showClose={false}
+                showReviewFeedback={false}
+              />
+            )
+          : undefined;
+  const modalDetail =
+    phone && jobId !== null && !focus.open ? explicitDetail("modal") : undefined;
+  const feedback =
+    !focus.open && (jobId === null || (!detailPane && !modalDetail)) ? (
+      <ReviewFeedback reviewFx={reviewFx} />
+    ) : null;
+  const headingAction = focus.action ?? focusAction;
+
+  // The same callback-bound list that renderResults receives.
+  const jobList = (
+    <JobList
+      jobs={visibleJobs}
+      onSelect={(id) => update({ job: String(id) })}
+      onReviewAction={handleReviewAction}
+      pendingReview={reviewFx.pending}
+      selectedId={activeSelectedId}
+    />
+  );
+
+  // Copenhagen phone filter sheet: commit a whole draft in ONE URL update,
+  // applying the same coherence rules as the inline controls (an explicit
+  // Denmark eligibility choice narrows to remote mode; constraints
+  // incompatible with the geographic scope are cleared visibly). Editing the
+  // draft itself never touches the URL, so it causes no extra fetches and no
+  // false filter counts.
+  const applyFilterDraft = (draft: FilterDraft) => {
+    let nextMode = draft.mode;
+    let nextEligibility = draft.eligibility;
+    const notes: string[] = [];
+    if (nextEligibility && (view === "all" || view === "combined") && nextMode !== "remote") {
+      notes.push(
+        nextMode
+          ? `Set work mode to “Remote” (replacing “${labelOf(MODE_OPTIONS, nextMode)}”): an explicit Denmark eligibility choice narrows to remote roles with that evidence.`
+          : "Added work mode “Remote”: an explicit Denmark eligibility choice narrows to remote roles with that evidence.",
+      );
+      nextMode = "remote";
+    }
+    const inc = incompatibleConstraints(view, nextMode, nextEligibility);
+    if (inc.labels.length > 0) {
+      notes.push(
+        `Cleared for the ${VIEW_LABEL[view]} scope: ${inc.labels.join(", ")} (incompatible constraints). Compatible filters were kept.`,
+      );
+      if ("mode" in inc.updates) nextMode = "";
+      if ("eligibility" in inc.updates) nextEligibility = "";
+    }
+    if (notes.length > 0) setClearedNote(notes.join(" "));
+    resetResult({
+      source: draft.source || null,
+      mode: nextMode || null,
+      eligibility: nextEligibility || null,
+      family: draft.family || null,
+      seniority: draft.seniority || null,
+      employment: draft.employment || null,
+      age: draft.age || null,
+      inspect: draft.availability === "inspect" ? "1" : null,
+    });
+  };
+
+  const content = (
+    <main className="content discovery-view cph-discovery">
+      <div className="cph-head">
+        <h2
+          className="section-title results-heading cph-title"
+          tabIndex={-1}
+          ref={resultsHeadingRef}
+        >
+          {dest === "foryou" ? "For You" : "Browse"} — results
+        </h2>
+        {headingAction != null && <div className="cph-head-action">{headingAction}</div>}
+      </div>
       <ViewTabs view={view} onChange={setView} />
       <FilterBar
         dest={dest}
@@ -565,13 +776,13 @@ export function DiscoveryView({
         availability={availability}
         onAvailability={setAvailability}
         order={order}
-        onOrder={setOrder}
         browsePref={browsePref}
         onSetBrowsePref={onSetBrowsePref}
         onResetBrowsePref={onResetBrowsePref}
         activeCount={activeCount}
         summary={summary.data}
         onClearAll={clearAll}
+        onApplyFilters={applyFilterDraft}
       />
       <ActiveFilters filters={activeFilters} onRemove={removeFilter} onClearAll={clearAll} />
       {urlConflicts.length > 0 && (
@@ -599,20 +810,74 @@ export function DiscoveryView({
           </button>
         </p>
       )}
-      {areaNote && <p className="area-note">{areaNote}</p>}
-      {combinedNote && <p className="area-note">{combinedNote}</p>}
-      {remoteNote && <p className="area-note">{remoteNote}</p>}
-      {inspectNote && <p className="area-note">{inspectNote}</p>}
-
-      {/* One count for the active query, with a page range; never a stale
-          count while a new query loads. */}
-      {!jobs.loading && jobs.data && jobs.data.total > 0 && (
-        <p className="result-count" role="status">
-          {jobs.data.offset + 1}–
-          {Math.min(jobs.data.offset + jobs.data.items.length, jobs.data.total)} of{" "}
-          {jobs.data.total} matching {availability === "inspect" ? "retained entries" : "jobs"}
+      {inspectNote && (
+        <p className="area-note cph-inspect-note" role="status">
+          {inspectNote}
         </p>
       )}
+
+      {/* One count for the active query, with a page range; never a stale
+          count while a new query loads. Copenhagen: the count shares an
+          always-visible row with the order (sort) control and the contextual
+          help disclosure (pre-PR correction: no extra vertical row). */}
+      <div className="cph-countrow">
+        {!jobs.loading && jobs.data && jobs.data.total > 0 && (
+          <p className="result-count" role="status">
+            {jobs.data.offset + 1}–
+            {Math.min(jobs.data.offset + jobs.data.items.length, jobs.data.total)} of{" "}
+            {jobs.data.total} matching {availability === "inspect" ? "retained entries" : "jobs"}
+          </p>
+        )}
+        {(areaNote || combinedNote || remoteNote || forYouNote || dest === "foryou") && (
+          <details className="cph-scope-help">
+            <summary className="cph-scope-help-summary">About this view</summary>
+            {forYouNote && <p className="area-note">{forYouNote}</p>}
+            {areaNote && <p className="area-note">{areaNote}</p>}
+            {combinedNote && <p className="area-note">{combinedNote}</p>}
+            {remoteNote && <p className="area-note">{remoteNote}</p>}
+            {dest === "foryou" && (
+              <p className="area-note">
+                <a
+                  href="#"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    // Keep the current geographic scope explicitly; the order
+                    // change alters the result set, so pagination and any
+                    // selection reset. Set the EXPLICIT newest-first override —
+                    // dropping `order` would fall back to the saved private
+                    // Browse preference, which may be relevance.
+                    update({
+                      dest: null,
+                      order: "newest",
+                      view: view === "all" ? null : view,
+                      page: null,
+                      job: null,
+                    });
+                  }}
+                >
+                  Browse the same scope newest-first
+                </a>
+              </p>
+            )}
+          </details>
+        )}
+        <div className="cph-sort">
+          <span className="cph-sort-label">Order</span>
+          <select
+            className="filter-select cph-sort-select"
+            value={order}
+            onChange={(e) => setOrder(e.target.value as Order)}
+            aria-label="Order"
+            title="'Newest first' is the catalog order (newest vacancy first). 'Relevance' orders the matching vacancies by a deterministic read-time relevance ranking (computed before pagination, never saved, no provider requests); For You requests it by default. In Browse, an explicit choice is kept in this link and overrides any saved Browse default."
+          >
+            {ORDERS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
       {jobs.loading && <Loading label="Loading vacancies…" />}
       {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
       {!jobs.loading && !jobs.error && jobs.data && jobs.data.items.length === 0 && (
@@ -632,25 +897,37 @@ export function DiscoveryView({
         </p>
       )}
       {!jobs.loading && !jobs.error && jobs.data && jobs.data.items.length > 0 && (
-        <>
-          <JobList
-            jobs={jobs.data.items
-              .map((item) =>
-                overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item,
-              )
-              .filter((item) => overlay[item.id] !== "dismissed")}
-            onSelect={(id) => update({ job: String(id) })}
-            onReviewAction={handleReviewAction}
-            pendingReview={reviewFx.pending}
-          />
-          <Pagination
-            total={jobs.data.total}
-            limit={jobs.data.limit}
-            offset={jobs.data.offset}
-            onPage={setPage}
-          />
-        </>
+        <ResultsSurface
+          visibleJobs={visibleJobs}
+          jobList={jobList}
+          renderResults={renderResults}
+          total={jobs.data.total}
+          limit={jobs.data.limit}
+          offset={jobs.data.offset}
+          onPage={setPage}
+        />
       )}
     </main>
+  );
+  const workspace: DiscoveryWorkspaceContext = {
+    content,
+    visibleJobs,
+    selectedId: activeSelectedId,
+    isPhone: phone,
+    detailPane,
+    modalDetail,
+    focusNode: focus.node,
+    feedback,
+    notice: focus.notice,
+  };
+  return renderWorkspace ? (
+    renderWorkspace(workspace)
+  ) : (
+    <>
+      {content}
+      {focus.node}
+      {feedback}
+      {focus.notice}
+    </>
   );
 }

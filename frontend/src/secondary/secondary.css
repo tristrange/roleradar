@@ -1,0 +1,849 @@
+/* ==========================================================================
+   RoleRadar Copenhagen — secondary screens (Live search, Operations)
+   Scoped to the rr- prefix. Imported by the secondary components only.
+   Shared tokens and secondary aliases come from design/tokens.css; dark mode
+   resolves through the same data-appearance attribute as the rest of the app.
+   ========================================================================== */
+
+/* --- Secondary screen shell ----------------------------------------------- */
+
+.rr-secondary {
+  --rr-secondary-radius-sm: 10px;
+
+  font-family: var(--rr-body);
+  color: var(--rr-ink);
+  letter-spacing: -0.012em;
+}
+
+.rr-secondary-header {
+  margin: 0 0 4px;
+  font-family: var(--rr-display);
+  font-size: 32px;
+  font-weight: 550;
+  line-height: 1.17;
+  letter-spacing: -0.04em;
+  color: var(--rr-ink);
+}
+
+.rr-secondary-sub {
+  margin: 0 0 20px;
+  font-size: 14px;
+  line-height: 1.62;
+  color: var(--rr-muted);
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+
+/* --- Cards and sections ---------------------------------------------------- */
+
+.rr-card {
+  background: var(--rr-paper);
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-radius);
+  padding: 20px;
+  margin-bottom: 16px;
+  box-shadow: var(--rr-shadow);
+}
+
+.rr-card-title {
+  margin: 0 0 4px;
+  font-family: var(--rr-display);
+  font-size: 20px;
+  font-weight: 550;
+  line-height: 1.28;
+  letter-spacing: -0.028em;
+  color: var(--rr-ink);
+}
+
+.rr-card-note {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--rr-muted);
+  overflow-wrap: anywhere;
+}
+
+/* --- Buttons ---------------------------------------------------------------- */
+
+.rr-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-radius-pill);
+  background: var(--rr-paper);
+  color: var(--rr-ink);
+  font-family: var(--rr-body);
+  font-size: 14px;
+  font-weight: 580;
+  letter-spacing: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+
+.rr-btn:hover {
+  background: var(--rr-tint);
+  border-color: var(--rr-accent);
+  color: var(--rr-accent);
+}
+
+.rr-btn:active {
+  transform: scale(0.97);
+}
+
+.rr-btn:focus-visible {
+  outline: 2px solid var(--rr-gold);
+  outline-offset: 2px;
+}
+
+.rr-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.rr-btn-primary {
+  background: var(--rr-accent);
+  border-color: var(--rr-accent);
+  color: #ffffff;
+}
+
+.rr-btn-primary:hover {
+  background: var(--rr-accent-strong);
+  border-color: var(--rr-accent-strong);
+  color: #ffffff;
+}
+
+.rr-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.rr-btn-ghost:hover {
+  background: var(--rr-tint);
+}
+
+/* --- Badges and chips ------------------------------------------------------- */
+
+.rr-badge {
+  display: inline-block;
+  border-radius: var(--rr-radius-pill);
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.rr-badge-tint {
+  background: var(--rr-tint);
+  color: var(--rr-accent);
+}
+
+.rr-badge-neutral {
+  background: var(--rr-line);
+  color: var(--rr-muted);
+}
+
+.rr-badge-warn {
+  background: var(--rr-warn-bg);
+  color: var(--rr-warn);
+}
+
+.rr-badge-ok {
+  background: var(--rr-ok-bg);
+  color: var(--rr-ok);
+}
+
+.rr-badge-danger {
+  background: var(--rr-danger-bg);
+  color: var(--rr-danger);
+}
+
+.rr-badge-gold {
+  background: var(--rr-gold-soft);
+  color: var(--rr-warn);
+}
+
+/* --- Monogram (neutral initials, never fetched logos) ----------------------- */
+
+.rr-monogram {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  flex: none;
+  background: var(--rr-tint);
+  color: var(--rr-accent);
+  font-family: var(--rr-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.rr-monogram-sm {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+/* --- States (empty, error, loading, unavailable) ---------------------------- */
+
+.rr-state {
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--rr-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.rr-state-title {
+  margin: 0 0 8px;
+  font-family: var(--rr-display);
+  font-size: 18px;
+  font-weight: 550;
+  color: var(--rr-ink);
+}
+
+.rr-state-body {
+  margin: 0 auto 16px;
+  max-width: 52ch;
+  overflow-wrap: anywhere;
+}
+
+.rr-state-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 16px 18px;
+  background: var(--rr-danger-bg);
+  border: 1px solid var(--rr-danger-line);
+  border-radius: var(--rr-secondary-radius-sm);
+  color: var(--rr-danger);
+  margin: 12px 0;
+}
+
+.rr-state-error .rr-state-title {
+  color: var(--rr-danger);
+  font-size: 15px;
+  margin: 0;
+}
+
+.rr-state-error .rr-state-body {
+  margin: 0;
+  max-width: none;
+  font-size: 13px;
+  color: var(--rr-danger);
+}
+
+.rr-state-notice {
+  padding: 12px 16px;
+  background: var(--rr-tint);
+  border: 1px solid var(--rr-line);
+  border-left: 3px solid var(--rr-accent);
+  border-radius: var(--rr-secondary-radius-sm);
+  color: var(--rr-ink);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.rr-state-warn {
+  padding: 12px 16px;
+  background: var(--rr-warn-bg);
+  border: 1px solid var(--rr-line);
+  border-left: 3px solid var(--rr-warn);
+  border-radius: var(--rr-secondary-radius-sm);
+  color: var(--rr-warn);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- Forms ------------------------------------------------------------------- */
+
+.rr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rr-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.rr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rr-field-grow {
+  flex: 1 1 220px;
+}
+
+.rr-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rr-ink);
+}
+
+.rr-label-hint {
+  font-weight: 400;
+  color: var(--rr-muted);
+  font-size: 12px;
+}
+
+.rr-input,
+.rr-select {
+  min-height: 46px;
+  padding: 10px 14px;
+  border: 1px solid var(--rr-line);
+  border-radius: 13px;
+  background: var(--rr-paper);
+  color: var(--rr-ink);
+  font-family: var(--rr-body);
+  font-size: 15px;
+  letter-spacing: inherit;
+  width: 100%;
+}
+
+.rr-input:focus,
+.rr-select:focus {
+  outline: none;
+  border-color: var(--rr-accent);
+  box-shadow: 0 0 0 3px var(--rr-tint);
+}
+
+.rr-input::placeholder {
+  color: var(--rr-muted);
+}
+
+.rr-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--rr-muted);
+  overflow-wrap: anywhere;
+}
+
+/* --- Result rows (live) ------------------------------------------------------ */
+
+.rr-result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rr-result-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  background: var(--rr-paper);
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-radius);
+  padding: 18px 16px 16px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.rr-result-card:hover {
+  border-color: var(--rr-accent);
+  box-shadow: var(--rr-shadow-lift);
+}
+
+.rr-result-body {
+  min-width: 0;
+}
+
+.rr-result-employer {
+  font-size: 14px;
+  font-weight: 590;
+  color: var(--rr-ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rr-result-employer .rr-muted {
+  font-weight: 420;
+}
+
+.rr-result-title {
+  margin: 4px 0 6px;
+  font-family: var(--rr-display);
+  font-size: 19px;
+  font-weight: 550;
+  line-height: 1.28;
+  letter-spacing: -0.028em;
+  color: var(--rr-ink);
+  overflow-wrap: anywhere;
+}
+
+.rr-result-title-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  letter-spacing: inherit;
+}
+
+.rr-result-title-btn:hover {
+  color: var(--rr-accent);
+}
+
+.rr-result-title-btn:focus-visible {
+  outline: 2px solid var(--rr-gold);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rr-result-location {
+  font-size: 13.5px;
+  color: var(--rr-muted);
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.rr-result-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.rr-result-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rr-line);
+  font-size: 13px;
+}
+
+.rr-result-source {
+  color: var(--rr-muted);
+  font-size: 12.5px;
+  margin-left: auto;
+}
+
+.rr-link {
+  color: var(--rr-accent);
+  font-weight: 600;
+  font-size: 13.5px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 0;
+}
+
+.rr-link:hover {
+  text-decoration: underline;
+}
+
+.rr-link:focus-visible {
+  outline: 2px solid var(--rr-gold);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rr-link-missing {
+  color: var(--rr-muted);
+  font-style: italic;
+  font-size: 13px;
+}
+
+/* --- Evidence disclosure ------------------------------------------------------ */
+
+.rr-disclosure {
+  border-top: 1px solid var(--rr-line);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+
+.rr-disclosure summary {
+  cursor: pointer;
+  font-weight: 560;
+  font-size: 14px;
+  color: var(--rr-muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  list-style: none;
+  user-select: none;
+}
+
+.rr-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.rr-disclosure summary::after {
+  content: "▾";
+  font-size: 12px;
+  transition: transform 0.15s;
+}
+
+.rr-disclosure[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.rr-disclosure summary:focus-visible {
+  outline: 2px solid var(--rr-gold);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rr-disclosure-body {
+  padding-top: 10px;
+}
+
+/* --- Key-value lists ----------------------------------------------------------- */
+
+.rr-kv {
+  display: grid;
+  grid-template-columns: minmax(140px, 200px) 1fr;
+  gap: 6px 16px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+
+.rr-kv dt {
+  color: var(--rr-muted);
+  font-size: 13px;
+}
+
+.rr-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--rr-ink);
+}
+
+.rr-kv .rr-raw {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  background: var(--rr-bg);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+/* --- Metric cards (Operations summary) ----------------------------------------- */
+
+.rr-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.rr-metric {
+  background: var(--rr-paper);
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-secondary-radius-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rr-metric-value {
+  font-family: var(--rr-body);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--rr-ink);
+  overflow-wrap: anywhere;
+}
+
+.rr-metric-strong .rr-metric-value {
+  color: var(--rr-accent);
+}
+
+/* --- Responsive data tables → cards --------------------------------------------- */
+
+.rr-table-wrap {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-top: 12px;
+}
+
+.rr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rr-table th {
+  text-align: left;
+  color: var(--rr-muted);
+  font-weight: 600;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rr-line);
+  white-space: nowrap;
+}
+
+.rr-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rr-line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  color: var(--rr-ink);
+}
+
+.rr-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.rr-table tbody tr:hover {
+  background: var(--rr-tint);
+}
+
+.rr-table a {
+  color: var(--rr-accent);
+}
+
+/* Card layout for small screens */
+.rr-table-cards {
+  display: none;
+}
+
+/* --- Action bar (ops links) ------------------------------------------------------ */
+
+.rr-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 14px 0;
+}
+
+/* --- Utility ---------------------------------------------------------------------- */
+
+.rr-muted {
+  color: var(--rr-muted);
+}
+
+.rr-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --- Responsive breakpoints ---------------------------------------------------------
+   Desktop: >1150px (default styles above)
+   Compact split: 781–1150px
+   Phone: ≤780px
+   ------------------------------------------------------------------------------------ */
+
+@media (max-width: 1150px) {
+  .rr-secondary-header {
+    font-size: 28px;
+  }
+
+  .rr-card {
+    padding: 16px;
+  }
+
+  .rr-metrics {
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  }
+}
+
+@media (max-width: 780px) {
+  .rr-secondary-header {
+    font-size: 26px;
+  }
+
+  .rr-secondary-sub {
+    font-size: 13.5px;
+    margin-bottom: 16px;
+  }
+
+  .rr-card {
+    padding: 14px;
+    border-radius: var(--rr-secondary-radius-sm);
+    margin-bottom: 12px;
+  }
+
+  .rr-card-title {
+    font-size: 18px;
+  }
+
+  .rr-result-card {
+    grid-template-columns: 1fr;
+    padding: 14px 12px;
+  }
+
+  .rr-result-card .rr-monogram {
+    display: none;
+  }
+
+  .rr-result-title {
+    font-size: 17px;
+  }
+
+  .rr-kv {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .rr-kv dt {
+    margin-top: 10px;
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .rr-kv dd {
+    margin-bottom: 4px;
+  }
+
+  /* Tables become stacked cards on phone */
+  .rr-table-wrap {
+    display: none;
+  }
+
+  .rr-table-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 12px;
+  }
+
+  .rr-table-card {
+    background: var(--rr-bg);
+    border: 1px solid var(--rr-line);
+    border-radius: var(--rr-secondary-radius-sm);
+    padding: 12px 14px;
+  }
+
+  .rr-table-card-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 3px 0;
+    font-size: 13px;
+  }
+
+  .rr-table-card-label {
+    color: var(--rr-muted);
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    flex-shrink: 0;
+  }
+
+  .rr-table-card-value {
+    text-align: right;
+    overflow-wrap: anywhere;
+    color: var(--rr-ink);
+  }
+
+  .rr-metrics {
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+  }
+
+  .rr-metric {
+    padding: 10px 12px;
+  }
+
+  .rr-metric-value {
+    font-size: 22px;
+  }
+
+  .rr-form-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rr-field-grow {
+    flex: 1 1 auto;
+  }
+
+  .rr-btn {
+    width: 100%;
+  }
+
+  .rr-action-bar .rr-btn {
+    width: auto;
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 375px) {
+  .rr-secondary-header {
+    font-size: 24px;
+  }
+
+  .rr-result-title {
+    font-size: 16px;
+  }
+
+  .rr-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* --- Reduced motion ---------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-btn,
+  .rr-result-card,
+  .rr-disclosure summary::after {
+    transition: none !important;
+  }
+
+  .rr-btn:active {
+    transform: none;
+  }
+}
+
+/* --- Safe areas (PWA standalone) ----------------------------------------------------- */
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  .rr-secondary {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+}

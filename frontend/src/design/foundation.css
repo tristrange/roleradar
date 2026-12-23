@@ -1,0 +1,231 @@
+/* Copenhagen foundation: base element styles that reference --rr-* tokens.
+   Import after tokens.css. Feature layout stays in feature files; this file
+   covers only element-level defaults, focus visibility, reduced motion, and
+   restrained base control styles. No global resets beyond box-sizing. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--rr-bg, #f8f7ef);
+  color: var(--rr-ink, #193f35);
+  font-family: var(--rr-body, "DM Sans", sans-serif);
+  font-size: var(--rr-text-base, 15px);
+  line-height: 1.48;
+  letter-spacing: -0.012em;
+}
+
+/* --- Typography --------------------------------------------------------- */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--rr-display, "Lora", Georgia, serif);
+  font-weight: 550;
+  line-height: 1.17;
+  letter-spacing: -0.04em;
+  color: var(--rr-ink, #193f35);
+}
+
+h1 {
+  font-size: var(--rr-text-3xl, 38px);
+}
+
+h2 {
+  font-size: var(--rr-text-2xl, 32px);
+}
+
+h3 {
+  font-size: var(--rr-text-lg, 20px);
+  line-height: 1.28;
+  letter-spacing: -0.028em;
+}
+
+h4 {
+  font-size: var(--rr-text-md, 17px);
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+
+p {
+  line-height: 1.62;
+  color: var(--rr-ink, #193f35);
+}
+
+small,
+.rr-text-sm {
+  font-size: var(--rr-text-sm, 13px);
+  color: var(--rr-muted, #60726b);
+}
+
+.rr-text-xs {
+  font-size: var(--rr-text-xs, 12px);
+  color: var(--rr-muted, #60726b);
+}
+
+/* --- Keyboard focus ------------------------------------------------------ */
+
+:focus-visible {
+  outline: 2px solid var(--rr-focus, #d88f5c);
+  outline-offset: 2px;
+  border-radius: var(--rr-radius-sm, 8px);
+}
+
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* --- Reduced motion ------------------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* --- Base form controls -------------------------------------------------- */
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--rr-space-2, 8px);
+  cursor: pointer;
+  font-weight: 580;
+  min-height: var(--rr-touch, 44px);
+  padding: 0 var(--rr-space-3, 12px);
+  border-radius: var(--rr-radius-md, 12px);
+  transition: background 0.15s, transform 0.15s, color 0.15s;
+}
+
+button:hover {
+  background: var(--rr-tint, #e7efe4);
+  color: var(--rr-accent, #175844);
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+input,
+textarea,
+select {
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-md, 12px);
+  background: var(--rr-paper, #fffefa);
+  color: var(--rr-ink, #193f35);
+  padding: 8px 12px;
+  min-height: var(--rr-touch, 44px);
+  font-size: var(--rr-text-base, 15px);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--rr-muted, #60726b);
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--rr-accent, #175844);
+  outline: none;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--rr-focus, #d88f5c);
+  outline-offset: 2px;
+}
+
+/* Prevent iOS zoom on focus for inputs below 16px */
+@media (max-width: 760px), (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* --- Links --------------------------------------------------------------- */
+
+a {
+  color: var(--rr-accent, #175844);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* --- Lists --------------------------------------------------------------- */
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+}
+
+/* --- Safe areas (PWA / notched devices) ---------------------------------- */
+
+@supports (padding: env(safe-area-inset-top)) {
+  body {
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
+}
+
+/* --- Accessibility utilities --------------------------------------------- */
+
+.rr-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

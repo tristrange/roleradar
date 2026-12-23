@@ -1,0 +1,181 @@
+/* Copenhagen design tokens for RoleRadar.
+   Maps the shared --rr-* custom properties in light, dark, and system
+   appearance modes. The existing appearance mechanism sets
+   data-appearance="light|dark|system" on <html>; "system" resolves through
+   prefers-color-scheme. Feature styles consume these via var() with local
+   fallbacks. Do not override --rr-* outside this file. */
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/dm-sans-latin-wght-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lora";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/lora-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+
+  /* Copenhagen palette — light */
+  --rr-bg: #f8f7ef;
+  --rr-paper: #fffefa;
+  --rr-ink: #193f35;
+  --rr-muted: #60726b;
+  --rr-accent: #175844;
+  --rr-rail: #123e34;
+  --rr-tint: #e7efe4;
+  --rr-line: #dfe3d8;
+  --rr-gold: #f8cd85;
+
+  /* Typography */
+  --rr-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  --rr-display: "Lora", Georgia, "Times New Roman", serif;
+
+  /* Semantic aliases derived from the palette */
+  --rr-on-accent: #fffefa;
+  --rr-on-rail: #e3ede4;
+  --rr-rail-hover: #30594d;
+  --rr-rail-active: #30594d;
+  --rr-focus: #d88f5c;
+  --rr-danger: #9c2b2b;
+  --rr-danger-bg: #fbe9e9;
+  --rr-danger-border: #eec5c5;
+  --rr-ok: #1e6b3a;
+  --rr-ok-bg: #e0f2e6;
+  --rr-warn: #8a5a00;
+  --rr-warn-bg: #fbf0d3;
+  --rr-overlay: rgba(16, 22, 37, 0.45);
+
+  /* Secondary-screen aliases live here too; feature styles must not redefine
+     shared tokens on :root and make the cascade depend on bundle order. */
+  --rr-accent-strong: #103e31;
+  --rr-rail-ink: #fffdf1;
+  --rr-gold-soft: #f6ebcb;
+  --rr-danger-line: var(--rr-danger-border);
+  --rr-radius: 16px;
+  --rr-shadow: 0 4px 16px rgba(44, 68, 48, 0.07);
+  --rr-shadow-lift: 0 8px 24px rgba(44, 68, 48, 0.12);
+
+  /* Shape and depth */
+  --rr-radius-sm: 8px;
+  --rr-radius-md: 12px;
+  --rr-radius-lg: 16px;
+  --rr-radius-xl: 18px;
+  --rr-radius-pill: 999px;
+  --rr-shadow-sm: 0 4px 12px rgba(23, 43, 69, 0.05);
+  --rr-shadow-md: 0 8px 30px rgba(23, 43, 69, 0.12);
+  --rr-shadow-lg: 0 18px 50px rgba(14, 41, 44, 0.27);
+
+  /* Type scale */
+  --rr-text-xs: 12px;
+  --rr-text-sm: 13px;
+  --rr-text-base: 15px;
+  --rr-text-md: 17px;
+  --rr-text-lg: 20px;
+  --rr-text-xl: 28px;
+  --rr-text-2xl: 32px;
+  --rr-text-3xl: 38px;
+
+  /* Spacing */
+  --rr-space-1: 4px;
+  --rr-space-2: 8px;
+  --rr-space-3: 12px;
+  --rr-space-4: 16px;
+  --rr-space-5: 20px;
+  --rr-space-6: 24px;
+  --rr-space-8: 32px;
+
+  /* Touch target */
+  --rr-touch: 44px;
+}
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+
+  --rr-bg: #0f1a16;
+  --rr-paper: #1a2620;
+  --rr-ink: #e8f0ea;
+  --rr-muted: #8fa89e;
+  --rr-accent: #5fb894;
+  --rr-rail: #0a1510;
+  --rr-tint: #1e2d26;
+  --rr-line: #2a3a32;
+  --rr-gold: #f8cd85;
+
+  --rr-on-accent: #0f1a16;
+  --rr-on-rail: #c5d6cd;
+  --rr-rail-hover: #1e2d26;
+  --rr-rail-active: #1e2d26;
+  --rr-focus: #e8a87c;
+  --rr-danger: #ef9a9a;
+  --rr-danger-bg: #3d2222;
+  --rr-danger-border: #5c3030;
+  --rr-ok: #6fc496;
+  --rr-ok-bg: #1d3527;
+  --rr-warn: #e0b45c;
+  --rr-warn-bg: #3a2f16;
+  --rr-overlay: rgba(0, 0, 0, 0.55);
+
+  --rr-accent-strong: #8fd9b0;
+  --rr-rail-ink: #e8f0ea;
+  --rr-gold-soft: #3a2f16;
+  --rr-danger-line: var(--rr-danger-border);
+  --rr-radius: 16px;
+  --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  --rr-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
+  --rr-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.45);
+  --rr-shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] {
+    color-scheme: dark;
+
+    --rr-bg: #0f1a16;
+    --rr-paper: #1a2620;
+    --rr-ink: #e8f0ea;
+    --rr-muted: #8fa89e;
+    --rr-accent: #5fb894;
+    --rr-rail: #0a1510;
+    --rr-tint: #1e2d26;
+    --rr-line: #2a3a32;
+    --rr-gold: #f8cd85;
+
+    --rr-on-accent: #0f1a16;
+    --rr-on-rail: #c5d6cd;
+    --rr-rail-hover: #1e2d26;
+    --rr-rail-active: #1e2d26;
+    --rr-focus: #e8a87c;
+    --rr-danger: #ef9a9a;
+    --rr-danger-bg: #3d2222;
+    --rr-danger-border: #5c3030;
+    --rr-ok: #6fc496;
+    --rr-ok-bg: #1d3527;
+    --rr-warn: #e0b45c;
+    --rr-warn-bg: #3a2f16;
+    --rr-overlay: rgba(0, 0, 0, 0.55);
+
+    --rr-accent-strong: #8fd9b0;
+    --rr-rail-ink: #e8f0ea;
+    --rr-gold-soft: #3a2f16;
+    --rr-danger-line: var(--rr-danger-border);
+    --rr-radius: 16px;
+    --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+    --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+    --rr-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
+    --rr-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.45);
+    --rr-shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.6);
+  }
+}

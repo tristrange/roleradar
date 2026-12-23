@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, searchLive } from "../api";
-import { Loading } from "./Status";
 import { LiveResultSet, nextLiveResultSetId, type LiveResultState } from "./LiveResults";
 import type { LiveSearchArea, LiveSearchSource } from "../types";
+import "../secondary/secondary.css";
 
 /** Maximum UI lifetime of one live search result set (M04F brief), as an
  * ABSOLUTE deadline (epoch ms) — same rule as the board lookup: expiry is
@@ -33,7 +33,8 @@ type ClearReason = "navigation" | "user" | "expired" | "superseded";
  *
  * When the backend has no search allowlist, `/live/search-sources` 404s and
  * the section is hidden — a disabled capability is a normal state, not an
- * error.
+ * error. The parent panel (`LiveLookupPanel`) renders the combined
+ * unavailable state when BOTH surfaces are disabled.
  */
 export function LiveSearchPanel({
   params,
@@ -158,7 +159,8 @@ export function LiveSearchPanel({
     submitRef.current?.focus();
   }, []);
 
-  // Live-search surface disabled (no allowlist): render nothing.
+  // Live-search surface disabled (no allowlist): render nothing. The parent
+  // handles the both-disabled unavailable state.
   if (sources.length === 0) return null;
 
   // Render guard: an expired result set is never displayed.
@@ -167,97 +169,109 @@ export function LiveSearchPanel({
   const src = sources[0];
 
   return (
-    <section className="live-section" aria-labelledby="live-search-heading">
-      <h3 id="live-search-heading" className="live-section-title">
+    <section className="rr-card" aria-labelledby="live-search-heading">
+      <h3 id="live-search-heading" className="rr-card-title">
         Keyword search — {src.display_name}
       </h3>
-      <p className="live-note">
+      <p className="rr-card-note">
         A keyword search runs directly against {src.display_name} — a different action from the
         employer-board lookups above. Your keyword goes only to {src.display_name} when you press
         Search, and is never stored.
       </p>
       <form
-        className="live-form"
+        className="rr-form"
         onSubmit={(e) => {
           e.preventDefault();
           void onSearch(src.key);
         }}
       >
-        <label className="live-form-label" htmlFor="live-search-query">
-          Job keywords
-          <span className="live-form-hint">
-            {" "}
-            — sent to {src.display_name} only when you press Search; not stored
-          </span>
-        </label>
-        <input
-          id="live-search-query"
-          className="live-form-input live-form-input-wide"
-          type="text"
-          value={query}
-          maxLength={QUERY_MAX}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="e.g. software engineer"
-          autoComplete="off"
-        />
-        <label className="live-form-label" htmlFor="live-search-area">
-          Area
-        </label>
-        <select
-          id="live-search-area"
-          className="live-form-input"
-          value={area}
-          onChange={(e) => setArea(e.target.value as LiveSearchArea)}
-        >
-          <option value="copenhagen">Copenhagen area</option>
-          <option value="denmark">Broader Denmark</option>
-        </select>
+        <div className="rr-field rr-field-grow">
+          <label className="rr-label" htmlFor="live-search-query">
+            Job keywords
+            <span className="rr-label-hint">
+              {" "}
+              — sent to {src.display_name} only when you press Search; not stored
+            </span>
+          </label>
+          <input
+            id="live-search-query"
+            className="rr-input"
+            type="text"
+            value={query}
+            maxLength={QUERY_MAX}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="e.g. software engineer"
+            autoComplete="off"
+          />
+        </div>
+        <div className="rr-form-row">
+          <div className="rr-field">
+            <label className="rr-label" htmlFor="live-search-area">
+              Area
+            </label>
+            <select
+              id="live-search-area"
+              className="rr-select"
+              value={area}
+              onChange={(e) => setArea(e.target.value as LiveSearchArea)}
+            >
+              <option value="copenhagen">Copenhagen area</option>
+              <option value="denmark">Broader Denmark</option>
+            </select>
+          </div>
+          <div className="rr-field">
+            <label className="rr-label" htmlFor="live-search-pages">
+              Pages
+            </label>
+            <select
+              id="live-search-pages"
+              className="rr-select"
+              value={pages}
+              onChange={(e) => setPages(Number(e.target.value))}
+              title="Bounded page choice: 1–2 pages of up to 10 rows each"
+            >
+              <option value={1}>1 page</option>
+              <option value={2}>2 pages</option>
+            </select>
+          </div>
+          <div className="rr-field">
+            <button
+              ref={submitRef}
+              type="submit"
+              className="rr-btn rr-btn-primary"
+              disabled={busy || !query.trim()}
+            >
+              {busy ? "Searching…" : `Search ${src.display_name} now`}
+            </button>
+          </div>
+        </div>
         {area === "copenhagen" && (
-          <p className="live-form-hint live-form-area-hint">
+          <p className="rr-hint">
             The Copenhagen area search requires a supported in-area workplace, so it can exclude
             rows with unresolved locations. Broader Denmark searches all of Denmark and never implies
             remote Denmark eligibility.
           </p>
         )}
-        <label className="live-form-label" htmlFor="live-search-pages">
-          Pages
-        </label>
-        <select
-          id="live-search-pages"
-          className="live-form-input"
-          value={pages}
-          onChange={(e) => setPages(Number(e.target.value))}
-          title="Bounded page choice: 1–2 pages of up to 10 rows each"
-        >
-          <option value={1}>1 page</option>
-          <option value={2}>2 pages</option>
-        </select>
-        <button
-          ref={submitRef}
-          type="submit"
-          className="tab"
-          disabled={busy || !query.trim()}
-        >
-          {busy ? "Searching…" : `Search ${src.display_name} now`}
-        </button>
       </form>
       {/* One Search action is a bounded MULTI-request MCP action (session
           initialize + notification + up to two search POSTs) — not one request. */}
       {busy && (
-        <Loading label={`Searching ${src.display_name} (one bounded multi-request action)…`} />
+        <p className="rr-state-notice" role="status">
+          Searching {src.display_name} (one bounded multi-request action)…
+        </p>
       )}
       {error && (
-        <div className="state state-error" role="alert">
-          {error}
+        <div className="rr-state-error" role="alert">
+          <p className="rr-state-body">{error}</p>
         </div>
       )}
       {notice && (
-        <p className="filter-note" role="status">
+        <p className="rr-state-notice" role="status">
           {notice}
         </p>
       )}
       {!visible && !busy && !error && !notice && (
-        <p className="live-note">Nothing searched yet — enter keywords and press Search.</p>
+        <p className="rr-hint">Nothing searched yet — enter keywords and press Search.</p>
       )}
       {visible && (
         <LiveResultSet

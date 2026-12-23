@@ -24,7 +24,7 @@ flowchart TB
         API --> Review[Review actions<br/>save/dismiss/undo]
         API --> LiveAPI[Live endpoints<br/>no-store, transient]
         LiveAPI --> LiveSvc
-        Dash[React dashboard<br/>Browse / For You / Live / Ops / Review] --> API
+        Dash[React dashboard<br/>Browse / For You / Live / Ops / Saved] --> API
         Private[Private HTTPS origin<br/>Tailscale Serve] --> API
         Phone[iPhone PWA] --> Private
     end

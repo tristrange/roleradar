@@ -264,6 +264,34 @@ function installMockApi(
   return { calls, bodies, decisions, fetchMock, releaseWrite: () => releaseWrite?.() };
 }
 
+function stubPhoneLayout(phone: boolean) {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const make = (query: string, matches: boolean): MediaQueryList =>
+    ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: (_: string, callback: (event: MediaQueryListEvent) => void) =>
+        listeners.add(callback),
+      removeEventListener: (_: string, callback: (event: MediaQueryListEvent) => void) =>
+        listeners.delete(callback),
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }) as unknown as MediaQueryList;
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => make(query, query === "(max-width: 780px)" ? phone : false)),
+  );
+}
+
+async function findRowTitles(): Promise<HTMLElement[]> {
+  const list = await screen.findByRole("list", { name: "Vacancy results" });
+  return within(list)
+    .getAllByRole("button")
+    .filter((button) => button.classList.contains("job-title"));
+}
+
 function renderAppAt(url: string) {
   window.history.replaceState(null, "", url);
   return render(
@@ -275,6 +303,9 @@ function renderAppAt(url: string) {
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
+  // These cases own modal focus and row review behavior. Desktop pane and
+  // resize behavior is covered separately in the integration regressions.
+  stubPhoneLayout(true);
 });
 
 afterEach(() => {
@@ -286,29 +317,29 @@ describe("M07A Review destination", () => {
   it("opens Saved by default with the three tabs, counts and rows", async () => {
     installMockApi({ seedSaved: [ALL_JOBS[0].id] });
     renderAppAt("/?dest=review");
-    await screen.findByText("Review — your decisions");
+    await screen.findByText("Review — your shortlist");
     const savedTab = screen.getByRole("button", { name: /Saved/ });
+    const dismissedTab = screen.getByRole("button", { name: /Dismissed/ });
+    const attentionTab = screen.getByRole("button", { name: /Needs attention/ });
     expect(savedTab).toHaveAttribute("aria-pressed", "true");
-    // Counts label the tabs (Review counts, unfiltered).
     expect(within(savedTab).getByText("1")).toBeTruthy();
-    await waitFor(() =>
-      expect(screen.getByText(/Review counts: 1 saved · 0 dismissed · 0 conflicts/)).toBeTruthy(),
-    );
-    // The saved vacancy row is listed with its decision date and Restore.
+    expect(within(dismissedTab).getByText("0")).toBeTruthy();
+    expect(within(attentionTab).getByText("0")).toBeTruthy();
+    expect(screen.getByText(/Review counts cover all your personal decisions/)).toBeTruthy();
+
     const firstTitle = ALL_JOBS[0].title ?? `vacancy #${ALL_JOBS[0].id}`;
-    expect(screen.getByText(firstTitle)).toBeTruthy();
+    expect(screen.getByRole("button", { name: firstTitle })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: new RegExp(`Restore ${firstTitle}`, "i") }),
+      screen.getByRole("button", { name: new RegExp(`Remove ${firstTitle} from saved`, "i") }),
     ).toBeTruthy();
-    // Dismissed tab is empty with a useful empty state.
-    await userEvent.click(screen.getByRole("button", { name: /Dismissed/ }));
+
+    await userEvent.click(dismissedTab);
     expect(await screen.findByText(/No dismissed vacancies/)).toBeTruthy();
-    // Conflicts tab likewise.
-    await userEvent.click(screen.getByRole("button", { name: /Conflicts/ }));
+    await userEvent.click(attentionTab);
     expect(await screen.findByText(/No conflicting decisions/)).toBeTruthy();
   });
 
-  it("shows a withheld reference without a Restore action or instructions", async () => {
+  it("shows a withheld reference with no action at all in its row", async () => {
     const { decisions } = installMockApi();
     decisions.set(901, {
       id: 901,
@@ -324,92 +355,84 @@ describe("M07A Review destination", () => {
     });
     renderAppAt("/?dest=review");
 
-    expect(await screen.findByText("Withheld in private mode")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Restore decision 901/ })).toBeNull();
-    expect(screen.queryByText(/Restore clears the personal decision/)).toBeNull();
+    const row = (await screen.findByText("Withheld in private mode")).closest("li") as HTMLElement;
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).queryByText(/Clears the personal decision/)).toBeNull();
   });
 
-  it("renders a reference-only row with plain description, action date and Restore", async () => {
+  it("renders a reference-only row with plain description, action date and a direct clear action", async () => {
     installMockApi({ withReference: true });
     renderAppAt("/?dest=review");
     await screen.findByText("Reference needs review");
     expect(screen.getByText(/Reference #4242 · decision #900/)).toBeTruthy();
     expect(screen.getByText(/acted 2026-12-06 09:00 UTC/)).toBeTruthy();
-    expect(screen.getByText(/Restore clears the personal decision/)).toBeTruthy();
-    const restore = screen.getByRole("button", { name: /Restore decision 900/ });
+    expect(screen.getByText(/Clears the personal decision/)).toBeTruthy();
+    const restore = screen.getByRole("button", { name: /Remove decision 900 from saved/ });
     await userEvent.click(restore);
-    await waitFor(() =>
-      expect(screen.queryByText("Reference needs review")).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByText("Reference needs review")).toBeNull());
   });
 });
 
 describe("M07A review actions on discovery rows", () => {
-  it("saves from a row: disclosure with aria-expanded, optimistic Saved label, PUT with the basis, Undo bar", async () => {
+  it("saves from a row with the exact basis, one write, optimistic Saved state and Undo", async () => {
     const mock = installMockApi();
     renderAppAt("/");
-    const firstTitle = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+    const firstTitle = (await findRowTitles())[0];
+    const title = firstTitle.textContent ?? "vacancy";
+    const id = Number(firstTitle.id.replace("job-row-", ""));
     const rowEl = firstTitle.closest(".job-row") as HTMLElement;
-    const toggle = within(rowEl).getByRole("button", { name: /Review actions for/i });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const saveBtn = within(rowEl).getByRole("button", { name: "Save" });
-    await userEvent.click(saveBtn);
-    // The PUT carried the row's basis and the desired state.
-    await waitFor(() =>
-      expect(mock.bodies.some((b) => b.includes('"state":"saved"') && b.includes('"basis":"basis-'))).toBe(true),
-    );
-    const putCall = mock.calls.find((c) => c.startsWith("/review/vacancies/") && c.includes("PUT") === false && c.includes('"state":"saved"'));
-    void putCall;
-    // Optimistic + committed: the row shows a Saved label.
-    await waitFor(() => expect(within(rowEl).queryByText("Saved")).toBeTruthy());
-    // Undo bar is reachable and announced.
+    await userEvent.click(within(rowEl).getByRole("button", { name: `Save ${title}` }));
+
+    await waitFor(() => {
+      const writes = mock.calls.filter((call) => call.startsWith("/review/vacancies/"));
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain(`/review/vacancies/${id} `);
+      expect(writes[0]).toContain('"state":"saved"');
+      expect(writes[0]).toContain(`"basis":"basis-${id}"`);
+    });
+    expect(mock.calls.some((call) => call.includes('"state":"unreviewed"'))).toBe(false);
+    await waitFor(() => expect(within(rowEl).getByText("Saved")).toBeTruthy());
+
     const undo = await screen.findByRole("button", { name: /Undo / });
     await userEvent.click(undo);
-    await waitFor(() =>
-      expect(mock.bodies.some((b) => b.includes('"receipt":"rcpt-'))).toBe(true),
-    );
+    await waitFor(() => expect(mock.calls.filter((call) => call.startsWith("/review/undo"))).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("button", { name: /Undo / })).toBeNull());
+    const restoredTitle = await screen.findByRole("button", { name: title });
+    const restoredRow = restoredTitle.closest(".job-row") as HTMLElement;
+    expect(within(restoredRow).getByRole("button", { name: `Save ${title}` })).toBeTruthy();
   });
 
-  it("dismisses a row optimistically, hides it, and restores it at the prior position on a known failure", async () => {
+  it("dismisses a row optimistically and restores it at its prior position on a known failure", async () => {
     const mock = installMockApi({ holdNextWrite: true, failNextWrite: true });
     renderAppAt("/");
-    const titles = await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i });
+    const titles = await findRowTitles();
     const target = titles[1];
+    const title = target.textContent ?? "vacancy";
+    const id = Number(target.id.replace("job-row-", ""));
     const rowEl = target.closest(".job-row") as HTMLElement;
     const beforeCount = document.querySelectorAll(".job-list .job-row").length;
-    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(rowEl).getByRole("button", { name: "Dismiss" }));
-    // Optimistically hidden while the write is held.
-    await waitFor(() =>
-      expect(document.querySelectorAll(".job-list .job-row").length).toBe(beforeCount - 1),
-    );
-    // Release the held write: the 503 failure restores the row at its prior
-    // position and shows a busy/stale error with an explicit path.
+    await userEvent.click(within(rowEl).getByRole("button", { name: `Dismiss ${title}` }));
+    await waitFor(() => expect(document.querySelectorAll(".job-list .job-row").length).toBe(beforeCount - 1));
+
     mock.releaseWrite();
-    await waitFor(() =>
-      expect(document.querySelectorAll(".job-list .job-row").length).toBe(beforeCount),
-    );
+    await waitFor(() => expect(document.querySelectorAll(".job-list .job-row").length).toBe(beforeCount));
     expect(await screen.findByRole("alert")).toHaveTextContent(/lock|busy/i);
-    expect(mock.bodies.some((b) => b.includes('"state":"dismissed"'))).toBe(true);
+    const writes = mock.calls.filter((call) => call.startsWith("/review/vacancies/"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain(`/review/vacancies/${id} `);
+    expect(writes[0]).toContain('"state":"dismissed"');
+    expect(writes[0]).toContain(`"basis":"basis-${id}"`);
   });
 
-  it("exposes the same actions in the detail dialog with Undo inside the focus trap", async () => {
+  it("exposes direct actions in the detail modal with Undo inside the focus trap", async () => {
     installMockApi();
     renderAppAt("/");
-    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
-    await userEvent.click(title);
+    const titleButton = (await findRowTitles())[0];
+    const title = titleButton.textContent ?? "vacancy";
+    await userEvent.click(titleButton);
     const dialog = await screen.findByRole("dialog");
-    const section = within(dialog).getByText("Review", { selector: "h3" });
-    void section;
-    const toggle = within(dialog).getByRole("button", { name: /Review actions for/i });
-    await userEvent.click(toggle);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    // Undo is inside the dialog while it is open.
+    await userEvent.click(within(dialog).getByRole("button", { name: `Save ${title}` }));
     const undo = await within(dialog).findByRole("button", { name: /Undo / });
-    // Tab from the Undo button stays inside the dialog (focus trap).
     undo.focus();
     await userEvent.keyboard("{Tab}");
     expect(dialog.contains(document.activeElement)).toBe(true);
@@ -423,117 +446,99 @@ describe("M07A review-action review fixes (Codex findings)", () => {
     const mock = installMockApi();
     renderAppAt("/?job=9999");
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const title = ALL_JOBS[0].title ?? `vacancy #${ALL_JOBS[0].id}`;
+    await userEvent.click(within(dialog).getByRole("button", { name: `Save ${title}` }));
     await waitFor(() =>
-      expect(mock.calls.some((c) => c.startsWith("/review/vacancies/9999 ") && c.includes('"state":"saved"'))).toBe(true),
+      expect(mock.calls.some((call) => call.startsWith("/review/vacancies/9999 ") && call.includes('"state":"saved"'))).toBe(true),
     );
-    expect(mock.calls.some((c) => c.startsWith("/review/vacancies/1 "))).toBe(false);
+    expect(mock.calls.some((call) => call.startsWith("/review/vacancies/1 "))).toBe(false);
   });
 
   it("treats a transport failure as uncertain: rereads server state before reporting", async () => {
     const mock = installMockApi({ transportFailNextWrite: true });
     renderAppAt("/");
-    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
-    const rowEl = title.closest(".job-row") as HTMLElement;
-    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
-    // The fetch rejected with a TypeError (no HTTP status): the hook reports an
-    // uncertain outcome, not a definitive failure.
+    const titleButton = (await findRowTitles())[0];
+    const title = titleButton.textContent ?? "vacancy";
+    const rowEl = titleButton.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: `Save ${title}` }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/could not be confirmed|refreshed from the server/i);
-    // ... and it refetched the list AFTER the failed PUT (server state wins).
     await waitFor(() => {
-      const putIdx = mock.calls.findIndex((c) => c.startsWith("/review/vacancies/"));
+      const putIdx = mock.calls.findIndex((call) => call.startsWith("/review/vacancies/"));
       expect(putIdx).toBeGreaterThanOrEqual(0);
-      expect(mock.calls.slice(putIdx + 1).some((c) => c.startsWith("/jobs?"))).toBe(true);
+      expect(mock.calls.slice(putIdx + 1).some((call) => call.startsWith("/jobs?"))).toBe(true);
     });
   });
 
-  it("refreshes projections after a stale-basis 409 so a retry succeeds", async () => {
+  it("refreshes projections after a stale-basis 409 so a direct retry succeeds", async () => {
     const mock = installMockApi({ staleOnce: true });
     renderAppAt("/");
-    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
-    const rowEl = title.closest(".job-row") as HTMLElement;
-    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
-    // The 409 is shown AND the list was refetched afterwards (fresh basis).
+    const titleButton = (await findRowTitles())[0];
+    const title = titleButton.textContent ?? "vacancy";
+    const rowEl = titleButton.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: `Save ${title}` }));
     const alerts = await screen.findAllByRole("alert");
-    expect(alerts.some((a) => /stale|changed|fresh/i.test(a.textContent ?? ""))).toBe(true);
+    expect(alerts.some((alert) => /stale|changed|fresh/i.test(alert.textContent ?? ""))).toBe(true);
     await waitFor(() => {
-      const putIdx = mock.calls.findIndex((c) => c.startsWith("/review/vacancies/"));
+      const putIdx = mock.calls.findIndex((call) => call.startsWith("/review/vacancies/"));
       expect(putIdx).toBeGreaterThanOrEqual(0);
-      expect(mock.calls.slice(putIdx + 1).some((c) => c.startsWith("/jobs?"))).toBe(true);
+      expect(mock.calls.slice(putIdx + 1).some((call) => call.startsWith("/jobs?"))).toBe(true);
     });
-    // Retry after the refresh: re-query the row (the refetch re-rendered the
-    // list), the second PUT succeeds and the row shows Saved.
-    const title2 = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
+
+    const title2 = await screen.findByRole("button", { name: title });
     const rowEl2 = title2.closest(".job-row") as HTMLElement;
-    await userEvent.click(within(rowEl2).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(rowEl2).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(within(rowEl2).queryByText("Saved")).toBeTruthy());
-    expect(mock.calls.filter((c) => c.startsWith("/review/vacancies/")).length).toBe(2);
+    await userEvent.click(within(rowEl2).getByRole("button", { name: `Save ${title}` }));
+    await waitFor(() => expect(within(rowEl2).getByText("Saved")).toBeTruthy());
+    expect(mock.calls.filter((call) => call.startsWith("/review/vacancies/"))).toHaveLength(2);
   });
 
-  it("keeps focus inside the detail dialog when the disclosure collapses after an action", async () => {
+  it("keeps focus inside the detail modal after a direct action reconciles", async () => {
     installMockApi();
     renderAppAt("/?job=1");
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
-    const saveBtn = within(dialog).getByRole("button", { name: "Save" });
+    const title = ALL_JOBS[0].title ?? "Backend Engineer";
+    const saveBtn = within(dialog).getByRole("button", { name: `Save ${title}` });
     saveBtn.focus();
     await userEvent.click(saveBtn);
-    // The action button unmounted with the disclosure; focus stayed on the
-    // surviving toggle inside the dialog (focus trap keeps intercepting Tab).
-    await waitFor(() => {
-      if (!dialog.contains(document.activeElement)) {
-        throw new Error("activeElement=" + (document.activeElement?.outerHTML ?? "null").slice(0, 200));
-      }
-    });
-    const toggle = within(dialog).getByRole("button", { name: /Review actions for/i });
-    expect(document.activeElement).toBe(toggle);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement?.classList.contains("review-toggle")).toBe(true);
   });
 
-  it("keeps focus inside the detail dialog after Undo reconciles", async () => {
+  it("keeps focus inside the detail modal after Undo reconciles", async () => {
     installMockApi();
     renderAppAt("/?job=1");
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const title = ALL_JOBS[0].title ?? "Backend Engineer";
+    await userEvent.click(within(dialog).getByRole("button", { name: `Save ${title}` }));
     const undo = await within(dialog).findByRole("button", { name: /Undo / });
     undo.focus();
     await userEvent.click(undo);
-    // The Undo button unmounted and the detail refetched; focus is restored to
-    // a surviving control inside the dialog, so the focus trap still works.
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  it("returns focus to the same row's review toggle after a discovery-row Save reconciles", async () => {
+  it("returns focus to the same row's direct action after a discovery-row Save reconciles", async () => {
     installMockApi();
     renderAppAt("/");
-    const title = (await screen.findAllByRole("button", { name: /Engineer|Developer|Designer/i }))[0];
-    const rowEl = title.closest(".job-row") as HTMLElement;
-    await userEvent.click(within(rowEl).getByRole("button", { name: /Review actions for/i }));
-    await userEvent.click(within(rowEl).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(within(rowEl).queryByText("Saved")).toBeTruthy());
-    // The action button unmounted with the disclosure and the list refetched:
-    // focus is back on the surviving review toggle of the same row.
+    const titleButton = (await findRowTitles())[0];
+    const title = titleButton.textContent ?? "vacancy";
+    const rowEl = titleButton.closest(".job-row") as HTMLElement;
+    await userEvent.click(within(rowEl).getByRole("button", { name: `Save ${title}` }));
+    await waitFor(() => expect(within(rowEl).getByText("Saved")).toBeTruthy());
     await waitFor(() => {
-      const ae = document.activeElement;
-      expect(ae?.classList.contains("review-toggle")).toBe(true);
-      expect(ae?.closest(".job-row")).not.toBeNull();
+      const active = document.activeElement;
+      expect(active?.classList.contains("review-toggle")).toBe(true);
+      expect(active?.closest(".job-row")).not.toBeNull();
     });
   });
 
   it("moves keyboard focus to the results heading after a successful Review-row restore", async () => {
     installMockApi({ withReference: true });
     renderAppAt("/?dest=review");
-    const restore = await screen.findByRole("button", { name: /Restore decision 900/ });
+    const restore = await screen.findByRole("button", { name: /Remove decision 900 from saved/ });
     restore.focus();
     await userEvent.click(restore);
-    // The row is removed by the committed restore; focus must not fall to <body>.
-    await waitFor(() => expect(screen.queryByRole("button", { name: /Restore decision 900/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Remove decision 900 from saved/ })).toBeNull());
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     expect(document.activeElement?.classList.contains("results-heading")).toBe(true);
   });
@@ -541,11 +546,10 @@ describe("M07A review-action review fixes (Codex findings)", () => {
   it("releases the Review row's pending state after a rejected restore so it can be retried", async () => {
     installMockApi({ withReference: true, failNextWrite: true });
     renderAppAt("/?dest=review");
-    const restore = await screen.findByRole("button", { name: /Restore decision 900/ });
+    const restore = await screen.findByRole("button", { name: /Remove decision 900 from saved/ });
     await userEvent.click(restore);
     const alerts = await screen.findAllByRole("alert");
-    expect(alerts.some((a) => /lock|busy/i.test(a.textContent ?? ""))).toBe(true);
-    // The pending key was released: the button is enabled again for a retry.
+    expect(alerts.some((alert) => /lock|busy/i.test(alert.textContent ?? ""))).toBe(true);
     await waitFor(() => expect(restore).not.toBeDisabled());
   });
 });
@@ -556,13 +560,11 @@ describe("M07A live search isolation", () => {
     renderAppAt("/?dest=live");
     const boardBtn = await screen.findByRole("button", { name: /Lever — Veo/i });
     await userEvent.click(boardBtn);
-    // The one-time explanation appears near the result set header.
     expect(
       await screen.findByText("Live results are temporary. Save and dismiss are available for vacancies in your catalog."),
     ).toBeTruthy();
-    // The live row renders with its listing link but NO review actions.
     await screen.findByText("Senior Backend Engineer (live)");
-    expect(screen.queryByRole("button", { name: /Review actions/i })).toBeNull();
+    expect(screen.queryByRole("group", { name: /Review actions/i })).toBeNull();
     expect(screen.getByRole("link", { name: /Open original listing|listing/i })).toBeTruthy();
   });
 });
