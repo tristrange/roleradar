@@ -289,7 +289,7 @@ describe("JobDetail presentation=modal (default)", () => {
     );
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Review", { selector: "h3" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: /Review actions for/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Save Backend Engineer" })).toBeInTheDocument();
     // Undo is inside the dialog.
     expect(within(dialog).getByRole("button", { name: /Undo / })).toBeInTheDocument();
   });
@@ -585,9 +585,8 @@ describe("JobDetail presentation=focus", () => {
     expect(screen.queryByRole("button", { name: /Undo / })).not.toBeInTheDocument();
     // No review error alert from JobDetail.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // Review actions themselves (Save/Dismiss toggle) are still present —
-    // they are content, not feedback.
-    expect(screen.getByRole("button", { name: /Review actions for/i })).toBeInTheDocument();
+    // Review actions themselves are still present — they are content, not feedback.
+    expect(screen.getByRole("button", { name: "Save Backend Engineer" })).toBeInTheDocument();
   });
 
   it("renders the detail body content: banner hidden in focus, monogram, facts, evidence", () => {

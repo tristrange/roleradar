@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { availabilityLabel, formatDateTime, workModeLabel } from "../format";
 import type { ReviewRow } from "../types";
 import { SourceCredit } from "../components/SourceCredit";
+import { Monogram } from "../design/monogram";
 
 /**
  * Copenhagen saved/review card. Renders one Review row — a resolved vacancy
@@ -11,34 +12,6 @@ import { SourceCredit } from "../components/SourceCredit";
  * Pure presentation: all action logic stays in the parent (ReviewView) via
  * the render-prop `actions` slot. No data fetching, no state.
  */
-
-/** Deterministic monogram hue from the employer label — never a fetched logo. */
-const MONOGRAM_HUES = [
-  { bg: "#175844", fg: "#fffefa" }, // rr-accent green
-  { bg: "#1d4ed8", fg: "#fffefa" }, // blue
-  { bg: "#b45309", fg: "#fffefa" }, // amber
-  { bg: "#6d28d9", fg: "#fffefa" }, // purple
-  { bg: "#0e7490", fg: "#fffefa" }, // teal
-  { bg: "#be185d", fg: "#fffefa" }, // rose
-  { bg: "#3f6212", fg: "#fffefa" }, // olive
-  { bg: "#9a3412", fg: "#fffefa" }, // rust
-];
-
-function monogramFor(label: string | null): { initials: string; bg: string; fg: string } {
-  const text = (label ?? "?").trim();
-  if (!text) return { initials: "?", bg: "#60726b", fg: "#fffefa" };
-  let hash = 0;
-  for (let i = 0; i < text.length; i++) {
-    hash = (hash * 31 + text.charCodeAt(i)) | 0;
-  }
-  const hue = MONOGRAM_HUES[Math.abs(hash) % MONOGRAM_HUES.length];
-  const words = text.split(/\s+/).filter(Boolean);
-  const initials =
-    words.length >= 2
-      ? (words[0][0] + words[1][0]).toUpperCase()
-      : text.slice(0, 2).toUpperCase();
-  return { initials, bg: hue.bg, fg: hue.fg };
-}
 
 /** Availability pill: distinguishes stale, closed, and unknown states. */
 function AvailabilityPill({ row }: { row: Extract<ReviewRow, { kind: "vacancy" }> }) {
@@ -78,9 +51,11 @@ export function SavedCard({ row, pending, actions, onSelect }: SavedCardProps) {
         className={`rr-saved-card rr-saved-card-reference${pending ? " rr-saved-card-pending" : ""}`}
         data-testid={`saved-ref-${row.decision_id}`}
       >
-        <span className="rr-saved-monogram rr-saved-monogram-reference" aria-hidden="true">
-          ?
-        </span>
+        <Monogram
+          employerLabel={null}
+          vacancyId={row.decision_id}
+          className="rr-saved-monogram rr-saved-monogram-reference"
+        />
         <div className="rr-saved-card-body">
           <span className="rr-saved-card-title rr-saved-card-title-static">
             {row.reference.resolution}
@@ -115,7 +90,6 @@ export function SavedCard({ row, pending, actions, onSelect }: SavedCardProps) {
 
   const { job, personal } = row;
   const title = job.title ?? "(content removed)";
-  const mono = monogramFor(job.employer_label);
   const isConflict = personal.state === "conflict";
 
   return (
@@ -123,13 +97,11 @@ export function SavedCard({ row, pending, actions, onSelect }: SavedCardProps) {
       className={`rr-saved-card${isConflict ? " rr-saved-card-conflict" : ""}${pending ? " rr-saved-card-pending" : ""}`}
       data-testid={`saved-job-${job.id}`}
     >
-      <span
+      <Monogram
+        employerLabel={job.employer_label}
+        vacancyId={job.id}
         className="rr-saved-monogram"
-        style={{ background: mono.bg, color: mono.fg }}
-        aria-hidden="true"
-      >
-        {mono.initials}
-      </span>
+      />
       <div className="rr-saved-card-body">
         <span className="rr-saved-card-employer">
           {job.employer_label ?? "Unknown employer"}

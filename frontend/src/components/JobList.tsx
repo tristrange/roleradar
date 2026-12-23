@@ -13,7 +13,7 @@ import {
   workplaceBadge,
 } from "../format";
 import type { Job } from "../types";
-import { Monogram } from "../cards/monogram";
+import { Monogram } from "../design/monogram";
 import "../cards/cards.css";
 import { ReviewActions } from "./ReviewActions";
 import { SourceCredit } from "./SourceCredit";
@@ -25,9 +25,8 @@ import { SourceCredit } from "./SourceCredit";
  * and the source credit. On narrow screens the same order stacks. Raw claims
  * and further dates live in the detail surface, not here.
  *
- * M07A: each retained row also carries one compact "Review actions" button
- * next to the title (Save / Dismiss / Restore) and a short Saved label for
- * saved rows.
+ * M07A: each retained row carries direct Save / Dismiss / Restore controls
+ * next to the title and a short Saved label for saved rows.
  *
  * Copenhagen redesign (Task 04): compact ivory cards with a deterministic
  * local monogram, typographic hierarchy (serif display title, muted employer
@@ -52,7 +51,7 @@ export function JobList({
   selectedId?: number | null;
 }) {
   return (
-    <ul className="job-list rr-cards">
+    <ul className="job-list rr-cards" aria-label="Vacancy results">
       {jobs.map((job) => {
         const areaBadge = workplaceBadge(job);
         const selected = selectedId != null && selectedId === job.id;
@@ -69,14 +68,14 @@ export function JobList({
             aria-current={selected ? "true" : undefined}
           >
             <div className="rr-card-grid">
-              <Monogram employerLabel={job.employer_label} vacancyId={job.id} />
+              <Monogram
+                employerLabel={job.employer_label}
+                vacancyId={job.id}
+                className="rr-card-monogram"
+              />
               <div className="rr-card-content">
                 <div className="rr-card-employer-line">
                   <span className="job-employer">{job.employer_label ?? "Unknown employer"}</span>
-                  <span className="rr-card-employer-sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="job-date">{date}</span>
                 </div>
                 <button
                   type="button"
@@ -101,6 +100,7 @@ export function JobList({
               )}
             </div>
             <div className="job-meta">
+              <span className="job-date rr-card-date">{date}</span>
               <span className={`badge badge-mode-${job.work_mode}`}>
                 {workModeLabel(job.work_mode)}
               </span>

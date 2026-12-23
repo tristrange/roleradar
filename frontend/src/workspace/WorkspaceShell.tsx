@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Appearance, Destination } from "../types";
+import { Harbour } from "../design/Harbour";
+import { Icon } from "../design/Icon";
 import "./workspace.css";
 
 /**
@@ -89,150 +91,44 @@ function useMediaQuery(query: string, fallback: boolean): boolean {
   return matches;
 }
 
-// --- Inline SVG icons (minimal, shell-local — not a separate icon system) ---
+// --- Shared Copenhagen icons and illustration -----------------------------
 
 function IconCompass() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <path d="m15.5 8.5-2 5-5 2 2-5z" fill="currentColor" stroke="none" />
-    </svg>
-  );
+  return <Icon name="compass" size={24} />;
 }
 
 function IconSparkle() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
-      <circle cx="12" cy="12" r="3.2" />
-    </svg>
-  );
+  return <Icon name="sparkle" size={24} />;
 }
 
 function IconBookmark() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 4h12v17l-6-4-6 4z" />
-    </svg>
-  );
+  return <Icon name="bookmark" size={24} />;
 }
 
 function IconRadio() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
-      <path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2" />
-    </svg>
-  );
+  return <Icon name="radio" size={24} />;
 }
 
 function IconGauge() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 14a8 8 0 1 1 16 0" />
-      <path d="M12 14l4-4" />
-      <circle cx="12" cy="14" r="1.4" fill="currentColor" stroke="none" />
-    </svg>
-  );
+  return <Icon name="gauge" size={24} />;
 }
 
 function IconMore() {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <circle cx="5" cy="12" r="1.8" />
-      <circle cx="12" cy="12" r="1.8" />
-      <circle cx="19" cy="12" r="1.8" />
-    </svg>
-  );
+  return <Icon name="more" size={24} />;
 }
 
-/** RoleRadar brand mark: a stylised radar sweep. */
+/** RoleRadar brand mark from the shared icon foundation. */
 function BrandMark() {
   return (
     <span className="rr-ws-brandmark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="16" cy="16" r="13" />
-        <circle cx="16" cy="16" r="8" opacity={0.55} />
-        <circle cx="16" cy="16" r="3" fill="currentColor" stroke="none" />
-        <path d="M16 16 25.5 6.5" />
-        <circle cx="25.5" cy="6.5" r="1.6" fill="currentColor" stroke="none" />
-      </svg>
+      <Icon name="radar" size={32} />
     </span>
   );
 }
 
-/** Copenhagen harbour illustration for the phone masthead, from the approved
- *  reference assets (harbour.svg). Decorative only. */
+/** Decorative shared harbour illustration for the phone masthead. */
 function HarbourScene() {
-  return (
-    <svg viewBox="0 0 450 175" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
-      <circle cx="318" cy="65" r="52" fill="#ffce78" />
-      <path fill="#96b8a8" d="M0 125v-40h57V70h75V48h8l6-43 7 43h8v36h20V63h52v29h140V74h67v51Z" />
-      <g transform="translate(24 0)">
-        <g transform="translate(0 62)">
-          <path fill="#d88f5c" d="M0 0l19-16L38 0v64H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5zM6 55h5v9h-5zM17 55h5v9h-5zM28 55h5v9h-5z" />
-        </g>
-        <g transform="translate(38 49)">
-          <path fill="#b45737" d="M0 0l19-16L38 0v77H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5zM6 55h5v9h-5zM17 55h5v9h-5zM28 55h5v9h-5z" />
-        </g>
-        <g transform="translate(76 74)">
-          <path fill="#f5cd80" d="M0 0l19-16L38 0v52H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-        <g transform="translate(114 65)">
-          <path fill="#e5b9a2" d="M0 0l19-16L38 0v61H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-        <g transform="translate(152 54)">
-          <path fill="#84a494" d="M0 0l19-16L38 0v72H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5zM6 55h5v9h-5zM17 55h5v9h-5zM28 55h5v9h-5z" />
-        </g>
-        <g transform="translate(190 78)">
-          <path fill="#d88f5c" d="M0 0l19-16L38 0v48H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-        <g transform="translate(228 71)">
-          <path fill="#b45737" d="M0 0l19-16L38 0v55H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-        <g transform="translate(266 53)">
-          <path fill="#f5cd80" d="M0 0l19-16L38 0v73H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5zM6 55h5v9h-5zM17 55h5v9h-5zM28 55h5v9h-5z" />
-        </g>
-        <g transform="translate(304 66)">
-          <path fill="#e5b9a2" d="M0 0l19-16L38 0v60H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-        <g transform="translate(342 84)">
-          <path fill="#84a494" d="M0 0l19-16L38 0v42H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5z" />
-        </g>
-        <g transform="translate(380 74)">
-          <path fill="#d88f5c" d="M0 0l19-16L38 0v52H0Z" />
-          <path fill="#734839" d="M-1 1l20-18L39 1h-4L19-12 3 1Z" />
-          <path fill="#355755" d="M6 7h5v9h-5zM17 7h5v9h-5zM28 7h5v9h-5zM6 23h5v9h-5zM17 23h5v9h-5zM28 23h5v9h-5zM6 39h5v9h-5zM17 39h5v9h-5zM28 39h5v9h-5z" />
-        </g>
-      </g>
-      <path fill="#4e8279" d="M0 124h450v51H0z" />
-      <path stroke="#acd1bc" strokeWidth={3} d="M15 138h75m-51 9h70m122-13h42m42 5h97m-219 20h103m84 3h54M9 162h37" />
-      <path fill="#194b46" d="M94 139h112l-13 13h-86z" />
-      <path stroke="#173e39" strokeWidth={2} d="M159 136V44" />
-      <path fill="#fff9e6" d="M155 51v81H99zm8 23 35 58h-35z" />
-      <path fill="none" stroke="#254e42" strokeWidth={2} d="M200 25q8-2 12 5 2-8 12-9m4 18q6-2 10 3 2-6 9-7" />
-    </svg>
-  );
+  return <Harbour className="rr-ws-harbour" />;
 }
 
 // --- Navigation model ---------------------------------------------------------
@@ -265,8 +161,8 @@ const DISCOVER_ITEMS: NavItem[] = [
 const MAIN_ITEMS: NavItem[] = [
   {
     dest: "review",
-    label: "Review",
-    shortLabel: "Review",
+    label: "Saved",
+    shortLabel: "Saved",
     icon: IconBookmark,
     hint: "your saved, dismissed and conflicting vacancies (personal decisions, ADR 0008)",
   },

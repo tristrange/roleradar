@@ -2,8 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
 import "../discovery/discovery.css";
-import { useFetch } from "../hooks";
+import { useFetch, type FetchState } from "../hooks";
 import type { ReviewFx } from "../reviewActions";
+import { JobDetail } from "./JobDetail";
+import { ReviewFeedback } from "./ReviewFeedback";
+import { usePhoneLayout } from "../discovery/usePhoneLayout";
+import { useDiscoveryFocus } from "../discovery/useDiscoveryFocus";
 import type {
   AvailabilityMode,
   DenmarkEligibility,
@@ -36,6 +40,18 @@ import { EmptyState, ErrorBox, Loading } from "./Status";
 import { ViewTabs } from "./ViewTabs";
 
 export const PAGE_SIZE = 20;
+
+export interface DiscoveryWorkspaceContext {
+  content: ReactNode;
+  visibleJobs: Job[];
+  selectedId: number | null;
+  isPhone: boolean;
+  detailPane?: ReactNode;
+  modalDetail?: ReactNode;
+  focusNode?: ReactNode;
+  feedback?: ReactNode;
+  notice?: ReactNode;
+}
 
 const VIEW_LABEL: Record<View, string> = {
   all: "All",
@@ -165,6 +181,12 @@ export function DiscoveryView({
   resultsHeadingRef,
   reviewFx,
   reviewNonce,
+  selectedId,
+  autoPreview = false,
+  focusEnabled = false,
+  jobId = null,
+  detailState,
+  renderWorkspace,
   renderResults,
   focusAction,
 }: {
@@ -193,6 +215,14 @@ export function DiscoveryView({
   // M07A: personal review actions shared with the detail dialog and Review.
   reviewFx: ReviewFx;
   reviewNonce: number;
+  /** Explicit URL selection; autoPreview may supply a desktop-only fallback. */
+  selectedId?: number | null;
+  autoPreview?: boolean;
+  focusEnabled?: boolean;
+  jobId?: number | null;
+  detailState?: FetchState<Job | null>;
+  /** Stable integration slot, called for loading and settled renders alike. */
+  renderWorkspace?: (context: DiscoveryWorkspaceContext) => ReactNode;
   /**
    * Copenhagen integration seam (task 03): render the result list differently
    * (e.g. a split-workspace detail sibling) while DiscoveryView keeps owning
@@ -209,6 +239,7 @@ export function DiscoveryView({
    */
   focusAction?: ReactNode;
 }) {
+  const phone = usePhoneLayout();
   // Local search-box state. The URL `q` is the source of truth: browser
   // back/forward mirrors it back into the input, and a debounced timer pushes
   // typing into the URL. The navNonce dep cancels a pending push when history
@@ -258,7 +289,7 @@ export function DiscoveryView({
   const [overlay, setOverlay] = useState<Record<number, PersonalState>>({});
   // M07A: for a non-removing action (Save/Restore) on the focused row, focus is
   // recovered to the same row's review toggle after the post-commit refetch
-  // reconciles the list (the action button unmounted with the disclosure).
+  // reconciles the list after the mutation.
   const focusRowIdRef = useRef<number | null>(null);
   // The summary endpoint supplies the browse source names and the
   // municipality list; it is NOT an operational-diagnostics endpoint.
@@ -573,6 +604,74 @@ export function DiscoveryView({
         .map((item) => (overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item))
         .filter((item) => overlay[item.id] !== "dismissed")
     : [];
+  const freshResults = !jobs.loading && jobs.error === null && jobs.data !== null;
+  const activeSelectedId =
+    selectedId ??
+    (autoPreview && !phone && freshResults ? visibleJobs[0]?.id ?? null : null);
+  const closeDetail = () => update({ job: null });
+  const inspectDetail = () => update({ inspect: "1" });
+  const focus = useDiscoveryFocus({
+    enabled: focusEnabled && availability === "discoverable",
+    visibleJobs,
+    selectedId: activeSelectedId,
+    loading: jobs.loading,
+    error: jobs.error,
+    reload: jobs.reload,
+    reviewFx,
+    reviewNonce,
+    navNonce,
+    jobId,
+    detailState,
+    resultsHeadingRef,
+    onInspect: inspectDetail,
+  });
+
+  const explicitDetail = (presentation: "pane" | "modal") => {
+    if (jobId === null || !detailState) return null;
+    return (
+      <JobDetail
+        jobId={jobId}
+        state={detailState}
+        onClose={closeDetail}
+        onInspect={inspectDetail}
+        fallbackFocus={resultsHeadingRef}
+        reviewFx={reviewFx}
+        presentation={presentation}
+      />
+    );
+  };
+  const autoJob =
+    autoPreview && !phone && jobId === null && freshResults
+      ? visibleJobs.find((job) => job.id === activeSelectedId) ?? null
+      : null;
+  const detailPane =
+    phone || focus.open
+      ? undefined
+      : jobId !== null
+        ? explicitDetail("pane")
+        : autoJob
+          ? (
+              <JobDetail
+                jobId={autoJob.id}
+                state={{ data: autoJob, error: null, loading: false, reload: jobs.reload }}
+                onClose={closeDetail}
+                onInspect={inspectDetail}
+                fallbackFocus={resultsHeadingRef}
+                reviewFx={reviewFx}
+                presentation="pane"
+                showClose={false}
+                showReviewFeedback={false}
+              />
+            )
+          : undefined;
+  const modalDetail =
+    phone && jobId !== null && !focus.open ? explicitDetail("modal") : undefined;
+  const feedback =
+    !focus.open && (jobId === null || (!detailPane && !modalDetail)) ? (
+      <ReviewFeedback reviewFx={reviewFx} />
+    ) : null;
+  const headingAction = focus.action ?? focusAction;
+
   // The same callback-bound list that renderResults receives.
   const jobList = (
     <JobList
@@ -580,6 +679,7 @@ export function DiscoveryView({
       onSelect={(id) => update({ job: String(id) })}
       onReviewAction={handleReviewAction}
       pendingReview={reviewFx.pending}
+      selectedId={activeSelectedId}
     />
   );
 
@@ -622,7 +722,7 @@ export function DiscoveryView({
     });
   };
 
-  return (
+  const content = (
     <main className="content discovery-view cph-discovery">
       <div className="cph-head">
         <h2
@@ -632,7 +732,7 @@ export function DiscoveryView({
         >
           {dest === "foryou" ? "For You" : "Browse"} — results
         </h2>
-        {focusAction != null && <div className="cph-head-action">{focusAction}</div>}
+        {headingAction != null && <div className="cph-head-action">{headingAction}</div>}
       </div>
       {forYouNote && <p className="area-note cph-note">{forYouNote}</p>}
       {dest === "foryou" && (
@@ -792,5 +892,26 @@ export function DiscoveryView({
         />
       )}
     </main>
+  );
+  const workspace: DiscoveryWorkspaceContext = {
+    content,
+    visibleJobs,
+    selectedId: activeSelectedId,
+    isPhone: phone,
+    detailPane,
+    modalDetail,
+    focusNode: focus.node,
+    feedback,
+    notice: focus.notice,
+  };
+  return renderWorkspace ? (
+    renderWorkspace(workspace)
+  ) : (
+    <>
+      {content}
+      {focus.node}
+      {feedback}
+      {focus.notice}
+    </>
   );
 }

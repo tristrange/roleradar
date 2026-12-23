@@ -12,7 +12,7 @@ RoleRadar helps one person find roles worth applying for and check which sources
 
 ## What the user can do
 
-The owner browses a discovery dashboard with local, remote, and combined views, explicit eligibility and freshness labels, evidence-based filters, and deterministic relevance ranking. A vacancy in both local and remote views appears once in the combined feed. Personal review actions (save, dismiss, restore, undo) track decisions on retained vacancies. Bounded live lookup and search supplement the retained catalog with transient, memory-only results. Source health and operational metrics are visible in the Operations destination.
+The owner browses a discovery dashboard with local, remote, and combined views, explicit eligibility and freshness labels, evidence-based filters, and deterministic relevance ranking. A vacancy in both local and remote views appears once in the combined feed. The responsive workspace keeps desktop list and detail independent, requires explicit phone selection, and offers optional Focus only over the current loaded page. Personal review actions (save, dismiss, restore, undo) track decisions on retained vacancies and collect them in Saved. Bounded live lookup and search supplement the retained catalog with transient, memory-only results. Source health and operational metrics are visible in the Operations destination.
 
 Future slices (see [Roadmap](ROADMAP.md)): application tracking, interviews, deadlines, notes, outcomes, skill-gap analysis, and market trends.
 

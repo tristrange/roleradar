@@ -173,7 +173,7 @@ describe("Copenhagen discovery: URL precedence", () => {
     // Explicit URL order=newest wins over the saved relevance preference.
     window.history.replaceState(null, "", "/?order=newest");
     const first = render(<App />);
-    await screen.findByText("Junior Vintage Backend Engineer"); // newest leads
+    await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText("Junior Vintage Backend Engineer"); // newest leads
     expect(jobsCalls(calls).at(-1)).not.toContain("order=");
     expect(screen.getByLabelText("Order")).toHaveValue("newest");
     first.unmount();
@@ -187,7 +187,7 @@ describe("Copenhagen discovery: URL precedence", () => {
     window.localStorage.clear();
     window.history.replaceState(null, "", "/");
     render(<App />);
-    await screen.findByText("Junior Vintage Backend Engineer");
+    await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText("Junior Vintage Backend Engineer");
     expect(jobsCalls(calls).at(-1)).not.toContain("order=");
     expect(screen.getByLabelText("Order")).toHaveValue("newest");
   });
@@ -253,7 +253,7 @@ describe("Copenhagen discovery: search privacy", () => {
     expect(window.localStorage.getItem("roleradar:q")).toBeNull();
     const keys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i));
     expect(keys.every((k) => k === null || !k.includes("q"))).toBe(true);
-    expect(await screen.findByText("Remote Python Developer")).toBeInTheDocument();
+    expect(await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText("Remote Python Developer")).toBeInTheDocument();
     expect((input as HTMLInputElement).value).toBe("python");
     await userEvent.clear(input);
     await waitFor(() => expect(jobsCalls(calls).at(-1)).not.toContain("q=python"));
@@ -418,38 +418,46 @@ describe("Copenhagen discovery: pending review write and focus return", () => {
   it("shows the optimistic saved state while the write is pending, then announces and returns focus", async () => {
     const { calls, releaseReview } = installMockApi({ holdReview: true });
     render(<App />);
-    await screen.findByText("Engineer Role 25");
-    await userEvent.click(screen.getByRole("button", { name: "Review actions for Engineer Role 25" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const row = (await screen.findByRole("button", { name: "Engineer Role 25" })).closest(".job-row") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Save Engineer Role 25" }));
     // Optimistic overlay: the row reads Saved while the PUT is in flight.
-    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(await within(row).findByText("Saved")).toBeInTheDocument();
     // Re-query: the Saved badge insertion remounts the toggle button node.
     expect(
-      screen.getByRole("button", { name: "Review actions for Engineer Role 25" }),
+      within(row).getByRole("button", { name: "Remove Engineer Role 25 from saved" }),
     ).toBeDisabled();
     const before = jobsCalls(calls).length;
-    releaseReview();
+    await waitFor(() => expect(calls.some((call) => call.startsWith("/review/vacancies/"))).toBe(true));
+    await act(async () => {
+      releaseReview();
+    });
     // Commit: one refetch, the undo receipt is announced, focus returns to
     // the same row's review toggle.
     expect(await screen.findByRole("button", { name: /Undo Saved Engineer Role 25/ })).toBeInTheDocument();
     await waitFor(() => expect(jobsCalls(calls).length).toBe(before + 1));
-    const toggleAfter = screen.getByRole("button", { name: "Review actions for Engineer Role 25" });
-    await waitFor(() => expect(toggleAfter).toHaveFocus());
+    await waitFor(() => {
+      const currentRow = document.getElementById("job-row-25")?.closest(".job-row");
+      const toggleAfter = currentRow?.querySelector<HTMLButtonElement>(".review-toggle");
+      expect(toggleAfter).not.toBeNull();
+      expect(toggleAfter).toHaveFocus();
+    });
   });
 
   it("hides a dismissed row optimistically while the write is pending", async () => {
     const { calls, releaseReview } = installMockApi({ holdReview: true });
     render(<App />);
-    await screen.findByText("Engineer Role 24");
-    await userEvent.click(screen.getByRole("button", { name: "Review actions for Engineer Role 24" }));
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    const row = (await screen.findByRole("button", { name: "Engineer Role 24" })).closest(".job-row") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Dismiss Engineer Role 24" }));
     // Optimistic dismissal hides the row while the write is pending.
     await waitFor(() => expect(screen.queryByText("Engineer Role 24")).not.toBeInTheDocument());
     const before = jobsCalls(calls).length;
     expect(jobsCalls(calls).length).toBe(before);
+    await waitFor(() => expect(calls.some((call) => call.startsWith("/review/vacancies/"))).toBe(true));
     // Commit: the authoritative refetch reconcile the list (the stateless
     // mock serves the row again) and the undo receipt is announced.
-    releaseReview();
+    await act(async () => {
+      releaseReview();
+    });
     expect(await screen.findByText("Engineer Role 24")).toBeInTheDocument();
     expect(
       await screen.findByRole("button", { name: /Undo Dismissed Engineer Role 24/ }),
@@ -460,9 +468,8 @@ describe("Copenhagen discovery: pending review write and focus return", () => {
   it("restores a dismissed row on a known failure and surfaces the error", async () => {
     installMockApi({ failReviewOnce: true });
     render(<App />);
-    await screen.findByText("Engineer Role 23");
-    await userEvent.click(screen.getByRole("button", { name: "Review actions for Engineer Role 23" }));
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    const row = (await screen.findByRole("button", { name: "Engineer Role 23" })).closest(".job-row") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Dismiss Engineer Role 23" }));
     // Known failure (409): the optimistic overlay is rolled back and the
     // row is back at its prior position, with the error surfaced.
     expect(await screen.findByText("Engineer Role 23")).toBeInTheDocument();

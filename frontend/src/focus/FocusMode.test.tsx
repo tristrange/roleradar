@@ -32,6 +32,8 @@ interface HarnessOptions {
   confirmMs?: number;
   /** the write fails: pending clears with no save and no advance */
   failSave?: boolean;
+  /** reject a move without changing the controlled index; the owner resets the request latch */
+  rejectMove?: boolean;
   /** ms a move takes to load the next body (children absent meanwhile) */
   reloadMs?: number;
   childrenFor?: (index: number) => ReactNode;
@@ -47,6 +49,7 @@ function Harness({
   deferPendingMs = 0,
   confirmMs = 0,
   failSave = false,
+  rejectMove = false,
   reloadMs = 0,
   childrenFor,
   afterExit,
@@ -55,10 +58,15 @@ function Harness({
   const [savedIdx, setSavedIdx] = useState<number[]>(initiallySaved);
   const [pending, setPending] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [requestReset, setRequestReset] = useState(0);
   const saved = savedIdx.includes(index);
 
   const onMove = (delta: -1 | 1) => {
     rec.moves.push(delta);
+    if (rejectMove) {
+      setRequestReset((value) => value + 1);
+      return;
+    }
     const next = Math.min(Math.max(index + delta, 0), count - 1);
     if (reloadMs > 0) {
       setPending(true);
@@ -108,6 +116,7 @@ function Harness({
       onMove={onMove}
       onExit={onExit}
       onSaveNext={onSaveNext}
+      requestReset={requestReset}
     >
       {reloading ? null : childrenFor ? childrenFor(index) : <p>Role body {index}</p>}
     </FocusMode>
@@ -207,6 +216,23 @@ describe("FocusMode navigation", () => {
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
     expect(rec.moves).toEqual([]);
     expect(screen.getByText("3 of 3")).toBeInTheDocument();
+  });
+
+  it("releases a rejected move latch when the owner resets the request", async () => {
+    const rec = newRec();
+    render(<Harness rec={rec} count={3} rejectMove />);
+    const next = screen.getByRole("button", { name: "Next role" });
+
+    fireEvent.click(next);
+    expect(rec.moves).toEqual([1]);
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+    await settle(0);
+    expect(next).toBeEnabled();
+
+    fireEvent.click(next);
+    expect(rec.moves).toEqual([1, 1]);
+    expect(rec.saves).toBe(0);
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
   });
 
   it("skip only moves forward and never records a decision", () => {

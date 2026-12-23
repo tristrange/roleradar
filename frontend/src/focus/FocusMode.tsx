@@ -77,6 +77,11 @@ export interface FocusModeProps {
   /** Request save-then-advance for the current role. The integrator awaits
    * write confirmation and reconciles before updating props. */
   onSaveNext: () => void;
+  /** Monotonic integration signal used to release the request latch after a
+   *  rejected request even when no other controlled prop changes. */
+  requestReset?: number;
+  /** Optional single review feedback surface owned by the integration. */
+  feedback?: React.ReactNode;
 }
 
 /** Targets that must keep their native key behaviour (typing, selection). */
@@ -100,6 +105,8 @@ export function FocusMode({
   onMove,
   onExit,
   onSaveNext,
+  requestReset = 0,
+  feedback,
 }: FocusModeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -128,7 +135,7 @@ export function FocusMode({
   // reflected the request (or rejected it) in props.
   useEffect(() => {
     setLatch(false);
-  }, [index, count, pending, saved, canSave]);
+  }, [index, count, pending, saved, canSave, requestReset]);
 
   // One effect owns both the inert background and focus, so the cleanup can
   // restore the background BEFORE returning focus to the opener (an inert
@@ -316,6 +323,8 @@ export function FocusMode({
         <div className="rr-focus-scroll" ref={scrollRef}>
           {children == null ? <p className="rr-focus-loading">Loading role…</p> : children}
         </div>
+
+        {feedback != null && <div className="rr-focus-feedback">{feedback}</div>}
 
         {atLast && !empty && (
           <div className="rr-focus-end">

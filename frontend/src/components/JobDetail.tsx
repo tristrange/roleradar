@@ -39,6 +39,8 @@ export function JobDetail({
   fallbackFocus,
   reviewFx,
   presentation = "modal",
+  showClose = true,
+  showReviewFeedback = true,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
@@ -54,6 +56,10 @@ export function JobDetail({
   reviewFx?: ReviewFx;
   // Copenhagen redesign: "modal" (default) | "pane" | "focus".
   presentation?: "modal" | "pane" | "focus";
+  /** Automatic desktop previews are persistent and need no Back control. */
+  showClose?: boolean;
+  /** Automatic previews delegate Undo/errors to the app-level slot. */
+  showReviewFeedback?: boolean;
 }) {
   const { data: job, error, loading, reload } = state;
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -166,7 +172,7 @@ export function JobDetail({
           reviewFx={reviewFx}
           onReviewAct={handleReviewAct}
           headingLevel={2}
-          showReviewFeedback={!isFocus}
+          showReviewFeedback={showReviewFeedback && !isFocus}
           titleId={titleId}
           presentation={presentation}
         />
@@ -181,7 +187,7 @@ export function JobDetail({
   );
 
   const reviewError =
-    reviewFx?.error && !isFocus ? (
+    reviewFx?.error && !isFocus && showReviewFeedback ? (
       <p className="filter-note" role="alert">
         {reviewFx.error}{" "}
         <button type="button" className="tab" onClick={reviewFx.clearError}>
@@ -205,16 +211,18 @@ export function JobDetail({
         role="region"
         aria-labelledby={titleId}
       >
-        <div className="rr-detail-topbar">
-          <button
-            type="button"
-            className="detail-close rr-detail-back"
-            onClick={onClose}
-            aria-label="Close detail"
-          >
-            ← Back
-          </button>
-        </div>
+        {showClose && (
+          <div className="rr-detail-topbar">
+            <button
+              type="button"
+              className="detail-close rr-detail-back"
+              onClick={onClose}
+              aria-label="Close detail"
+            >
+              ← Back
+            </button>
+          </div>
+        )}
         {reviewError}
         {bodyContent}
       </section>

@@ -55,6 +55,16 @@
   --rr-warn-bg: #fbf0d3;
   --rr-overlay: rgba(16, 22, 37, 0.45);
 
+  /* Secondary-screen aliases live here too; feature styles must not redefine
+     shared tokens on :root and make the cascade depend on bundle order. */
+  --rr-accent-strong: #103e31;
+  --rr-rail-ink: #fffdf1;
+  --rr-gold-soft: #f6ebcb;
+  --rr-danger-line: var(--rr-danger-border);
+  --rr-radius: 16px;
+  --rr-shadow: 0 4px 16px rgba(44, 68, 48, 0.07);
+  --rr-shadow-lift: 0 8px 24px rgba(44, 68, 48, 0.12);
+
   /* Shape and depth */
   --rr-radius-sm: 8px;
   --rr-radius-md: 12px;
@@ -115,6 +125,14 @@
   --rr-warn-bg: #3a2f16;
   --rr-overlay: rgba(0, 0, 0, 0.55);
 
+  --rr-accent-strong: #8fd9b0;
+  --rr-rail-ink: #e8f0ea;
+  --rr-gold-soft: #3a2f16;
+  --rr-danger-line: var(--rr-danger-border);
+  --rr-radius: 16px;
+  --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
+
   --rr-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
   --rr-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.45);
   --rr-shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.6);
@@ -147,6 +165,14 @@
     --rr-warn: #e0b45c;
     --rr-warn-bg: #3a2f16;
     --rr-overlay: rgba(0, 0, 0, 0.55);
+
+    --rr-accent-strong: #8fd9b0;
+    --rr-rail-ink: #e8f0ea;
+    --rr-gold-soft: #3a2f16;
+    --rr-danger-line: var(--rr-danger-border);
+    --rr-radius: 16px;
+    --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+    --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
 
     --rr-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
     --rr-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.45);

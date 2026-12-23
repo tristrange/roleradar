@@ -1,23 +1,9 @@
 /* Copenhagen detail redesign — scoped to the detail feature.
-   All classes use the rr-detail- prefix. Shared CSS variables come from the
-   parallel contract (--rr-bg, --rr-paper, --rr-ink, --rr-muted, --rr-accent,
-   --rr-rail, --rr-tint, --rr-line, --rr-gold, --rr-body, --rr-display) with
-   local fallbacks so this file works standalone before integrator tokens land.
-   No global resets; no competing element selectors outside .rr-detail-*. */
+   All classes use the rr-detail- prefix and consume the shared --rr-* tokens
+   from design/tokens.css without redefining them locally. No global resets;
+   no competing element selectors outside .rr-detail-*. */
 
 .rr-detail-body {
-  --rr-bg: var(--rr-bg, #f8f7ef);
-  --rr-paper: var(--rr-paper, #fffefa);
-  --rr-ink: var(--rr-ink, #193f35);
-  --rr-muted: var(--rr-muted, #60726b);
-  --rr-accent: var(--rr-accent, #175844);
-  --rr-rail: var(--rr-rail, #123e34);
-  --rr-tint: var(--rr-tint, #e7efe4);
-  --rr-line: var(--rr-line, #dfe3d8);
-  --rr-gold: var(--rr-gold, #f8cd85);
-  --rr-body: var(--rr-body, "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  --rr-display: var(--rr-display, "Lora", Georgia, serif);
-
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -225,7 +211,7 @@
   overflow-wrap: anywhere;
 }
 
-.rr-detail-sub a {
+.rr-detail-body .rr-detail-sub a {
   color: var(--rr-accent);
 }
 
@@ -379,6 +365,10 @@
 }
 
 .rr-detail-occurrence h4 a {
+  color: var(--rr-accent);
+}
+
+.rr-detail-body .rr-detail-occurrence .links a {
   color: var(--rr-accent);
 }
 
@@ -569,32 +559,6 @@
 
 /* --- Dark appearance ------------------------------------------------------------ */
 
-:root[data-appearance="dark"] .rr-detail-body {
-  --rr-bg: #12161b;
-  --rr-paper: #1a2027;
-  --rr-ink: #e4e9ef;
-  --rr-muted: #9aa6b2;
-  --rr-accent: #8ab4f8;
-  --rr-rail: #0d1117;
-  --rr-tint: #223350;
-  --rr-line: #2d3642;
-  --rr-gold: #e0b45c;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-appearance="system"] .rr-detail-body {
-    --rr-bg: #12161b;
-    --rr-paper: #1a2027;
-    --rr-ink: #e4e9ef;
-    --rr-muted: #9aa6b2;
-    --rr-accent: #8ab4f8;
-    --rr-rail: #0d1117;
-    --rr-tint: #223350;
-    --rr-line: #2d3642;
-    --rr-gold: #e0b45c;
-  }
-}
-
 :root[data-appearance="dark"] .rr-detail-banner {
   background: linear-gradient(118deg, #1d3527, #3a2f16);
 }
@@ -610,5 +574,87 @@
 
   :root[data-appearance="system"] .rr-detail-monogram {
     outline-color: var(--rr-paper);
+  }
+}
+
+/* --- Integration: bounded banner and normal-flow identity ----------------- */
+.rr-detail-banner,
+.rr-detail-body[data-presentation="pane"] .rr-detail-banner,
+.rr-detail-body[data-presentation="modal"] .rr-detail-banner {
+  position: relative;
+  z-index: 0;
+  height: clamp(96px, 12vh, 140px);
+}
+
+.rr-detail-harbour {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.rr-detail-inside {
+  position: relative;
+  z-index: 1;
+}
+
+.rr-detail-header {
+  position: relative;
+  z-index: 2;
+  align-items: flex-start;
+  margin-top: 12px;
+}
+
+.rr-detail-identity,
+.rr-detail-title {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rr-detail-title {
+  position: relative;
+  z-index: 2;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 780px) {
+  .rr-detail-banner,
+  .rr-detail-body[data-presentation="pane"] .rr-detail-banner,
+  .rr-detail-body[data-presentation="modal"] .rr-detail-banner {
+    height: 92px;
+  }
+
+  .rr-detail-header {
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 56px;
+    height: 56px;
+    font-size: 20px;
+    outline-width: 3px;
+  }
+
+  .rr-detail-title {
+    font-size: 24px;
+  }
+}
+
+@media (max-width: 375px) {
+  .rr-detail-header {
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .rr-detail-monogram-lg {
+    width: 48px;
+    height: 48px;
+    font-size: 17px;
+  }
+
+  .rr-detail-title {
+    font-size: 21px;
   }
 }

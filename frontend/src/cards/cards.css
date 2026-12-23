@@ -27,44 +27,27 @@
   --rr-card-focus: #d88f5c;
 }
 
-/* Dark appearance: align with the existing data-appearance system. */
+/* Dark appearance keeps the shared Copenhagen --rr-* palette. Only
+   feature-local surfaces need their own dark values. */
 :root[data-appearance="dark"] .rr-cards {
-  --rr-card-bg: #12161b;
-  --rr-card-paper: #1a2027;
-  --rr-card-ink: #e4e9ef;
-  --rr-card-muted: #9aa6b2;
-  --rr-card-accent: #8ab4f8;
-  --rr-card-rail: #0d1117;
-  --rr-card-tint: #223350;
-  --rr-card-line: #2d3642;
-  --rr-card-gold: #e0b45c;
-  --rr-card-selected-bg: #1d2a24;
-  --rr-card-selected-border: #3d6b5a;
-  --rr-card-chip-bg: #262e37;
-  --rr-card-chip-selected-bg: #2d3a44;
-  --rr-card-hover-border: #3d6b5a;
-  --rr-card-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  --rr-card-focus: #e0b45c;
+  --rr-card-selected-bg: #1e2d26;
+  --rr-card-selected-border: var(--rr-accent);
+  --rr-card-chip-bg: #26332c;
+  --rr-card-chip-selected-bg: #2a3a32;
+  --rr-card-hover-border: var(--rr-accent);
+  --rr-card-shadow: var(--rr-shadow-sm);
+  --rr-card-focus: var(--rr-focus);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-appearance="system"] .rr-cards {
-    --rr-card-bg: #12161b;
-    --rr-card-paper: #1a2027;
-    --rr-card-ink: #e4e9ef;
-    --rr-card-muted: #9aa6b2;
-    --rr-card-accent: #8ab4f8;
-    --rr-card-rail: #0d1117;
-    --rr-card-tint: #223350;
-    --rr-card-line: #2d3642;
-    --rr-card-gold: #e0b45c;
-    --rr-card-selected-bg: #1d2a24;
-    --rr-card-selected-border: #3d6b5a;
-    --rr-card-chip-bg: #262e37;
-    --rr-card-chip-selected-bg: #2d3a44;
-    --rr-card-hover-border: #3d6b5a;
-    --rr-card-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-    --rr-card-focus: #e0b45c;
+    --rr-card-selected-bg: #1e2d26;
+    --rr-card-selected-border: var(--rr-accent);
+    --rr-card-chip-bg: #26332c;
+    --rr-card-chip-selected-bg: #2a3a32;
+    --rr-card-hover-border: var(--rr-accent);
+    --rr-card-shadow: var(--rr-shadow-sm);
+    --rr-card-focus: var(--rr-focus);
   }
 }
 
@@ -112,7 +95,7 @@
 /* --- Card grid: monogram | content | actions ----------------------------- */
 .rr-card-grid {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px 12px;
 }
@@ -584,6 +567,72 @@
     padding: 6px 10px;
     font-size: 12.5px;
   }
+}
+
+/* --- Integration: title-first compact actions -----------------------------
+   The wrappers participate in the card grid without adding a second action
+   column. Save is a one-tap bookmark; secondary actions and dates flow below
+   the title at every width, including narrow desktop result columns. */
+.rr-cards .rr-card-actions-col,
+.rr-cards .rr-card-actions-col .rr-card-review {
+  display: contents;
+}
+
+.rr-cards .rr-card-actions-col .rr-card-action-primary {
+  position: relative;
+  grid-column: 3;
+  grid-row: 1;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--rr-card-line);
+  border-radius: 50%;
+  background: var(--rr-card-paper);
+  color: var(--rr-card-accent);
+}
+
+.rr-cards .rr-card-actions-col .rr-card-action-primary:hover {
+  border-color: var(--rr-card-accent);
+  background: var(--rr-card-tint);
+  color: var(--rr-card-accent);
+}
+
+.rr-cards .rr-card-actions-col .rr-card-action-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.rr-cards .rr-card-actions-col .rr-card-action-secondary {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  justify-self: end;
+  min-height: 44px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.rr-cards .rr-card-actions-col .review-state-label {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+  align-self: center;
+}
+
+.rr-cards .rr-card-date {
+  flex-basis: 100%;
+  color: var(--rr-card-muted);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 /* --- Reduced motion -------------------------------------------------------- */

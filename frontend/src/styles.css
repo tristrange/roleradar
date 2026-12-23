@@ -139,26 +139,6 @@
   }
 }
 
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  font-size: 15px;
-  line-height: 1.45;
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
 .app {
   max-width: 1080px;
   margin: 0 auto;
@@ -1244,17 +1224,6 @@ table.sources-table tbody tr:hover {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
 /* --- M07A personal vacancy review (ADR 0008) ------------------------------ */
 
 .sr-only {
@@ -1495,11 +1464,6 @@ table.sources-table tbody tr:hover {
     pointer-events: none;
     z-index: 40;
   }
-}
-
-body {
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .overlay {

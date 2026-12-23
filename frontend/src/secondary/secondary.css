@@ -1,92 +1,15 @@
 /* ==========================================================================
    RoleRadar Copenhagen — secondary screens (Live search, Operations)
    Scoped to the rr- prefix. Imported by the secondary components only.
-   Tokens follow the approved Copenhagen handoff; dark mode resolves through
-   the same data-appearance attribute on <html> as the rest of the app.
+   Shared tokens and secondary aliases come from design/tokens.css; dark mode
+   resolves through the same data-appearance attribute as the rest of the app.
    ========================================================================== */
-
-:root {
-  --rr-bg: #f8f7ef;
-  --rr-paper: #fffefa;
-  --rr-ink: #193f35;
-  --rr-muted: #60726b;
-  --rr-accent: #175844;
-  --rr-accent-strong: #103e31;
-  --rr-rail: #123e34;
-  --rr-rail-ink: #fffdf1;
-  --rr-tint: #e7efe4;
-  --rr-line: #dfe3d8;
-  --rr-gold: #f8cd85;
-  --rr-gold-soft: #f6ebcb;
-  --rr-danger: #9c2b2b;
-  --rr-danger-bg: #fbe9e9;
-  --rr-danger-line: #eec5c5;
-  --rr-warn: #8a5a00;
-  --rr-warn-bg: #fbf0d3;
-  --rr-ok: #1e6b3a;
-  --rr-ok-bg: #e0f2e6;
-  --rr-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --rr-display: "Lora", Georgia, serif;
-  --rr-radius: 16px;
-  --rr-radius-sm: 10px;
-  --rr-radius-pill: 999px;
-  --rr-shadow: 0 4px 16px rgba(44, 68, 48, 0.07);
-  --rr-shadow-lift: 0 8px 24px rgba(44, 68, 48, 0.12);
-}
-
-:root[data-appearance="dark"] {
-  --rr-bg: #0f1a17;
-  --rr-paper: #1a2b26;
-  --rr-ink: #e8f0ea;
-  --rr-muted: #8fa89e;
-  --rr-accent: #6fc496;
-  --rr-accent-strong: #8fd9b0;
-  --rr-rail: #0a1512;
-  --rr-rail-ink: #e8f0ea;
-  --rr-tint: #1e352e;
-  --rr-line: #2d4a40;
-  --rr-gold: #f8cd85;
-  --rr-gold-soft: #3a2f16;
-  --rr-danger: #ef9a9a;
-  --rr-danger-bg: #3d2222;
-  --rr-danger-line: #5c3030;
-  --rr-warn: #e0b45c;
-  --rr-warn-bg: #3a2f16;
-  --rr-ok: #6fc496;
-  --rr-ok-bg: #1d3527;
-  --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-  --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-appearance="system"] {
-    --rr-bg: #0f1a17;
-    --rr-paper: #1a2b26;
-    --rr-ink: #e8f0ea;
-    --rr-muted: #8fa89e;
-    --rr-accent: #6fc496;
-    --rr-accent-strong: #8fd9b0;
-    --rr-rail: #0a1512;
-    --rr-rail-ink: #e8f0ea;
-    --rr-tint: #1e352e;
-    --rr-line: #2d4a40;
-    --rr-gold: #f8cd85;
-    --rr-gold-soft: #3a2f16;
-    --rr-danger: #ef9a9a;
-    --rr-danger-bg: #3d2222;
-    --rr-danger-line: #5c3030;
-    --rr-warn: #e0b45c;
-    --rr-warn-bg: #3a2f16;
-    --rr-ok: #6fc496;
-    --rr-ok-bg: #1d3527;
-    --rr-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-    --rr-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.45);
-  }
-}
 
 /* --- Secondary screen shell ----------------------------------------------- */
 
 .rr-secondary {
+  --rr-secondary-radius-sm: 10px;
+
   font-family: var(--rr-body);
   color: var(--rr-ink);
   letter-spacing: -0.012em;
@@ -305,7 +228,7 @@
   padding: 16px 18px;
   background: var(--rr-danger-bg);
   border: 1px solid var(--rr-danger-line);
-  border-radius: var(--rr-radius-sm);
+  border-radius: var(--rr-secondary-radius-sm);
   color: var(--rr-danger);
   margin: 12px 0;
 }
@@ -328,7 +251,7 @@
   background: var(--rr-tint);
   border: 1px solid var(--rr-line);
   border-left: 3px solid var(--rr-accent);
-  border-radius: var(--rr-radius-sm);
+  border-radius: var(--rr-secondary-radius-sm);
   color: var(--rr-ink);
   font-size: 13px;
   line-height: 1.55;
@@ -341,7 +264,7 @@
   background: var(--rr-warn-bg);
   border: 1px solid var(--rr-line);
   border-left: 3px solid var(--rr-warn);
-  border-radius: var(--rr-radius-sm);
+  border-radius: var(--rr-secondary-radius-sm);
   color: var(--rr-warn);
   font-size: 13px;
   line-height: 1.55;
@@ -645,7 +568,7 @@
 .rr-metric {
   background: var(--rr-paper);
   border: 1px solid var(--rr-line);
-  border-radius: var(--rr-radius-sm);
+  border-radius: var(--rr-secondary-radius-sm);
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -777,7 +700,7 @@
 
   .rr-card {
     padding: 14px;
-    border-radius: var(--rr-radius-sm);
+    border-radius: var(--rr-secondary-radius-sm);
     margin-bottom: 12px;
   }
 
@@ -829,7 +752,7 @@
   .rr-table-card {
     background: var(--rr-bg);
     border: 1px solid var(--rr-line);
-    border-radius: var(--rr-radius-sm);
+    border-radius: var(--rr-secondary-radius-sm);
     padding: 12px 14px;
   }
 

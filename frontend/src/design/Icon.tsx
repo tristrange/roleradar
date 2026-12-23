@@ -27,7 +27,10 @@ export type IconName =
   | "down"
   | "sort"
   | "undo"
-  | "settings";
+  | "settings"
+  | "sparkle"
+  | "radio"
+  | "gauge";
 
 export interface IconProps {
   name: IconName;
@@ -144,6 +147,25 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M9 14 L4 9 L9 4" />
       <path d="M4 9 H15 a5 5 0 0 1 0 10 h-3" />
+    </>
+  ),
+  sparkle: (
+    <>
+      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
+      <circle cx="12" cy="12" r="3.2" />
+    </>
+  ),
+  radio: (
+    <>
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+      <path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2" />
+    </>
+  ),
+  gauge: (
+    <>
+      <path d="M4 14a8 8 0 1 1 16 0" />
+      <path d="M12 14l4-4" />
+      <circle cx="12" cy="14" r="1.4" fill="currentColor" stroke="none" />
     </>
   ),
   settings: (

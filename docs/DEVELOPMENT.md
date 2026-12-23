@@ -139,7 +139,7 @@ curl 'http://127.0.0.1:8000/ready'     # bounded DB check; returns release + sch
 
 ## Frontend
 
-The `frontend/` directory is a React 19 + TypeScript + Vite app that talks only to the JSON API. It has five destinations on one root URL (query-state model, no router): **Browse** (bare URL), **For You** (`?dest=foryou`), **Live search** (`?dest=live`), **Operations** (`?dest=ops`), and **Review** (`?dest=review`).
+The `frontend/` directory is a React 19 + TypeScript + Vite app that talks only to the JSON API. It has five route destinations on one root URL (query-state model, no router): **Browse** (bare URL; Discover in phone navigation), **For You** (`?dest=foryou`), **Saved** (`?dest=review`, retaining the Review route), **Live search** (`?dest=live`), and **Operations** (`?dest=ops`). Desktop and compact layouts keep the result list and detail pane independent; phones stay list-only until explicit selection. Optional Focus works in memory over the current loaded page and preserves query, filters, order, page, scroll, and selection on exit. Shared Copenhagen tokens and secondary aliases are owned by `src/design/tokens.css`; feature styles consume them without competing global resets.
 
 ```sh
 cd frontend

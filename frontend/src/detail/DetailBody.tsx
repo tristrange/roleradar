@@ -16,8 +16,8 @@ import type { Job, Occurrence } from "../types";
 import type { ReviewFx } from "../reviewActions";
 import { ReviewActions } from "../components/ReviewActions";
 import { SourceCredit } from "../components/SourceCredit";
-import { Harbour } from "./harbour";
-import { Monogram } from "./monogram";
+import { Harbour } from "../design/Harbour";
+import { Monogram } from "../design/monogram";
 import "./detail.css";
 
 /** Collect distinct supported action URLs across the presented occurrences.
@@ -208,7 +208,11 @@ export function DetailBody({
       </div>
       <div className="rr-detail-inside">
         <header className="detail-header rr-detail-header">
-          <Monogram employer={job.employer_label} size="lg" />
+          <Monogram
+            employerLabel={job.employer_label}
+            vacancyId={job.id}
+            className="rr-detail-monogram rr-detail-monogram-lg"
+          />
           <div className="rr-detail-identity">
             <TitleTag id={titleId} className="rr-detail-title">
               {job.title ?? (job.state === "content_free" ? "Content unavailable" : `Vacancy #${jobId}`)}

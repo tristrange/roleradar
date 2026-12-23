@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { Job, PersonalState } from "../types";
+import { Icon } from "../design/Icon";
 
 /**
  * M07A compact review controls for one retained vacancy row / the detail
@@ -75,10 +76,12 @@ export function ReviewActions({
         type="button"
         className="review-toggle rr-card-action-primary"
         aria-label={primary.ariaLabel}
+        title={primary.ariaLabel}
         disabled={pending}
         onClick={() => onAct(primary.next)}
       >
-        {primary.text}
+        <Icon name={isUnreviewed || state === "saved" ? "bookmark" : "undo"} size={18} />
+        <span className="rr-card-action-label">{primary.text}</span>
       </button>
       {isUnreviewed && (
         <button

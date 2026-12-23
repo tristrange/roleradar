@@ -22,7 +22,7 @@ const TABS: { id: ReviewTab; label: string; hint: string }[] = [
 ];
 
 const EMPTY_MESSAGE: Record<ReviewTab, string> = {
-  saved: "No saved vacancies yet. Use “Review actions” on a Browse or For You row to save one.",
+  saved: "No saved vacancies yet. Use the bookmark on a Browse or For You row to save one.",
   dismissed: "No dismissed vacancies. Dismissed rows leave Browse and For You and can be restored here.",
   conflicts: "No conflicting decisions. Conflicts appear here when decisions on the same vacancy disagree.",
 };
@@ -218,7 +218,7 @@ export function ReviewView({
   return (
     <main className="content review-view rr-saved-view">
       <h2
-        className="rr-saved-heading"
+        className="rr-saved-heading results-heading"
         tabIndex={-1}
         ref={resultsHeadingRef}
       >

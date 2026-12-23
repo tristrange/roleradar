@@ -7,9 +7,10 @@ import { JobDetail } from "./components/JobDetail";
 import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
 import { ReviewView } from "./components/ReviewView";
+import { ReviewFeedback } from "./components/ReviewFeedback";
 import { useFetch, useQueryState } from "./hooks";
 import { useReviewActions } from "./reviewActions";
-import { WorkspaceShell } from "./workspace/WorkspaceShell";
+import { WorkspaceFrame } from "./workspace/WorkspaceFrame";
 import type { DetailMode } from "./workspace/WorkspaceShell";
 import type {
   AvailabilityMode,
@@ -25,15 +26,10 @@ export interface AppProps {
   isPrivate?: boolean;
 }
 
-/**
- * Task 02 integration point for the detail presentation mode.
- * "modal" (current): the existing focus-trapped JobDetail overlay; the
- * background app is inert while it is open.
- * "panel" (integration): the detail renders as a nonmodal sibling of the
- * list via WorkspaceShell's detailPane slot; the list is never inert.
- * The integrator flips this constant and supplies the panel variant.
- */
-const DETAIL_MODE: DetailMode = "modal";
+/** The workspace maps this panel to a pane above 780px and to an explicit
+ *  selection's modal at phone widths. Auto-preview never supplies a phone
+ *  modal, so resizing cannot expose a detail that was not requested. */
+const DETAIL_MODE: DetailMode = "panel";
 
 function parseDest(raw: string | null): Destination {
   return raw === "foryou" || raw === "review" || raw === "live" || raw === "ops" ? raw : "browse";
@@ -177,15 +173,43 @@ export default function App({ isPrivate = false }: AppProps = {}) {
   };
 
   const discoveryOpen = dest === "browse" || dest === "foryou";
+  const footer = (
+    <footer className="footer">
+      Browsing the local catalog never contacts providers — only an explicit Live search sends the
+      necessary request parameters to the selected provider. Provider links open the source's own
+      listing.
+    </footer>
+  );
+  const shellProps = {
+    dest,
+    hrefFor,
+    onNavigate: goTo,
+    appearance,
+    onAppearanceChange: setAppearance,
+  };
+  const detailNode = (presentation: "pane" | "modal") => {
+    if (jobId === null) return null;
+    return (
+      <JobDetail
+        jobId={jobId}
+        state={detail}
+        onClose={() => wrappedUpdate({ job: null })}
+        onInspect={() => wrappedUpdate({ inspect: "1" })}
+        fallbackFocus={resultsHeadingRef}
+        reviewFx={reviewFx}
+        presentation={presentation}
+      />
+    );
+  };
+  const announce = (
+    <div className="sr-only" aria-live="polite" role="status">
+      {reviewFx.announce}
+    </div>
+  );
 
-  // Task 02: inert applies ONLY to the modal detail variant. When the
-  // integration switches DETAIL_MODE to "panel", the list stays interactive
-  // beside the nonmodal detail pane.
-  const modalDetailOpen = DETAIL_MODE === "modal" && jobId !== null;
-
-  const viewContent = (
-    <>
-      {discoveryOpen && (
+  if (discoveryOpen) {
+    return (
+      <>
         <DiscoveryView
           dest={dest}
           view={view}
@@ -209,8 +233,35 @@ export default function App({ isPrivate = false }: AppProps = {}) {
           resultsHeadingRef={resultsHeadingRef}
           reviewFx={reviewFx}
           reviewNonce={reviewNonce}
+          selectedId={jobId}
+          autoPreview
+          focusEnabled
+          jobId={jobId}
+          detailState={detail}
+          renderWorkspace={({ content, detailPane, modalDetail, focusNode, feedback, notice }) => (
+            <>
+              <WorkspaceFrame
+                {...shellProps}
+                detailMode={DETAIL_MODE}
+                detailPane={detailPane}
+                modalDetail={modalDetail}
+              >
+                {content}
+                {footer}
+              </WorkspaceFrame>
+              {focusNode}
+              {feedback}
+              {notice}
+            </>
+          )}
         />
-      )}
+        {announce}
+      </>
+    );
+  }
+
+  const viewContent = (
+    <>
       {dest === "review" && (
         <ReviewView
           tab={reviewTab}
@@ -226,88 +277,22 @@ export default function App({ isPrivate = false }: AppProps = {}) {
       {dest === "ops" && (
         <OperationsView onInspectRetained={() => wrappedUpdate({ dest: null, inspect: "1", page: null, job: null })} />
       )}
-      <footer className="footer">
-        Browsing the local catalog never contacts providers — only an explicit Live search sends the
-        necessary request parameters to the selected provider. Provider links open the source's own
-        listing.
-      </footer>
+      {footer}
     </>
   );
 
   return (
     <>
-      {/* While the modal detail dialog is open the background app is inert,
-          so focus and screen readers stay inside the modal. In panel mode
-          the list is never inert — the detail is a sibling, not an overlay.
-          The `app` class is retained for shared-test compatibility; the
-          rr-ws-app-root class neutralizes the legacy global .app box styles. */}
-      <div className="app rr-ws-app-root" {...(modalDetailOpen ? { inert: true } : {})}>
-        <WorkspaceShell
-          dest={dest}
-          hrefFor={hrefFor}
-          onNavigate={goTo}
-          appearance={appearance}
-          onAppearanceChange={setAppearance}
-          detailMode={DETAIL_MODE}
-          detailPane={
-            DETAIL_MODE === "panel" && jobId !== null ? (
-              <JobDetail
-                jobId={jobId}
-                state={detail}
-                onClose={() => wrappedUpdate({ job: null })}
-                onInspect={() => wrappedUpdate({ inspect: "1" })}
-                fallbackFocus={resultsHeadingRef}
-                reviewFx={reviewFx}
-              />
-            ) : undefined
-          }
-        >
-          {viewContent}
-        </WorkspaceShell>
-      </div>
-
-      {/* M07A: committed review changes are announced without moving focus,
-          and Undo stays reachable (in the page, or inside the open detail
-          dialog) while the receipt lives in this page session. */}
-      <div className="sr-only" aria-live="polite" role="status">
-        {reviewFx.announce}
-      </div>
-      {reviewFx.error && jobId === null && (
-        <div className="undo-bar" role="alert">
-          <span>{reviewFx.error}</span>
-          <button type="button" className="tab" onClick={reviewFx.clearError}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {reviewFx.undo && jobId === null && (
-        <div className="undo-bar">
-          <span>{reviewFx.undo.label}.</span>
-          <button
-            type="button"
-            className="tab undo-btn"
-            onClick={() => void reviewFx.undoNow()}
-            disabled={reviewFx.pending}
-            aria-label={`Undo ${reviewFx.undo.label}`}
-          >
-            Undo
-          </button>
-        </div>
-      )}
-
-      {/* Modal detail variant (DETAIL_MODE === "modal"): the existing
-          focus-trapped overlay. In panel mode the detail renders inside
-          WorkspaceShell's detailPane slot instead. */}
-      {DETAIL_MODE === "modal" && jobId !== null && (
-        <JobDetail
-          jobId={jobId}
-          state={detail}
-          onClose={() => wrappedUpdate({ job: null })}
-          onInspect={() => wrappedUpdate({ inspect: "1" })}
-          fallbackFocus={resultsHeadingRef}
-          reviewFx={reviewFx}
-        />
-      )}
+      <WorkspaceFrame
+        {...shellProps}
+        detailMode={DETAIL_MODE}
+        detailPane={detailNode("pane")}
+        modalDetail={detailNode("modal")}
+      >
+        {viewContent}
+      </WorkspaceFrame>
+      {announce}
+      {jobId === null ? <ReviewFeedback reviewFx={reviewFx} /> : null}
     </>
   );
 }

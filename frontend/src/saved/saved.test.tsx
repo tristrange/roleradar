@@ -488,7 +488,7 @@ describe("Copenhagen saved shortlist — saved jobs stay in discovery", () => {
     installMockApi({ seedSaved: [PAGE_ONE_JOB.id] });
     renderAppAt("/");
     // The saved vacancy is still in the Browse list (saved ≠ hidden).
-    await screen.findByText(PAGE_ONE_JOB.title ?? "");
+    await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText(PAGE_ONE_JOB.title ?? "");
   });
 
   it("hides a dismissed vacancy from Browse", async () => {
@@ -496,11 +496,11 @@ describe("Copenhagen saved shortlist — saved jobs stay in discovery", () => {
     renderAppAt("/");
     // Wait for the list to load; the dismissed job is absent.
     await waitFor(() => {
-      expect(screen.queryByText(PAGE_ONE_JOB.title ?? "")).toBeNull();
+      expect(within(screen.getByRole("list", { name: "Vacancy results" })).queryByText(PAGE_ONE_JOB.title ?? "")).toBeNull();
     });
     // Other jobs are still visible.
     const otherJob = ALL_JOBS[ALL_JOBS.length - 2];
-    expect(await screen.findByText(otherJob.title ?? "")).toBeTruthy();
+    expect(await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText(otherJob.title ?? "")).toBeTruthy();
   });
 });
 
@@ -611,7 +611,7 @@ describe("Copenhagen saved shortlist — conflict clearing", () => {
     });
     renderAppAt("/");
     // The conflicted vacancy stays in Browse (conflicts don't hide from discovery).
-    await screen.findByText(PAGE_ONE_JOB.title ?? "");
+    await within(await screen.findByRole("list", { name: "Vacancy results" })).findByText(PAGE_ONE_JOB.title ?? "");
   });
 });
 

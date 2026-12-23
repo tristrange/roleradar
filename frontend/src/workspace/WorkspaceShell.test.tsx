@@ -103,7 +103,7 @@ describe("desktop sidebar (>1150px)", () => {
     expect(nav).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Browse" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "For You" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Saved" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Live search" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Operations" })).toBeInTheDocument();
   });
@@ -115,7 +115,7 @@ describe("desktop sidebar (>1150px)", () => {
 
   it("marks the active destination with aria-current", () => {
     renderShell({ dest: "review" });
-    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Saved" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Browse" })).not.toHaveAttribute("aria-current");
   });
 
@@ -145,7 +145,7 @@ describe("tablet top bar (781–1150px)", () => {
     expect(document.querySelector(".rr-ws-topbar")).not.toBeNull();
     expect(screen.getByRole("link", { name: "Browse" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "For You" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Saved" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Live search" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Operations" })).toBeInTheDocument();
   });
@@ -172,13 +172,13 @@ describe("phone (<=780px)", () => {
     expect(document.querySelector(".rr-ws-masthead-scene svg")).not.toBeNull();
   });
 
-  it("bottom navigation exposes Discover, For You, Review and More", () => {
+  it("bottom navigation exposes Discover, For You, Saved and More", () => {
     renderShell();
     const bottomnav = document.querySelector(".rr-ws-bottomnav");
     expect(bottomnav).not.toBeNull();
     expect(screen.getByRole("link", { name: "Discover" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "For You" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Saved" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
   });
 
@@ -266,7 +266,7 @@ describe("navigation behavior", () => {
     const onNavigate = vi.fn();
     renderShell({ onNavigate });
     const user = userEvent.setup();
-    await user.click(screen.getByRole("link", { name: "Review" }));
+    await user.click(screen.getByRole("link", { name: "Saved" }));
     expect(onNavigate).toHaveBeenCalledWith("review");
   });
 
@@ -274,7 +274,7 @@ describe("navigation behavior", () => {
     window.history.replaceState(null, "", "/?view=local&q=synthetic&page=2");
     renderShell();
     const browseHref = screen.getByRole("link", { name: "Browse" }).getAttribute("href");
-    const reviewHref = screen.getByRole("link", { name: "Review" }).getAttribute("href");
+    const reviewHref = screen.getByRole("link", { name: "Saved" }).getAttribute("href");
     // Browse is the bare URL: dest is removed but other params remain.
     expect(browseHref).toContain("view=local");
     expect(browseHref).toContain("q=synthetic");
