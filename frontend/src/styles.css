@@ -1,3 +1,68 @@
+/* ==========================================================================
+   LEGACY STYLESHEET — Copenhagen foundation audit (Task 01)
+   ==========================================================================
+   This file predates the Copenhagen visual foundation (design/tokens.css +
+   design/foundation.css, imported before this file in main.tsx). It remains
+   authoritative for the current DOM. The integrator will migrate feature
+   styles to the --rr-* token system and then remove the legacy rules below.
+
+   COLLISION AUDIT — rules that overlap with design/foundation.css:
+   (loaded AFTER foundation.css, so legacy wins at equal specificity)
+
+   [C1] Lines ~3-65:   :root, :root[data-appearance="dark"],
+                       @media(prefers-color-scheme:dark) :root[data-appearance="system"]
+                       → Old --bg/--panel/--text/--accent etc. Coexist with
+                       --rr-* but are the old system. Integrator: replace all
+                       var(--bg)/var(--panel)/var(--text)/var(--muted)/
+                       var(--accent)/var(--border) usages with --rr-* equivalents,
+                       then delete these three blocks.
+
+   [C2] Lines ~67-69:  * { box-sizing: border-box; }
+                       → Duplicate of foundation.css. Safe to delete now.
+
+   [C3] Lines ~71-79:  body { font-family: -apple-system...; background: var(--bg); color: var(--text); }
+                       → Overrides foundation.css body (loaded earlier).
+                       Integrator: delete this body block; foundation.css
+                       already sets body font/background/color from --rr-*.
+
+   [C4] Lines ~81-85:  :focus-visible { outline: 2px solid var(--accent); }
+                       → Overrides foundation.css focus ring (old blue --accent
+                       vs new --rr-focus orange). Integrator: delete; foundation
+                      .css provides the focus ring.
+
+   [C5] Lines ~730-738: @media(prefers-reduced-motion:reduce) { * { ... } }
+                       → Duplicate of foundation.css. Safe to delete now.
+
+   [C6] Near end:      body { padding: env(safe-area-inset-*); }
+                       → Duplicate of foundation.css @supports block.
+                       Integrator: delete; foundation.css handles safe areas.
+
+   [C7] Near end:      @media(display-mode:standalone) body::before { ... }
+                       → PWA status bar protection. PRESERVE until the new
+                       shell implements equivalent safe-area handling.
+
+   [C8] Lines ~1480+:  @media(max-width:760px),(pointer:coarse) input/select font-size:16px
+                       → Partially duplicates foundation.css iOS-zoom guard.
+                       Integrator: verify then delete.
+
+   NON-COLLIDING (feature-scoped classes, keep until DOM migration):
+   .app, .header, .brand, .tagline, .nav, .nav-link, .nav-active,
+   .appearance-label, .content, .section-title, .tabs, .tab, .tab-active,
+   .filters, .filter-*, .area-note, .result-count, .active-filters, .chip*,
+   .filter-note, .browse-pref, .job-*, .badge*, .relevance-*, .state*,
+   .pagination*, .overlay, .detail*, .action-*, .kv, .links, .link-missing,
+   .disclosure, .occurrence, .occ-id, .ops-*, .municipality-list, .summary*,
+   .runs*, .sources*, .live-*, .footer, .muted, .sr-only, .review-*,
+   .tab-count, .undo-*, .shell-*, and all responsive blocks targeting them.
+
+   PROTECTION / RECOVERY (do not remove until replaced):
+   - .shell-unavailable, .shell-notice (outage recovery UI)
+   - @media(display-mode:standalone) body::before (PWA status bar)
+   - .sr-only (accessibility utility — foundation.css adds .rr-sr-only;
+     keep .sr-only until all usages migrate)
+   - Safe-area padding on body and .overlay
+   ========================================================================== */
+
 /* M05B design tokens: one accent, warm-neutral light surfaces, slate dark.
    The appearance preference is a data-appearance attribute on <html>
    ("system" resolves through prefers-color-scheme); only the validated enum
