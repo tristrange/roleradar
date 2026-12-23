@@ -23,6 +23,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -96,21 +97,37 @@ display_name = "Freehire"
 site_url = "https://freehire.test"
 """
 
-# Supported scheduler argv forms (global options may precede the subcommand).
+# Supported scheduler argv forms (global options may precede the subcommand;
+# interpreter options like -u may sit between the executable and -m; the
+# console script appears as `python <script-path>` because the shebang execs
+# the interpreter). Each command line starts with the actual executable.
 SCHEDULER_FORMS = [
     "python -m roleradar schedule --tick-seconds 300",
     "python -m roleradar --config /tmp/cfg.toml schedule --tick-seconds 300 --max-pages 2",
     "python -m roleradar --config=/tmp/cfg.toml schedule --tick-seconds 300",
     "/opt/homebrew/bin/uv run python -m roleradar --config /tmp/cfg.toml schedule",
-    "/tmp/venv/bin/roleradar --config /tmp/cfg.toml schedule --tick-seconds 300",
+    "/opt/homebrew/bin/uv run --no-sync python -m roleradar --config /tmp/cfg.toml schedule",
+    "python /tmp/venv/bin/roleradar --config /tmp/cfg.toml schedule --tick-seconds 300",
     "/usr/bin/python3.13 -m roleradar --config /tmp/cfg.toml schedule",
+    # framework builds (e.g. Homebrew python@3.15 on macOS) show a capital
+    # executable name; the anchor is case-insensitive
+    "/opt/framework/Python -m roleradar --config /tmp/cfg.toml schedule",
+    # Codex PR #38 P2: interpreter options before the module switch
+    "python -u -m roleradar schedule --tick-seconds 300",
+    "python -u -m roleradar --config /tmp/cfg.toml schedule --tick-seconds 300",
+    "python -W ignore -m roleradar --config /tmp/cfg.toml schedule",
 ]
 
 # Processes that must NEVER be detected as schedulers (none runs the
-# `schedule` subcommand; the first two merely contain the old substring).
+# `schedule` subcommand; some merely contain the scheduler tokens as data).
 NON_SCHEDULER_FORMS = [
     "tail -f /tmp/roleradar schedule notes.txt",
     "grep roleradar schedule /tmp/log",
+    # Codex PR #38 P1: unrelated processes whose command line contains the
+    # scheduler tokens as data — anchored on the executable, these reject.
+    "bash -c sleep 60; echo done; # python -m roleradar --config /tmp/cfg.toml schedule",
+    "python -c import time; time.sleep(60) # python -m roleradar --config /tmp/cfg.toml schedule",
+    "python /tmp/other_script.py -m roleradar --config /tmp/cfg.toml schedule",
     "python -m roleradar serve --host 127.0.0.1 --port 8000",
     "python -m roleradar --config /tmp/cfg.toml serve --host 127.0.0.1",
     "python -m roleradar --config /tmp/cfg.toml ingest --all",
@@ -328,6 +345,73 @@ def test_stop_reports_running_scheduler_it_cannot_verify(detect) -> None:
     assert alive(pid)
 
 
+def test_ensure_stopped_fails_for_interpreter_option_form(detect) -> None:
+    """Codex PR #38 P2 regression: `python -u -m roleradar … schedule` puts
+    an interpreter option before `-m`; the matcher must still see it, or
+    ensure-stopped passes while the scheduler runs."""
+    env, _state, _table, spawn, _spawned = detect
+    spawn("python -u -m roleradar --config /tmp/cfg.toml schedule --tick-seconds 300")
+    r = run(["bash", str(SCHEDULER), "ensure-stopped"], env)
+    assert r.returncode == 1
+    assert "FAIL" in r.stderr
+
+
+def _spawn_real(table: Path, argv: list[str]) -> subprocess.Popen[bytes]:
+    """Spawn a REAL process and register its real `ps` command line in the
+    stub table (Codex P1 reproductions: the process's actual command line
+    contains the scheduler tokens as data)."""
+    p = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.2)
+    real = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(p.pid)], capture_output=True, text=True
+    ).stdout.strip()
+    assert real, "real process vanished before registration"
+    with table.open("a") as fh:
+        fh.write(f"{p.pid} {real}\n")
+    return p
+
+
+def test_p1_unrelated_shell_with_scheduler_tokens_in_its_script(detect) -> None:
+    """Codex PR #38 P1 reproduction: an ordinary `bash -c` whose script merely
+    contains `python -m roleradar --config … schedule` as data. The matcher
+    must anchor on the executable, so status/ensure-stopped ignore it and
+    stop never signals it."""
+    env, _state, table, _spawn, _spawned = detect
+    script = "sleep 60; echo done; # python -m roleradar --config /tmp/cfg.toml schedule"
+    proc = _spawn_real(table, ["bash", "-c", script])
+    try:
+        r = scheduler_status(env)
+        assert "RUNNING" not in r.stdout, r.stdout
+        r = run(["bash", str(SCHEDULER), "ensure-stopped"], env)
+        assert r.returncode == 0, r.stderr
+        r = run(["bash", str(SCHEDULER), "stop"], env)
+        assert r.returncode == 0, r.stderr
+        assert proc.poll() is None, f"unrelated shell was signalled (exit {proc.poll()})"
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_p1_python_c_script_with_scheduler_tokens_in_its_code(detect) -> None:
+    """Codex PR #38 P1 variant: a real Python process running `-c` code that
+    contains the scheduler tokens in a comment. `-c` means no module run, so
+    it must not be detected or signalled."""
+    env, _state, table, _spawn, _spawned = detect
+    code = "import time; time.sleep(60)  # python -m roleradar --config /tmp/cfg.toml schedule"
+    proc = _spawn_real(table, [sys.executable, "-c", code])
+    try:
+        r = scheduler_status(env)
+        assert "RUNNING" not in r.stdout, r.stdout
+        r = run(["bash", str(SCHEDULER), "stop"], env)
+        assert r.returncode == 0, r.stderr
+        assert proc.poll() is None, (
+            f"unrelated python -c process was signalled (exit {proc.poll()})"
+        )
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 # ---------------------------------------------------------------------------
 # ops/host.sh update quiescence writer gate (same defect class)
 # ---------------------------------------------------------------------------
@@ -355,7 +439,8 @@ WRITER_FORMS = [
     "python -m roleradar --config /tmp/cfg.toml retention --all",
     "python -m roleradar --config /tmp/cfg.toml reconcile-matches",
     "python -m roleradar --config /tmp/cfg.toml matches split --vacancy 1",
-    "/tmp/venv/bin/roleradar --config /tmp/cfg.toml ingest --source freehire",
+    "python /tmp/venv/bin/roleradar --config /tmp/cfg.toml ingest --source freehire",
+    "python -u -m roleradar --config /tmp/cfg.toml ingest --all",
 ]
 
 

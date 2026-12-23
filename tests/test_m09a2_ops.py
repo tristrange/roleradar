@@ -89,8 +89,10 @@ case "$cmd" in
         nohup bash -c 'exec -a "roleradar schedule" sleep 120' >/dev/null 2>&1 &
         echo $! > "$STUB_STATE/scheduler-fake.pid"
         # register the fake in the stub ps table so the wrapper's
-        # token-verified process detection can see it (and only it)
-        echo "$! roleradar schedule 120" >> "${ROLERADAR_PS_TABLE:-$STUB_STATE/ps-table}"
+        # executable-anchored process detection can see it (and only it);
+        # the command line starts with the executable, as real ps shows
+        echo "$! python -m roleradar --config /tmp/cfg.toml schedule --tick-seconds 300" \
+          >> "${ROLERADAR_PS_TABLE:-$STUB_STATE/ps-table}"
       fi
       if [ "$label" = "com.roleradar.web" ] && [ "${STUB_LAUNCHCTL_RUN_WEB:-0}" = "1" ]; then
         # simulate launchd actually running the job: run the real wrapper with

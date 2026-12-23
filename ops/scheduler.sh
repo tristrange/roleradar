@@ -101,37 +101,55 @@ fi
 PS_BIN="${ROLERADAR_PS_BIN:-ps}"
 
 scheduler_pids() {
-    # Actual process ownership, verified per process — never a bare substring
-    # match. A process counts only when its argv shows the RoleRadar CLI
-    # running the `schedule` subcommand:
-    #   python -m roleradar [global options] schedule ...   (direct, or under
-    #   `uv run`, whose own argv carries the same tokens)
-    #   roleradar [global options] schedule ...             (console script)
-    # Global options (only --config, with a separate or = value) may precede
-    # the subcommand, so the released `--config <path> schedule` argv form IS
-    # detected — the old `pgrep -f "roleradar schedule"` substring missed it
-    # (start reported "no process found" while the scheduler was running,
-    # status reported none, and ensure-stopped passed) and it also matched
-    # unrelated processes that merely contain the string. Other subcommands
-    # never match: the first non-option token after `roleradar` must be
-    # exactly `schedule` (so `schedule-approval` is excluded).
+    # Actual process ownership, verified per process — never a substring
+    # search over every field. A process counts only when ALL hold:
+    #   1. its EXECUTABLE (argv[0]) is a Python interpreter or the uv
+    #      wrapper — an unrelated process whose command line merely
+    #      contains the tokens (e.g. `bash -c '… # python -m roleradar
+    #      … schedule'`) is rejected (Codex PR #38 P1);
+    #   2. scanning forward from the executable, only interpreter options
+    #      appear before `-m roleradar` (options like `-u` may sit between
+    #      the executable and `-m`; `-c` means no module run) — or the next
+    #      token is the console-script path ending in `roleradar` (the
+    #      shebang execs the interpreter, so it appears as
+    #      `python <script-path>`);
+    #   3. after global options (only --config takes a value), the
+    #      subcommand is exactly `schedule` (so `schedule-approval` and
+    #      other subcommands never match).
+    # The released `--config <path> schedule` argv form is detected; the
+    # old `pgrep -f "roleradar schedule"` substring missed it.
     "$PS_BIN" -eo pid=,command= 2>/dev/null | awk '
+        function basename(s) { sub(/^.*\//, "", s); return s }
         {
             pid = $1
+            exe = tolower(basename($2))
+            if (exe !~ /^(python[0-9.]*|uv)$/) next
+            i = 3
+            if (exe == "uv") {
+                # known wrapper positions: uv run [uv options] python …
+                if ($i != "run") next
+                i++
+                while (i <= NF && $i ~ /^--/) i++
+                if (i > NF || tolower(basename($i)) !~ /^python[0-9.]*$/) next
+                i++
+            }
             cli = 0
-            for (i = 2; i <= NF; i++) {
-                # python -m roleradar: exact token, preceded by -m and a python
-                if ($i == "roleradar" && i >= 4 && $(i - 1) == "-m" \
-                    && $(i - 2) ~ /(^|\/)python[0-9.]*$/) { cli = i; break }
-                # console script: first command token, basename roleradar
-                if (i == 2) {
-                    b = $2
-                    sub(/^.*\//, "", b)
-                    if (b == "roleradar") { cli = i; break }
+            while (i <= NF) {
+                t = $i
+                if (t == "-m") {
+                    if (i < NF && $(i + 1) == "roleradar") cli = i + 1
+                    break
                 }
+                if (t == "-c") break
+                if (t ~ /^-/) {
+                    if (t == "-W" || t == "-X" || t == "--check-hash-based-pycs") i++
+                    i++
+                    continue
+                }
+                if (basename(t) == "roleradar") cli = i
+                break
             }
             if (cli == 0) next
-            # skip global options; only --config takes a separate value
             j = cli + 1
             while (j <= NF && $j ~ /^--/) {
                 if ($j == "--config") j += 2; else j++

@@ -181,26 +181,45 @@ listener_pids() {
 }
 
 # Verified RoleRadar writer/server processes for the update quiescence gate.
-# Same token-verified argv rules as ops/scheduler.sh (never a bare substring
-# match): the CLI token (`python -m roleradar`, direct or under `uv run`, or
-# the `roleradar` console script), then global options (only --config takes a
-# value), then EXACTLY one writer subcommand. The released entry points place
-# --config before the subcommand, which the old
+# Same token-verified, executable-anchored rules as ops/scheduler.sh (Codex
+# PR #38 P1/P2): argv[0] must be a Python interpreter or the uv wrapper;
+# scanning forward from it, only interpreter options may precede
+# `-m roleradar` (or the console-script path ending in `roleradar`); after
+# global options (only --config takes a value) the subcommand must be
+# EXACTLY one writer subcommand. The released entry points place --config
+# before the subcommand, which the old
 # `pgrep -f "roleradar (ingest|…|serve)"` substring missed. The scan command
 # is injectable (ROLERADAR_PS_BIN) so tests never see real processes.
 roleradar_writer_pids() {
     "${ROLERADAR_PS_BIN:-ps}" -eo pid=,command= 2>/dev/null | awk '
+        function basename(s) { sub(/^.*\//, "", s); return s }
         {
             pid = $1
+            exe = tolower(basename($2))
+            if (exe !~ /^(python[0-9.]*|uv)$/) next
+            i = 3
+            if (exe == "uv") {
+                if ($i != "run") next
+                i++
+                while (i <= NF && $i ~ /^--/) i++
+                if (i > NF || tolower(basename($i)) !~ /^python[0-9.]*$/) next
+                i++
+            }
             cli = 0
-            for (i = 2; i <= NF; i++) {
-                if ($i == "roleradar" && i >= 4 && $(i - 1) == "-m" \
-                    && $(i - 2) ~ /(^|\/)python[0-9.]*$/) { cli = i; break }
-                if (i == 2) {
-                    b = $2
-                    sub(/^.*\//, "", b)
-                    if (b == "roleradar") { cli = i; break }
+            while (i <= NF) {
+                t = $i
+                if (t == "-m") {
+                    if (i < NF && $(i + 1) == "roleradar") cli = i + 1
+                    break
                 }
+                if (t == "-c") break
+                if (t ~ /^-/) {
+                    if (t == "-W" || t == "-X" || t == "--check-hash-based-pycs") i++
+                    i++
+                    continue
+                }
+                if (basename(t) == "roleradar") cli = i
+                break
             }
             if (cli == 0) next
             j = cli + 1
