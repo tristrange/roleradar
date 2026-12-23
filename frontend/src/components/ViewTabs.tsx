@@ -34,12 +34,12 @@ export function ViewTabs({
   onChange: (view: View) => void;
 }) {
   return (
-    <nav className="tabs" aria-label="Geographic scope">
+    <nav className="tabs cph-scopes" aria-label="Geographic scope">
       {VIEWS.map((v) => (
         <button
           key={v.id}
           type="button"
-          className={view === v.id ? "tab tab-active" : "tab"}
+          className={view === v.id ? "tab tab-active cph-scope" : "tab cph-scope"}
           title={v.hint}
           aria-pressed={view === v.id}
           onClick={() => onChange(v.id)}

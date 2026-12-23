@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { fetchJobs, fetchSummary } from "../api";
+import "../discovery/discovery.css";
 import { useFetch } from "../hooks";
 import type { ReviewFx } from "../reviewActions";
 import type {
@@ -25,7 +26,9 @@ import {
   FilterBar,
   MAX_Q_LENGTH,
   MODE_OPTIONS,
+  ORDERS,
   SENIORITY_OPTIONS,
+  type FilterDraft,
 } from "./FilterBar";
 import { JobList } from "./JobList";
 import { Pagination } from "./Pagination";
@@ -90,6 +93,39 @@ function incompatibleConstraints(
 }
 
 /**
+ * Copenhagen task 03: the committed result surface. renderResults is invoked
+ * inside this CHILD component, never directly in DiscoveryView's render:
+ * useFetch resets stale data through a render-phase state adjustment, and
+ * React discards that first pass BEFORE rendering children — so the
+ * integration seam is only ever called with the fresh visible rows of the
+ * current query, never with a cached previous query's rows.
+ */
+function ResultsSurface({
+  visibleJobs,
+  jobList,
+  renderResults,
+  total,
+  limit,
+  offset,
+  onPage,
+}: {
+  visibleJobs: Job[];
+  jobList: ReactNode;
+  renderResults?: (jobs: Job[], list: ReactNode) => ReactNode;
+  total: number;
+  limit: number;
+  offset: number;
+  onPage: (page: number) => void;
+}) {
+  return (
+    <>
+      {renderResults ? renderResults(visibleJobs, jobList) : jobList}
+      <Pagination total={total} limit={limit} offset={offset} onPage={onPage} />
+    </>
+  );
+}
+
+/**
  * M05B/M05C Browse / For You discovery screen (shared by both destinations;
  * For You only changes the URL defaults: scope Combined, order relevance).
  * Keeps the existing root + query-state model: scope, committed search, all
@@ -129,6 +165,8 @@ export function DiscoveryView({
   resultsHeadingRef,
   reviewFx,
   reviewNonce,
+  renderResults,
+  focusAction,
 }: {
   dest: "browse" | "foryou";
   view: View;
@@ -155,6 +193,21 @@ export function DiscoveryView({
   // M07A: personal review actions shared with the detail dialog and Review.
   reviewFx: ReviewFx;
   reviewNonce: number;
+  /**
+   * Copenhagen integration seam (task 03): render the result list differently
+   * (e.g. a split-workspace detail sibling) while DiscoveryView keeps owning
+   * fetchJobs, the optimistic overlay and pagination. Receives the exact
+   * visible rows of the CURRENT query (after overlay and dismissal) plus the
+   * same callback-bound JobList element; falls back to the plain list when
+   * absent. Never sees a cached previous query's rows.
+   */
+  renderResults?: (jobs: Job[], list: ReactNode) => ReactNode;
+  /**
+   * Copenhagen integration seam (task 03): an optional action rendered in the
+   * heading row beside the results heading (e.g. the Focus button). Deliberately
+   * not wired by this branch.
+   */
+  focusAction?: ReactNode;
 }) {
   // Local search-box state. The URL `q` is the source of truth: browser
   // back/forward mirrors it back into the input, and a debounced timer pushes
@@ -510,15 +563,80 @@ export function DiscoveryView({
   ];
   const activeCount = activeFilters.length;
 
+  // Copenhagen task 03: the exact visible array passed to JobList after the
+  // optimistic overlay and dismissal filtering, extracted into ONE local
+  // variable so renderResults always sees the fresh rows of the CURRENT
+  // query (useFetch drops the previous query's data while a new one loads) —
+  // never a cached previous result set.
+  const visibleJobs: Job[] = jobs.data
+    ? jobs.data.items
+        .map((item) => (overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item))
+        .filter((item) => overlay[item.id] !== "dismissed")
+    : [];
+  // The same callback-bound list that renderResults receives.
+  const jobList = (
+    <JobList
+      jobs={visibleJobs}
+      onSelect={(id) => update({ job: String(id) })}
+      onReviewAction={handleReviewAction}
+      pendingReview={reviewFx.pending}
+    />
+  );
+
+  // Copenhagen phone filter sheet: commit a whole draft in ONE URL update,
+  // applying the same coherence rules as the inline controls (an explicit
+  // Denmark eligibility choice narrows to remote mode; constraints
+  // incompatible with the geographic scope are cleared visibly). Editing the
+  // draft itself never touches the URL, so it causes no extra fetches and no
+  // false filter counts.
+  const applyFilterDraft = (draft: FilterDraft) => {
+    let nextMode = draft.mode;
+    let nextEligibility = draft.eligibility;
+    const notes: string[] = [];
+    if (nextEligibility && (view === "all" || view === "combined") && nextMode !== "remote") {
+      notes.push(
+        nextMode
+          ? `Set work mode to “Remote” (replacing “${labelOf(MODE_OPTIONS, nextMode)}”): an explicit Denmark eligibility choice narrows to remote roles with that evidence.`
+          : "Added work mode “Remote”: an explicit Denmark eligibility choice narrows to remote roles with that evidence.",
+      );
+      nextMode = "remote";
+    }
+    const inc = incompatibleConstraints(view, nextMode, nextEligibility);
+    if (inc.labels.length > 0) {
+      notes.push(
+        `Cleared for the ${VIEW_LABEL[view]} scope: ${inc.labels.join(", ")} (incompatible constraints). Compatible filters were kept.`,
+      );
+      if ("mode" in inc.updates) nextMode = "";
+      if ("eligibility" in inc.updates) nextEligibility = "";
+    }
+    if (notes.length > 0) setClearedNote(notes.join(" "));
+    resetResult({
+      source: draft.source || null,
+      mode: nextMode || null,
+      eligibility: nextEligibility || null,
+      family: draft.family || null,
+      seniority: draft.seniority || null,
+      employment: draft.employment || null,
+      age: draft.age || null,
+      inspect: draft.availability === "inspect" ? "1" : null,
+    });
+  };
+
   return (
-    <main className="content discovery-view">
-      <h2 className="section-title results-heading" tabIndex={-1} ref={resultsHeadingRef}>
-        {dest === "foryou" ? "For You" : "Browse"} — results
-      </h2>
-      {forYouNote && <p className="area-note">{forYouNote}</p>}
+    <main className="content discovery-view cph-discovery">
+      <div className="cph-head">
+        <h2
+          className="section-title results-heading cph-title"
+          tabIndex={-1}
+          ref={resultsHeadingRef}
+        >
+          {dest === "foryou" ? "For You" : "Browse"} — results
+        </h2>
+        {focusAction != null && <div className="cph-head-action">{focusAction}</div>}
+      </div>
+      {forYouNote && <p className="area-note cph-note">{forYouNote}</p>}
       {dest === "foryou" && (
-        <p className="area-note">
-          For You opens {scopeLabel} {orderLabel}.{" "}
+        <p className="area-note cph-note">
           <a
             href="#"
             onClick={(e) => {
@@ -539,10 +657,21 @@ export function DiscoveryView({
           >
             Browse the same scope newest-first
           </a>
-          .
         </p>
       )}
       <ViewTabs view={view} onChange={setView} />
+      {/* Copenhagen: the scope explanations moved from permanent panels to
+          contextual help beside the scope tabs (on demand). The ranking /
+          profile fallback (forYouNote) and the inspection status below stay
+          visible. */}
+      {(areaNote || combinedNote || remoteNote) && (
+        <details className="cph-scope-help">
+          <summary className="cph-scope-help-summary">About this scope</summary>
+          {areaNote && <p className="area-note">{areaNote}</p>}
+          {combinedNote && <p className="area-note">{combinedNote}</p>}
+          {remoteNote && <p className="area-note">{remoteNote}</p>}
+        </details>
+      )}
       <FilterBar
         dest={dest}
         view={view}
@@ -565,13 +694,13 @@ export function DiscoveryView({
         availability={availability}
         onAvailability={setAvailability}
         order={order}
-        onOrder={setOrder}
         browsePref={browsePref}
         onSetBrowsePref={onSetBrowsePref}
         onResetBrowsePref={onResetBrowsePref}
         activeCount={activeCount}
         summary={summary.data}
         onClearAll={clearAll}
+        onApplyFilters={applyFilterDraft}
       />
       <ActiveFilters filters={activeFilters} onRemove={removeFilter} onClearAll={clearAll} />
       {urlConflicts.length > 0 && (
@@ -599,20 +728,40 @@ export function DiscoveryView({
           </button>
         </p>
       )}
-      {areaNote && <p className="area-note">{areaNote}</p>}
-      {combinedNote && <p className="area-note">{combinedNote}</p>}
-      {remoteNote && <p className="area-note">{remoteNote}</p>}
-      {inspectNote && <p className="area-note">{inspectNote}</p>}
-
-      {/* One count for the active query, with a page range; never a stale
-          count while a new query loads. */}
-      {!jobs.loading && jobs.data && jobs.data.total > 0 && (
-        <p className="result-count" role="status">
-          {jobs.data.offset + 1}–
-          {Math.min(jobs.data.offset + jobs.data.items.length, jobs.data.total)} of{" "}
-          {jobs.data.total} matching {availability === "inspect" ? "retained entries" : "jobs"}
+      {inspectNote && (
+        <p className="area-note cph-inspect-note" role="status">
+          {inspectNote}
         </p>
       )}
+
+      {/* One count for the active query, with a page range; never a stale
+          count while a new query loads. Copenhagen: the count shares an
+          always-visible row with the order (sort) control. */}
+      <div className="cph-countrow">
+        {!jobs.loading && jobs.data && jobs.data.total > 0 && (
+          <p className="result-count" role="status">
+            {jobs.data.offset + 1}–
+            {Math.min(jobs.data.offset + jobs.data.items.length, jobs.data.total)} of{" "}
+            {jobs.data.total} matching {availability === "inspect" ? "retained entries" : "jobs"}
+          </p>
+        )}
+        <div className="cph-sort">
+          <span className="cph-sort-label">Order</span>
+          <select
+            className="filter-select cph-sort-select"
+            value={order}
+            onChange={(e) => setOrder(e.target.value as Order)}
+            aria-label="Order"
+            title="'Newest first' is the catalog order (newest vacancy first). 'Relevance' orders the matching vacancies by a deterministic read-time relevance ranking (computed before pagination, never saved, no provider requests); For You requests it by default. In Browse, an explicit choice is kept in this link and overrides any saved Browse default."
+          >
+            {ORDERS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
       {jobs.loading && <Loading label="Loading vacancies…" />}
       {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
       {!jobs.loading && !jobs.error && jobs.data && jobs.data.items.length === 0 && (
@@ -632,24 +781,15 @@ export function DiscoveryView({
         </p>
       )}
       {!jobs.loading && !jobs.error && jobs.data && jobs.data.items.length > 0 && (
-        <>
-          <JobList
-            jobs={jobs.data.items
-              .map((item) =>
-                overlay[item.id] ? { ...item, personal_state: overlay[item.id] } : item,
-              )
-              .filter((item) => overlay[item.id] !== "dismissed")}
-            onSelect={(id) => update({ job: String(id) })}
-            onReviewAction={handleReviewAction}
-            pendingReview={reviewFx.pending}
-          />
-          <Pagination
-            total={jobs.data.total}
-            limit={jobs.data.limit}
-            offset={jobs.data.offset}
-            onPage={setPage}
-          />
-        </>
+        <ResultsSurface
+          visibleJobs={visibleJobs}
+          jobList={jobList}
+          renderResults={renderResults}
+          total={jobs.data.total}
+          limit={jobs.data.limit}
+          offset={jobs.data.offset}
+          onPage={setPage}
+        />
       )}
     </main>
   );
