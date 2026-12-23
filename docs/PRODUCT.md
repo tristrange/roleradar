@@ -12,9 +12,9 @@ RoleRadar helps one person find roles worth applying for and check which sources
 
 ## What the user can do
 
-The first milestone lets the owner fetch a small current sample, read source and job metadata, and open the provider's listing. The job discovery milestone adds local, remote, and combined views with explicit eligibility and freshness. A vacancy in both views appears once in the combined feed.
+The owner browses a discovery dashboard with local, remote, and combined views, explicit eligibility and freshness labels, evidence-based filters, and deterministic relevance ranking. A vacancy in both local and remote views appears once in the combined feed. Personal review actions (save, dismiss, restore, undo) track decisions on retained vacancies. Bounded live lookup and search supplement the retained catalog with transient, memory-only results. Source health and operational metrics are visible in the Operations destination.
 
-Later, the owner can save and dismiss vacancies, track applications, and compare the requirements with an editable experience profile. Ranking explains both the matches and the evidence gaps. Source performance and market summaries show their date range, coverage, and denominators.
+Future slices (see [Roadmap](ROADMAP.md)): application tracking, interviews, deadlines, notes, outcomes, skill-gap analysis, and market trends.
 
 ## Public code and private data
 
@@ -24,7 +24,7 @@ Plan a public portfolio demo with synthetic vacancies, profile data, and applica
 
 ## Open operational decisions
 
-| Decision | Working assumption | When the answer matters |
+| Decision | Current state | When the answer matters |
 | --- | --- | --- |
-| Background operation | Run on the user's Mac when it is awake. Start with explicit runs. | If missed runs while the Mac sleeps make the feed stale, review the measured freshness window and resume one eligible pass per source after wake. Hosting and recurring cost need a separate decision. |
-| Profile privacy | Keep the CV and application history local. Use an edited, structured profile first. | Before any hosted inference or external profile storage. |
+| Background operation | Owner-controlled launchd scheduler (M09A.2, merged); activation and seven-day evaluation remain explicit owner gates. | If missed runs while the Mac sleeps make the feed stale, review the measured freshness window. Hosting and recurring cost need a separate decision. |
+| Profile privacy | Ranking profile stays local and git-ignored. CV and application history stay local. | Before any hosted inference or external profile storage. |

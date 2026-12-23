@@ -7,7 +7,8 @@ RoleRadar is a single-user job search tool for Copenhagen-area roles and remote 
 1. Read the assigned brief in [docs/milestones](docs/milestones/) and the [architecture](docs/ARCHITECTURE.md). Use the [roadmap](docs/ROADMAP.md) for status and dependencies.
 2. Before changing acquisition, read the matching entry in the [source register](docs/SOURCES.md). Verify the intended use and record new evidence there. Use synthetic fixtures in the repository.
 3. Before changing identity, lifecycle, persistence, or access boundaries, read the relevant decision in [docs/decisions](docs/decisions/). Record a superseding decision when the contract changes.
-4. Work on a focused branch, preserve existing checkout changes, and use the checks in the milestone brief. Update the [development guide](docs/DEVELOPMENT.md) when commands change.
+4. Work on a focused branch, preserve existing checkout changes, and use the checks in the milestone brief.
+5. When behavior changes, update the owning docs: [README](README.md), [PRODUCT](docs/PRODUCT.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [DEVELOPMENT](docs/DEVELOPMENT.md), [PRIVATE-HOSTING](docs/PRIVATE-HOSTING.md), [ROADMAP](docs/ROADMAP.md) as applicable.
 
 ## Responsibility
 

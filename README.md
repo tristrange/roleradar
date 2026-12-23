@@ -1,20 +1,49 @@
 # RoleRadar
 
-RoleRadar is a personal job intelligence platform for finding software, AI, machine learning, and data engineering vacancies around Copenhagen or available remotely from Denmark. It brings listings together, preserves where they came from, and will help surface roles suited to someone with limited professional experience.
+RoleRadar is a personal job intelligence platform for finding software, AI, machine learning, and data engineering roles around Copenhagen or available remotely from Denmark. It aggregates listings from multiple providers, preserves provenance and source attribution, and helps surface roles suited to an early-career candidate.
 
-The code is public. The job-search instance and its live data are private. The planned portfolio demo uses synthetic data. [Product and data boundaries](docs/PRODUCT.md#public-code-and-private-data).
+**The code is public. The job-search instance and its live data are private.** A portfolio demo with synthetic data is planned. See [Product and data boundaries](docs/PRODUCT.md#public-code-and-private-data).
 
-The first implementation milestone (ingest and inspect) is implemented: a local PostgreSQL database, an ingestion CLI, and a read-only inspection API. Quick start from the repository root: `uv sync --locked`, `docker compose up -d db`, `uv run alembic upgrade head`, then `uv run python -m roleradar serve` (the API at `http://127.0.0.1:8000`). See [development](docs/DEVELOPMENT.md) for the full workflow.
+## What it does today
 
-| Start here | Use it to |
+- **Discovery dashboard** — Browse, For You, Live search, and Operations destinations with local/remote/combined views, evidence-based filters (role family, seniority, employment type, discovery age), and deterministic relevance ranking ([M05](docs/milestones/05-discovery-dashboard.md), [M06A](docs/milestones/06a-initial-personalized-ranking.md)).
+- **Personal vacancy review** — Save, dismiss, restore, and 10-minute Undo on retained vacancies, with conflict visibility across identity changes ([M07A](docs/milestones/07a-personal-vacancy-review.md), [ADR 0008](docs/decisions/0008-personal-vacancy-decisions.md)).
+- **Bounded live lookup** — On-demand employer board lookup (Lever) and Careers Denmark keyword search, transient and memory-only, with durable rate-limit embargoes ([M04E](docs/milestones/04e-lever-live-lookup.md), [M04F](docs/milestones/04f-careers-denmark-live-search.md)).
+- **Scheduled ingestion** — Multi-source acquisition with per-source cadence, request-ledgers, scope rotation, retention enforcement, and operational reporting ([M02D](docs/milestones/02d-operational-ingestion-report-2026-12-03.md), [M03C](docs/milestones/03c-operational-closeout-report-2026-12-03.md)).
+- **Private self-hosting** — Opt-in HTTPS access via Tailscale Serve, iPhone PWA, launchd-managed operation, encrypted backups ([M09](docs/decisions/0009-private-mac-deployment.md), [owner guide](docs/PRIVATE-HOSTING.md)).
+
+## Engineering choices
+
+| Choice | Why |
 | --- | --- |
-| [First implementation milestone](docs/milestones/01-ingest-and-inspect.md) | Build and verify the first working slice. |
-| [Second implementation milestone](docs/milestones/02-expand-acquisition.md) | Expand sources in batches M02A–M02D, schedule ingestion, and browse the catalog. |
-| [Product](docs/PRODUCT.md) | Understand the job search, feed behavior, and owner decisions. |
-| [Architecture](docs/ARCHITECTURE.md) | See how providers, vacancy identity, storage, and read clients fit together. |
-| [Source register](docs/SOURCES.md) | Check live probe results, provider terms, and the acquisition queue. |
-| [Roadmap](docs/ROADMAP.md) | See milestone order, dependencies, and exit criteria. |
-| [Development](docs/DEVELOPMENT.md) | Follow the local development and review workflow. |
-| [Agent instructions](AGENTS.md) | Find the context and rules for a milestone. |
+| Python 3.13 + FastAPI + PostgreSQL 17 | Single modular monolith; one writer path; loopback-only by default ([ADR 0001](docs/decisions/0001-local-modular-monolith.md)) |
+| React 19 + TypeScript + Vite frontend | Served from the same origin as the API; no separate backend |
+| Deterministic identity matching | No fuzzy/LLM matching; posting-level evidence only ([ADR 0004](docs/decisions/0004-reconcilable-identity-and-removal.md), [ADR 0006](docs/decisions/0006-employer-board-identity.md)) |
+| Evidence-based availability | Closure requires explicit provider signals, never absence ([ADR 0005](docs/decisions/0005-availability-evidence.md)) |
+| Source adoption gates | Per-source, per-mode approval with documented terms ([ADR 0007](docs/decisions/0007-source-use-by-acquisition-mode.md), [register](docs/SOURCES.md)) |
+| Owner-controlled activation | Private deployment, scheduler, and backups are all explicit opt-in ([ADR 0009](docs/decisions/0009-private-mac-deployment.md)) |
 
-Architecture decisions live in [docs/decisions](docs/decisions/).
+## Get started
+
+```sh
+uv sync --locked
+docker compose up -d db
+uv run alembic upgrade head
+uv run python -m roleradar serve
+# API + dashboard at http://127.0.0.1:8000
+```
+
+See [Development](docs/DEVELOPMENT.md) for the full workflow, [Architecture](docs/ARCHITECTURE.md) for system design, and [Roadmap](docs/ROADMAP.md) for milestone status.
+
+## Documentation
+
+| Guide | Purpose |
+| --- | --- |
+| [Product](docs/PRODUCT.md) | Job search scope, user capabilities, data boundaries |
+| [Architecture](docs/ARCHITECTURE.md) | Modules, identity, availability, acquisition modes, operation |
+| [Development](docs/DEVELOPMENT.md) | Local setup, CLI reference, API surface, testing |
+| [Private hosting](docs/PRIVATE-HOSTING.md) | Mac + iPhone deployment, tailnet policy, backup/restore |
+| [Roadmap](docs/ROADMAP.md) | Milestone status, dependencies, exit criteria |
+| [Source register](docs/SOURCES.md) | Provider terms, adoption states, live probe evidence |
+| [Decisions](docs/decisions/) | Architecture decision records (ADR 0001–0009) |
+| [Agent instructions](AGENTS.md) | Working agreements and data invariants |

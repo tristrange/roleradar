@@ -1,16 +1,33 @@
 # Architecture
 
-RoleRadar runs as one Python application and one PostgreSQL database. The ingestion CLI writes job data. A local FastAPI service reads the same database. Both entry points use the same domain types and application services. [ADR 0001](decisions/0001-local-modular-monolith.md) records the stack decision.
+RoleRadar runs as one Python application and one PostgreSQL database. The ingestion CLI and scheduler write job data. A FastAPI service serves the discovery dashboard, review actions, live lookup, and operational endpoints from the same database. An optional private HTTPS origin (Tailscale Serve) exposes the same app to the owner's devices. All entry points share domain types and application services. [ADR 0001](decisions/0001-local-modular-monolith.md) records the stack decision; [ADR 0009](decisions/0009-private-mac-deployment.md) records the private deployment.
 
 ```mermaid
-flowchart LR
-    CLI[Ingestion CLI] --> Runner[Ingestion service]
-    Runner --> Provider[Provider adapters]
-    Provider --> Sources[HTTP APIs, feeds, MCP, ATS]
-    Runner --> Catalog[Vacancy catalog]
-    Catalog --> DB[(PostgreSQL)]
-    API[Read API] --> Catalog
-    Inspector[API client or future dashboard] --> API
+flowchart TB
+    subgraph Writers
+        CLI[Ingestion CLI] --> Runner[Ingestion service]
+        SCHED[Scheduler<br/>launchd / in-process] --> Runner
+        Runner --> Provider[Provider adapters]
+        Provider --> Sources[HTTP APIs, feeds, MCP, ATS]
+        Runner --> Catalog[Vacancy catalog]
+        LIVE[Live lookup<br/>mode C] --> LiveSvc[Live service<br/>in-memory only]
+        LiveSvc --> Provider
+    end
+
+    subgraph Storage
+        Catalog --> DB[(PostgreSQL)]
+        Ledger[(Request ledger<br/>embargoes)] --> DB
+    end
+
+    subgraph Reads
+        API[FastAPI service] --> Catalog
+        API --> Review[Review actions<br/>save/dismiss/undo]
+        API --> LiveAPI[Live endpoints<br/>no-store, transient]
+        LiveAPI --> LiveSvc
+        Dash[React dashboard<br/>Browse / For You / Live / Ops / Review] --> API
+        Private[Private HTTPS origin<br/>Tailscale Serve] --> API
+        Phone[iPhone PWA] --> Private
+    end
 ```
 
 ## Module ownership
@@ -18,22 +35,14 @@ flowchart LR
 | Module | Owns |
 | --- | --- |
 | Providers | External requests and protocol sessions, response validation, mapping into observations, and provider-specific URLs, pagination, and rate constraints. |
-| Ingestion | Runs, budgets, retry policy, failure reporting, and the order in which pages are committed. |
-| Vacancy catalog | Shared normalization rules, occurrence identity, canonical vacancy membership, field provenance, lifecycle evidence, and read projections. |
-| Persistence | PostgreSQL mapping, migrations, constraints, and transaction boundaries. Catalog writes use one path. |
-| Entry points | Local CLI and HTTP schemas, configuration and dependency wiring. The local scheduler invokes the same ingestion path. |
+| Ingestion | Runs, budgets, retry policy, failure reporting, page commit order, request ledger, embargoes, and the scheduler loop. |
+| Vacancy catalog | Shared normalization, occurrence identity, canonical vacancy membership, field provenance, lifecycle/availability evidence, retention, ranking, and read projections. |
+| Live service | Bounded mode-C lookups (board + search): allowlist validation, transport caps, in-memory projection, accounting. No persistence of provider content. |
+| Review | Personal save/dismiss/restore decisions, undo receipts, conflict handling ([ADR 0008](decisions/0008-personal-vacancy-decisions.md)). |
+| Persistence | PostgreSQL mapping, migrations, constraints, and transaction boundaries. Catalog writes use one path under the writer lock. |
+| Entry points | CLI, FastAPI HTTP schemas, frontend static serving, private deployment boundary, configuration and dependency wiring. |
 
 Keep modules in one package. An adapter receives a configured source and fetches one page at a time. The ingestion service owns paging and hands each validated page to the catalog. Keep HTTP, MCP, Pydantic response models, and database entities on their respective sides of the contract.
-
-```python
-# Contract sketch for milestone 01. The names are illustrative.
-report = ingest(source_key="freehire", scope=copenhagen_sample, max_pages=2)
-jobs = list_jobs(source_key="freehire", limit=20)
-
-
-class Provider(Protocol):
-    def fetch_page(self, scope: SearchScope, position: PagePosition | None) -> ObservationPage: ...
-```
 
 An `ObservationPage` contains observations, a continuation position, and counts for rejected rows. The runner passes the position through as supplied by the adapter. A provider can report retryable transport, throttling, permanent request, or invalid response failures. Keep source policy and fetch scope in configuration. Add snapshot coverage declarations and durable incrementality when a source can prove their semantics. A pagination position for a changing search is scoped to one run.
 
@@ -90,7 +99,7 @@ M06A starts on the existing qualifying discovery projection while source expansi
 
 ## Source acquisition modes
 
-[ADR 0007](decisions/0007-source-use-by-acquisition-mode.md) proposes independent use gates for the existing persistent catalog, a policy-bounded metadata cache, and explicit live lookup. A live API action reuses provider parsing and request accounting, with an in-memory projection beside catalog discovery. Its results have no catalog identity or lifecycle authority. A future approved temporary cache would require a durable retention deadline separate from provider expiry, read suppression and ADR 0004 cleanup. The scheduler continues to use only persistently enabled sources. [M04E pilot](milestones/04e-lever-live-lookup.md)
+[ADR 0007](decisions/0007-source-use-by-acquisition-mode.md) defines independent use gates for the persistent catalog, a policy-bounded metadata cache, and explicit live lookup (mode C). Mode C is implemented (M04E, M04F): a live API action reuses provider parsing and request accounting, with an in-memory projection beside catalog discovery. Its results have no catalog identity or lifecycle authority and are never persisted. A future approved temporary cache would require a durable retention deadline separate from provider expiry, read suppression and ADR 0004 cleanup. The scheduler uses only persistently enabled sources.
 
 **M04E implemented (mode C, `feat/m04e-lever-live-lookup`):** the live lookup is a dedicated reviewed allowlist (`[live_lookup].allow`, validated at config load and distinct from per-source `enabled`, which still gates ingest/scheduler) served on the loopback API as `GET /live/boards` (server-resolved list) and `POST /live/lookup` (one source key per click, never a URL). One bounded list page per click (≤100 rows, 3 MB decoded cap, no terminal request/retry/detail fetch) under a hard 10 s dispatch cap, through the same writer lock and persistent request-ledger pacing as ingestion (shared `lever-postings-api` group across boards and invocations; cooldown/busy answer with zero dispatch; each dispatched attempt is charged once including failures; a ledger failure is a closed gate). Responses are `Cache-Control: no-store` and normalized in memory only (`roleradar/live/service.py`); only validated typed original HTTPS posting/apply links are offered, errors are sanitized kinds, and a loopback-origin guard applies to the user-triggered outbound action. Only allowlisted `provider_requests` accounting persists — no catalog rows, run records, identity evidence, caches or content-bearing logs. The frontend keeps results in component state (cleared on navigation/reload/clear/superseding lookup, 15-minute UI lifetime) in a separately labelled transient area beside the saved catalog.
 
@@ -98,7 +107,7 @@ M06A starts on the existing qualifying discovery projection while source expansi
 
 ## Operation
 
-[ADR 0009](decisions/0009-private-mac-deployment.md) proposes an opt-in private HTTPS origin on the owner's Mac for M09. The API and database listeners stay on loopback. The existing local workflow and operation described below apply until the owner activates the private deployment.
+[ADR 0009](decisions/0009-private-mac-deployment.md) defines an opt-in private HTTPS origin on the owner's Mac (M09, merged through PR #35). The API and database listeners stay on loopback; Tailscale Serve maps the private origin to loopback. The local workflow applies by default; private activation is an explicit owner action. See [PRIVATE-HOSTING.md](PRIVATE-HOSTING.md) for the owner procedure.
 
 Log run and source identifiers, elapsed time, retries, counts, and sanitized failures. Keep the application and database on loopback. Treat provider links and content as untrusted. Keep browser-facing descriptions as plain text initially. Fetch only configured, reviewed provider API origins, and validate pagination and redirect targets before following them. Use source-specific display, retention, and outbound link rules at ingestion and reading boundaries.
 
