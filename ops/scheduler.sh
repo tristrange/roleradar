@@ -51,7 +51,9 @@
 # ROLERADAR_AGENT_DIR, ROLERADAR_STATE_DIR, ROLERADAR_LOG_DIR, ROLERADAR_CONFIG,
 # ROLERADAR_SCHEDULER_APPROVAL (default $ROLERADAR_STATE_DIR/scheduler-approval.json),
 # ROLERADAR_UV_BIN (absolute uv; default: well-known Apple Silicon Homebrew
-# locations, then PATH — launchd jobs do not inherit the interactive PATH).
+# locations, then PATH — launchd jobs do not inherit the interactive PATH),
+# ROLERADAR_PS_BIN (process scan command for scheduler detection; default ps —
+# tests point it at a stub so they never see or signal real processes).
 # Logs: ~/Library/Logs/roleradar/scheduler.log (persistent, unbuffered).
 
 set -euo pipefail
@@ -93,8 +95,67 @@ if [ -z "$UV_BIN" ]; then
     exit 1
 fi
 
+# Process scan command for the detection below (injectable for tests, so they
+# never see or signal real processes — e.g. a production scheduler running on
+# the owner's Mac). Defaults to the system `ps`.
+PS_BIN="${ROLERADAR_PS_BIN:-ps}"
+
 scheduler_pids() {
-    pgrep -f "roleradar schedule" 2>/dev/null || true
+    # Actual process ownership, verified per process — never a substring
+    # search over every field. A process counts only when ALL hold:
+    #   1. its EXECUTABLE (argv[0]) is a Python interpreter or the uv
+    #      wrapper — an unrelated process whose command line merely
+    #      contains the tokens (e.g. `bash -c '… # python -m roleradar
+    #      … schedule'`) is rejected (Codex PR #38 P1);
+    #   2. scanning forward from the executable, only interpreter options
+    #      appear before `-m roleradar` (options like `-u` may sit between
+    #      the executable and `-m`; `-c` means no module run) — or the next
+    #      token is the console-script path ending in `roleradar` (the
+    #      shebang execs the interpreter, so it appears as
+    #      `python <script-path>`);
+    #   3. after global options (only --config takes a value), the
+    #      subcommand is exactly `schedule` (so `schedule-approval` and
+    #      other subcommands never match).
+    # The released `--config <path> schedule` argv form is detected; the
+    # old `pgrep -f "roleradar schedule"` substring missed it.
+    "$PS_BIN" -eo pid=,command= 2>/dev/null | awk '
+        function basename(s) { sub(/^.*\//, "", s); return s }
+        {
+            pid = $1
+            exe = tolower(basename($2))
+            if (exe !~ /^(python[0-9.]*|uv)$/) next
+            i = 3
+            if (exe == "uv") {
+                # known wrapper positions: uv run [uv options] python …
+                if ($i != "run") next
+                i++
+                while (i <= NF && $i ~ /^--/) i++
+                if (i > NF || tolower(basename($i)) !~ /^python[0-9.]*$/) next
+                i++
+            }
+            cli = 0
+            while (i <= NF) {
+                t = $i
+                if (t == "-m") {
+                    if (i < NF && $(i + 1) == "roleradar") cli = i + 1
+                    break
+                }
+                if (t == "-c") break
+                if (t ~ /^-/) {
+                    if (t == "-W" || t == "-X" || t == "--check-hash-based-pycs") i++
+                    i++
+                    continue
+                }
+                if (basename(t) == "roleradar") cli = i
+                break
+            }
+            if (cli == 0) next
+            j = cli + 1
+            while (j <= NF && $j ~ /^--/) {
+                if ($j == "--config") j += 2; else j++
+            }
+            if (j <= NF && $j == "schedule") print pid
+        }'
 }
 
 job_loaded() {
@@ -213,8 +274,12 @@ cmd_stop() {
     local pids
     pids="$(scheduler_pids)"
     if [ -n "$pids" ] && ! job_loaded; then
-        # Not launchd-managed (e.g. started manually): SIGTERM directly.
-        pkill -TERM -f "roleradar schedule" 2>/dev/null || true
+        # Not launchd-managed (e.g. started manually, or a child that
+        # outlived its job): SIGTERM the VERIFIED scheduler processes only —
+        # never a pattern that can miss the --config argv form or hit an
+        # unrelated process.
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
     fi
     local i
     for i in $(seq 1 10); do
