@@ -624,6 +624,22 @@ export function DiscoveryView({
     detailState,
     resultsHeadingRef,
     onInspect: inspectDetail,
+    onSessionEnd: (lastId, reason) => {
+      if (reason !== "ordinary" || lastId === null) return;
+      if (phone) {
+        // Mobile: return to the list with the last visible role in view,
+        // without opening a detail. The hook already restored the window
+        // scroll position; ensure the specific card is visible.
+        requestAnimationFrame(() => {
+          document
+            .getElementById(`job-row-${lastId}`)
+            ?.scrollIntoView({ block: "nearest" });
+        });
+      }
+      // Desktop: the resume mechanism in useDiscoveryFocus preserves the
+      // last visible ID across exit/re-enter. The URL and history are
+      // deliberately left untouched (no per-step or exit history entries).
+    },
   });
 
   const explicitDetail = (presentation: "pane" | "modal") => {

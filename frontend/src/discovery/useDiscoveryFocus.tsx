@@ -22,6 +22,14 @@ export interface DiscoveryFocusOptions {
   detailState?: FetchState<Job | null>;
   resultsHeadingRef: RefObject<HTMLHeadingElement | null>;
   onInspect: () => void;
+  /**
+   * Called when a Focus session ends. `reason` distinguishes an ordinary
+   * user exit (Exit button, Escape, Return to results) from forced exits
+   * (navigation, lifecycle, row removal). The integrator uses this to
+   * synchronise the desktop selection and scroll the mobile list to the
+   * last visible role without opening a detail.
+   */
+  onSessionEnd?: (lastId: number | null, reason: FocusExitReason) => void;
 }
 
 export interface DiscoveryFocusController {
@@ -31,9 +39,22 @@ export interface DiscoveryFocusController {
   notice: ReactNode;
 }
 
+/** Why a Focus session ended. Only "ordinary" exits preserve resume state. */
+export type FocusExitReason = "ordinary" | "navigation" | "lifecycle" | "removal";
+
 interface PendingAdvance {
   nonce: number;
   fromId: number;
+  /** Focus session counter at write-confirmation time. */
+  session: number;
+  /** Visible-row key at write-confirmation time. */
+  rowKey: string;
+}
+
+interface ResumeState {
+  id: number;
+  windowScrollY: number;
+  rowKey: string;
 }
 
 function sameIds(a: number[], b: number[]): boolean {
@@ -45,6 +66,19 @@ function sameIds(a: number[], b: number[]): boolean {
  * while a read is in flight; provider content is always taken from the
  * current fresh projection. The owner lives above ResultsSurface so a loading
  * render cannot unmount the dialog or restore focus to a stale row.
+ *
+ * Correctness invariants (pre-PR correction pass):
+ * - Pending writes and post-refresh advancement are scoped to a Focus
+ *   session (monotonic counter) AND the visible-row key. A stale async
+ *   continuation from a previous session or query can never repopulate
+ *   advanceRef or change navigation.
+ * - Save controls and handlers are guarded on the DISPLAYED body evidence:
+ *   fresh (not loading), actionable (no error), matching (id === currentId).
+ *   Error-only content (e.g. a 409 not_in_discovery_feed detail) can never
+ *   enable or fire a save.
+ * - Ordinary exits preserve the last visible ID and window scroll position
+ *   for resume on re-entry, scoped to the same visible-row key. Navigation,
+ *   lifecycle and removal exits clear the resume state.
  */
 export function useDiscoveryFocus({
   enabled,
@@ -60,6 +94,7 @@ export function useDiscoveryFocus({
   detailState,
   resultsHeadingRef,
   onInspect,
+  onSessionEnd,
 }: DiscoveryFocusOptions): DiscoveryFocusController {
   const [open, setOpen] = useState(false);
   const [ids, setIds] = useState<number[]>([]);
@@ -71,6 +106,19 @@ export function useDiscoveryFocus({
   const scrollRef = useRef(0);
   const mountedRef = useRef(true);
   const previousNavRef = useRef(navNonce);
+  // Monotonic session counter: incremented on every enter and exit. Async
+  // continuations capture the session at start and verify it before touching
+  // navigation state, so an obsolete completion cannot affect a new session.
+  const sessionRef = useRef(0);
+  // Resume state saved on ordinary exit; consumed on the next enter when the
+  // visible-row key still matches. Cleared on navigation/lifecycle/removal.
+  const resumeRef = useRef<ResumeState | null>(null);
+  // Refs for values that change frequently, so `exit` keeps a stable identity
+  // (it appears in effect dependency arrays).
+  const currentIdRef = useRef(currentId);
+  currentIdRef.current = currentId;
+  const onSessionEndRef = useRef(onSessionEnd);
+  onSessionEndRef.current = onSessionEnd;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,6 +129,8 @@ export function useDiscoveryFocus({
 
   const fresh = !loading && error === null;
   const rowKey = visibleJobs.map((job) => job.id).join(",");
+  const rowKeyRef = useRef(rowKey);
+  rowKeyRef.current = rowKey;
   const currentJob = fresh
     ? visibleJobs.find((job) => job.id === currentId) ?? null
     : null;
@@ -91,37 +141,73 @@ export function useDiscoveryFocus({
   const bodyError = error ?? (useExplicitDetail ? detailState.error : null);
   const bodyReload = useExplicitDetail ? detailState.reload : reload;
 
+  /**
+   * The DISPLAYED, actionable job: non-null only when the body is fresh (not
+   * loading), has no error, and the displayed job matches the current Focus
+   * position. Save controls and handlers guard on this — never on the raw
+   * list row — so error-only or stale content cannot enable a write.
+   */
+  const displayedJob: Job | null =
+    !bodyLoading && bodyError === null && bodyJob !== null && bodyJob.id === currentId
+      ? bodyJob
+      : null;
+
   const releaseRequest = useCallback(() => {
     if (mountedRef.current) setRequestReset((value) => value + 1);
   }, []);
 
-  const exit = useCallback(() => {
-    advanceRef.current = null;
-    if (!mountedRef.current) return;
-    setOpen(false);
-    setPending(false);
-    setIds([]);
-    setCurrentId(null);
-    const top = scrollRef.current;
-    requestAnimationFrame(() => {
-      try {
-        window.scrollTo(0, top);
-      } catch {
-        // jsdom and a few embedded WebViews do not implement scrolling.
+  const exit = useCallback(
+    (reason: FocusExitReason = "ordinary") => {
+      sessionRef.current += 1;
+      advanceRef.current = null;
+      const cid = currentIdRef.current;
+      if (reason === "ordinary" && cid !== null) {
+        resumeRef.current = {
+          id: cid,
+          windowScrollY: scrollRef.current,
+          rowKey: rowKeyRef.current,
+        };
+      } else {
+        resumeRef.current = null;
       }
-      if (document.activeElement === document.body) resultsHeadingRef.current?.focus();
-    });
-  }, [resultsHeadingRef]);
+      onSessionEndRef.current?.(cid, reason);
+      if (!mountedRef.current) return;
+      setOpen(false);
+      setPending(false);
+      setIds([]);
+      setCurrentId(null);
+      const top = scrollRef.current;
+      requestAnimationFrame(() => {
+        try {
+          window.scrollTo(0, top);
+        } catch {
+          // jsdom and a few embedded WebViews do not implement scrolling.
+        }
+        if (document.activeElement === document.body) resultsHeadingRef.current?.focus();
+      });
+    },
+    [resultsHeadingRef],
+  );
 
   const enter = useCallback(() => {
     if (!enabled || !fresh || visibleJobs.length === 0 || reviewFx.pending || pending) return;
+    sessionRef.current += 1;
+    const nextIds = visibleJobs.map((job) => job.id);
+    const nextRowKey = nextIds.join(",");
+    // Resume the last visible role when the result set is unchanged since the
+    // ordinary exit that saved it; otherwise fall back to the current
+    // selection or the first row.
+    const resume = resumeRef.current;
+    resumeRef.current = null;
     const chosen =
-      selectedId !== null && visibleJobs.some((job) => job.id === selectedId)
-        ? selectedId
-        : visibleJobs[0].id;
+      resume !== null && resume.rowKey === nextRowKey && nextIds.includes(resume.id)
+        ? resume.id
+        : selectedId !== null && nextIds.includes(selectedId)
+          ? selectedId
+          : nextIds[0];
     scrollRef.current = window.scrollY;
     setNotice(null);
-    setIds(visibleJobs.map((job) => job.id));
+    setIds(nextIds);
     setCurrentId(chosen);
     setOpen(true);
   }, [enabled, fresh, visibleJobs, selectedId, reviewFx.pending, pending]);
@@ -150,11 +236,15 @@ export function useDiscoveryFocus({
   );
 
   const saveNext = useCallback(async () => {
-    const job = fresh ? visibleJobs.find((item) => item.id === currentId) ?? null : null;
+    const session = sessionRef.current;
+    const capturedRowKey = rowKeyRef.current;
+    // Guard on the DISPLAYED evidence: fresh, actionable, matching. An
+    // error-only body (e.g. 409 not_in_discovery_feed) or a loading/stale
+    // body can never fire a write.
+    const job = displayedJob;
     if (
       !open ||
       !job ||
-      !fresh ||
       pending ||
       reviewFx.pending ||
       advanceRef.current !== null
@@ -189,6 +279,14 @@ export function useDiscoveryFocus({
         { label: job.title ?? `vacancy #${job.id}` },
       );
       if (!mountedRef.current) return;
+      // Session guard: if Focus was exited or re-entered while the write was
+      // in flight, this continuation is obsolete. The server write stands
+      // (and Undo remains available through reviewFx), but it must not change
+      // navigation in the current session.
+      if (sessionRef.current !== session) {
+        if (mountedRef.current) setPending(false);
+        return;
+      }
       if (result === null) {
         advanceRef.current = null;
         setPending(false);
@@ -197,18 +295,17 @@ export function useDiscoveryFocus({
       }
       // The write is confirmed, but advancement is deliberately deferred until
       // the authoritative list/detail refresh has settled and reconciled IDs.
-      advanceRef.current = { nonce, fromId };
+      advanceRef.current = { nonce, fromId, session, rowKey: capturedRowKey };
     } catch {
       if (!mountedRef.current) return;
+      if (sessionRef.current !== session) return;
       advanceRef.current = null;
       setPending(false);
       releaseRequest();
     }
   }, [
     open,
-    fresh,
-    visibleJobs,
-    currentId,
+    displayedJob,
     pending,
     reviewFx,
     reviewNonce,
@@ -217,21 +314,24 @@ export function useDiscoveryFocus({
   ]);
 
   // Browser Back/Forward and destination/availability changes leave Focus
-  // without adding history entries for each role. Shell's PWA concealment
-  // also unmounts this owner; pagehide covers direct App embeddings as well.
+  // without adding history entries for each role. They also clear any saved
+  // resume state: a navigation is a real context change. Shell's PWA
+  // concealment also unmounts this owner; pagehide covers direct App
+  // embeddings as well.
   useEffect(() => {
     if (previousNavRef.current === navNonce) return;
     previousNavRef.current = navNonce;
-    if (open) exit();
+    resumeRef.current = null;
+    if (open) exit("navigation");
   }, [navNonce, open, exit]);
 
   useEffect(() => {
-    if (open && !enabled) exit();
+    if (open && !enabled) exit("navigation");
   }, [open, enabled, exit]);
 
   useEffect(() => {
     if (!open) return;
-    const invalidate = () => exit();
+    const invalidate = () => exit("lifecycle");
     window.addEventListener("pagehide", invalidate);
     return () => window.removeEventListener("pagehide", invalidate);
   }, [open, exit]);
@@ -250,17 +350,24 @@ export function useDiscoveryFocus({
       advanceRef.current === null
     ) {
       setNotice("This vacancy is no longer on the current page. Returned to results.");
-      exit();
+      exit("removal");
     }
   }, [open, loading, error, rowKey, currentId, exit, visibleJobs]);
 
   // Advance exactly once, and only after the confirmed write's refetch has
-  // settled with the same row in a saved state. A missing/conflicting/stale
-  // row never advances. requestReset releases FocusMode's duplicate-request
-  // latch even when none of its other controlled props changed.
+  // settled with the same row in a saved state. The advance is scoped to the
+  // session and visible-row key captured at write-confirmation time: a stale
+  // completion from an earlier session or query never advances. A
+  // missing/conflicting/stale row never advances. requestReset releases
+  // FocusMode's duplicate-request latch even when none of its other
+  // controlled props changed.
   useEffect(() => {
     const advance = advanceRef.current;
     if (!open || advance === null || loading || reviewFx.pending) return;
+    if (advance.session !== sessionRef.current || advance.rowKey !== rowKey) {
+      advanceRef.current = null;
+      return;
+    }
     if (reviewNonce <= advance.nonce) return;
     const finish = () => {
       advanceRef.current = null;
@@ -277,7 +384,7 @@ export function useDiscoveryFocus({
       finish();
       if (!current) {
         setNotice("The saved vacancy is no longer on this page. Returned to results.");
-        exit();
+        exit("removal");
       }
       return;
     }
@@ -300,12 +407,12 @@ export function useDiscoveryFocus({
   ]);
 
   const index = currentId === null ? 0 : Math.max(0, ids.indexOf(currentId));
-  const saved = currentJob?.personal_state === "saved";
+  const saved = displayedJob?.personal_state === "saved";
   const canSave = Boolean(
-    currentJob?.action_basis &&
-      currentJob.personal_state !== "saved" &&
-      currentJob.personal_state !== "conflict" &&
-      currentJob.personal_state !== "dismissed",
+    displayedJob?.action_basis &&
+      displayedJob.personal_state !== "saved" &&
+      displayedJob.personal_state !== "conflict" &&
+      displayedJob.personal_state !== "dismissed",
   );
   const busy = pending || reviewFx.pending || loading || (useExplicitDetail && detailState.loading);
 
@@ -332,7 +439,7 @@ export function useDiscoveryFocus({
         saved={saved}
         canSave={canSave}
         onMove={move}
-        onExit={exit}
+        onExit={() => exit("ordinary")}
         onSaveNext={() => void saveNext()}
         requestReset={requestReset}
         feedback={
@@ -350,7 +457,7 @@ export function useDiscoveryFocus({
             loading: bodyLoading,
             reload: bodyReload,
           }}
-          onClose={exit}
+          onClose={() => exit("ordinary")}
           onInspect={onInspect}
           presentation="focus"
         />
