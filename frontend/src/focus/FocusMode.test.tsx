@@ -636,3 +636,21 @@ describe("FocusMode accessibility", () => {
     expect(exit).toHaveFocus();
   });
 });
+
+describe("FocusMode scroll reset on role change", () => {
+  it("resets the reading container scroll position when the role changes", () => {
+    const rec = newRec();
+    const { container } = render(<Harness rec={rec} count={3} />);
+    const scroll = container.querySelector<HTMLElement>(".rr-focus-scroll");
+    expect(scroll).not.toBeNull();
+
+    // Simulate the user scrolling down within the first role.
+    Object.defineProperty(scroll!, "scrollTop", { value: 500, writable: true });
+    expect(scroll!.scrollTop).toBe(500);
+
+    // Changing the role (via Next) must reset the scroll position to top.
+    fireEvent.click(screen.getByRole("button", { name: "Next role" }));
+    expect(rec.moves).toEqual([1]);
+    expect(scroll!.scrollTop).toBe(0);
+  });
+});

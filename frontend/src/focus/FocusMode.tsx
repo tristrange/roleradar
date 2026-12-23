@@ -137,6 +137,13 @@ export function FocusMode({
     setLatch(false);
   }, [index, count, pending, saved, canSave, requestReset]);
 
+  // Reset the reading position when the current role changes so each role
+  // opens from its beginning, not mid-scroll from the previous role.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [index]);
+
   // One effect owns both the inert background and focus, so the cleanup can
   // restore the background BEFORE returning focus to the opener (an inert
   // element cannot receive focus in a real browser). Every sibling subtree

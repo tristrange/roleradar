@@ -467,8 +467,10 @@ export function useDiscoveryFocus({
       >
         {/* FocusMode owns every write and feedback surface in this dialog.
             The embedded detail is read-only so its standalone review actions
-            cannot bypass save-and-advance reconciliation. */}
+            cannot bypass save-and-advance reconciliation. Keyed by currentId
+            so open disclosures reset when the role changes. */}
         <JobDetail
+          key={currentId}
           jobId={currentId}
           state={{
             data: bodyJob,

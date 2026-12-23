@@ -268,19 +268,33 @@ export function WorkspaceShell({
 
   const [moreOpen, setMoreOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  // Two distinct triggers can open the More menu on phone: the masthead
+  // button and the bottom-navigation button. Each needs its own ref so the
+  // outside-click handler recognises both, and the opener is remembered for
+  // focus restoration on Escape.
+  const mastheadMoreRef = useRef<HTMLButtonElement | null>(null);
+  const bottomnavMoreRef = useRef<HTMLButtonElement | null>(null);
+  const moreOpenerRef = useRef<HTMLButtonElement | null>(null);
 
   const isActive = useCallback((d: Destination) => dest === d, [dest]);
   const moreActive = dest === "live" || dest === "ops";
 
-  // Close the More menu on Escape and restore focus to its button.
+  const toggleMore = useCallback((opener: HTMLButtonElement | null) => {
+    setMoreOpen((v) => {
+      if (!v && opener) moreOpenerRef.current = opener;
+      return !v;
+    });
+  }, []);
+
+  // Close the More menu on Escape and restore focus to the trigger that
+  // opened it.
   useEffect(() => {
     if (!moreOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         setMoreOpen(false);
-        moreButtonRef.current?.focus();
+        moreOpenerRef.current?.focus();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -296,18 +310,18 @@ export function WorkspaceShell({
     [onNavigate],
   );
 
-  // Close the More menu when clicking outside of it.
+  // Close the More menu when clicking outside of it. Both trigger buttons
+  // are recognised so tapping either one toggles the menu instead of being
+  // treated as an outside click.
   useEffect(() => {
     if (!moreOpen) return;
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node | null;
-      if (
-        moreMenuRef.current &&
-        target &&
-        !moreMenuRef.current.contains(target) &&
-        moreButtonRef.current &&
-        !moreButtonRef.current.contains(target)
-      ) {
+      if (!target) return;
+      const inMenu = moreMenuRef.current?.contains(target) ?? false;
+      const inMastheadTrigger = mastheadMoreRef.current?.contains(target) ?? false;
+      const inBottomnavTrigger = bottomnavMoreRef.current?.contains(target) ?? false;
+      if (!inMenu && !inMastheadTrigger && !inBottomnavTrigger) {
         setMoreOpen(false);
       }
     };
@@ -340,12 +354,12 @@ export function WorkspaceShell({
           </div>
           <button
             type="button"
-            ref={moreButtonRef}
+            ref={mastheadMoreRef}
             className="rr-ws-masthead-more"
             aria-expanded={moreOpen}
             aria-controls="rr-ws-more-menu"
             aria-label="More destinations and settings"
-            onClick={() => setMoreOpen((v) => !v)}
+            onClick={() => toggleMore(mastheadMoreRef.current)}
           >
             <IconMore />
           </button>
@@ -475,12 +489,12 @@ export function WorkspaceShell({
           ))}
           <button
             type="button"
-            ref={moreButtonRef}
+            ref={bottomnavMoreRef}
             className="rr-ws-navlink rr-ws-navlink-bottomnav"
             aria-expanded={moreOpen}
             aria-controls="rr-ws-more-menu"
             aria-current={moreActive ? "page" : undefined}
-            onClick={() => setMoreOpen((v) => !v)}
+            onClick={() => toggleMore(bottomnavMoreRef.current)}
           >
             <span className="rr-ws-navlink-icon">
               <IconMore />

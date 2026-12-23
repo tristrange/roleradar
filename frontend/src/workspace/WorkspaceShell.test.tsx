@@ -227,6 +227,49 @@ describe("phone (<=780px)", () => {
     const moreButton = screen.getByRole("button", { name: "More" });
     expect(moreButton).toHaveAttribute("aria-current", "page");
   });
+
+  it("masthead More trigger toggles the menu closed (not treated as outside click)", async () => {
+    renderShell();
+    const user = userEvent.setup();
+    const mastheadTrigger = screen.getByRole("button", { name: "More destinations and settings" });
+    const bottomnavTrigger = screen.getByRole("button", { name: "More" });
+
+    // Open via the bottom-nav trigger.
+    await user.click(bottomnavTrigger);
+    expect(screen.getByRole("menu", { name: "More" })).toBeInTheDocument();
+
+    // Tapping the masthead trigger must close the menu (toggle), not be
+    // treated as an outside click that closes-then-reopens.
+    await user.click(mastheadTrigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Open via the masthead trigger, then tap it again to close.
+    await user.click(mastheadTrigger);
+    expect(screen.getByRole("menu", { name: "More" })).toBeInTheDocument();
+    await user.click(mastheadTrigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("Escape restores focus to the trigger that opened the menu", async () => {
+    renderShell();
+    const user = userEvent.setup();
+    const mastheadTrigger = screen.getByRole("button", { name: "More destinations and settings" });
+    const bottomnavTrigger = screen.getByRole("button", { name: "More" });
+
+    // Open via masthead, Escape restores focus to masthead.
+    await user.click(mastheadTrigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(mastheadTrigger).toHaveFocus();
+
+    // Open via bottom-nav, Escape restores focus to bottom-nav.
+    await user.click(bottomnavTrigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(bottomnavTrigger).toHaveFocus();
+  });
 });
 
 describe("responsive switching", () => {
