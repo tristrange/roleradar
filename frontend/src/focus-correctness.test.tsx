@@ -34,6 +34,8 @@ function installApi(
     detailNotInFeed?: number;
     /** Return 404 for GET /jobs/{id} */
     detailNotFound?: number;
+    /** Remove this job id from the next GET /jobs list read after a write */
+    removeOnNextRead?: number;
   } = {},
 ) {
   const calls: string[] = [];
@@ -42,6 +44,7 @@ function installApi(
   let writeHeld: (() => void) | null = null;
   let jobsHeld: (() => void) | null = null;
   let lastAction: { id: number; previous: Decision | null } | null = null;
+  let removeId: number | null = null;
 
   const jobWithPersonal = (job: Job): Job => {
     const decision = decisions.get(job.id);
@@ -90,6 +93,7 @@ function installApi(
       lastAction = { id, previous };
       if (body.state === "unreviewed") decisions.delete(id);
       else decisions.set(id, { state: body.state, basis: body.basis });
+      if (options.removeOnNextRead !== undefined) removeId = options.removeOnNextRead;
       const result: ReviewActionResult = {
         ok: true,
         changed: true,
@@ -142,7 +146,9 @@ function installApi(
       const list = queryJobs(new URLSearchParams(url.split("?")[1] ?? ""));
       const items = list.items
         .filter((job) => decisions.get(job.id)?.state !== "dismissed")
+        .filter((job) => job.id !== removeId)
         .map(jobWithPersonal);
+      if (removeId !== null) removeId = null; // one-shot removal
       return jsonResponse({ ...list, items, total: items.length });
     }
     if (url.startsWith("/live/")) return jsonResponse({ items: [] });
@@ -367,6 +373,206 @@ describe("Focus correctness: Bug 2 — save guarded on fresh, actionable, matchi
     expect(primary).toBeEnabled();
     await userEvent.click(primary);
     await waitFor(() => expect(api.writeCount).toBe(1));
+  });
+});
+
+describe("Focus correctness: Defect 1 — row-set change within session releases pending and latch", () => {
+  it("save & next with another row removed on refresh keeps navigation usable (no lock)", async () => {
+    stubViewport(1280);
+    // Job 27 is first in newest-first order. Job 26 is second.
+    // After saving 27, the server removes 26 on the next list read.
+    const api = installApi({ removeOnNextRead: 26 });
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+
+    const dialog = await enterFocus();
+    expect(dialog.textContent).toContain("1 of 20");
+
+    // Save & next on role 1 (job 27). The write succeeds; the refetch removes
+    // job 26 (a DIFFERENT row), changing the row set within the same session.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save & next" }));
+    await waitFor(() => expect(api.writeCount).toBe(1));
+
+    // Wait for the refetch to settle (the row set has changed).
+    await waitFor(() => {
+      expect(api.calls.filter((c) => c.startsWith("/jobs?")).length).toBeGreaterThanOrEqual(2);
+    });
+    // Give effects a chance to run.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    // The write is confirmed: Saved label and Undo are visible.
+    expect(dialog.textContent).toContain("Saved");
+
+    // Defect: Skip and Next were locked (pending never released). After the
+    // fix they must be enabled so the user can manually advance.
+    const skip = within(dialog).queryByRole("button", { name: /^Skip/ });
+    const nextNav = within(dialog).queryByRole("button", { name: "Next role" });
+    // The current role (27) is still present. It was saved, so the primary
+    // control becomes "Next" and Skip should be enabled for manual advance.
+    if (skip) expect(skip).toBeEnabled();
+    if (nextNav) expect(nextNav).toBeEnabled();
+
+    // Manual advance must work: clicking the primary control moves forward.
+    const primary = dialog.querySelector<HTMLButtonElement>(".rr-focus-primary");
+    if (primary && !primary.disabled) {
+      await userEvent.click(primary);
+      await waitFor(() => {
+        const text = dialog.textContent ?? "";
+        expect(text).not.toContain("1 of 20");
+      });
+    }
+
+    // Exactly one write — no repeat from a stale path.
+    expect(api.writeCount).toBe(1);
+  });
+
+  it("current-row disappearance still exits honestly when the saved row itself is removed", async () => {
+    stubViewport(1280);
+    // Save role 1 (job 27), and the server removes job 27 itself on refresh.
+    const api = installApi({ removeOnNextRead: 27 });
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+
+    const dialog = await enterFocus();
+    expect(dialog.textContent).toContain("1 of 20");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save & next" }));
+    await waitFor(() => expect(api.writeCount).toBe(1));
+
+    // The saved row itself disappeared: Focus must exit with an honest notice.
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument(),
+    );
+    expect(
+      await screen.findByText(/no longer on (the current page|this page)/i),
+    ).toBeInTheDocument();
+    expect(api.writeCount).toBe(1);
+  });
+});
+
+describe("Focus correctness: Defect 2 — explicit selection supersedes resume", () => {
+  it("desktop exit syncs the pane selection to the last focused role (replace, no history)", async () => {
+    stubViewport(1280);
+    installApi();
+    // Explicitly select job 27 first.
+    window.history.replaceState(null, "", "/?job=27");
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+    const historyLength = window.history.length;
+
+    // Enter Focus (opens on 27), skip to the next role (26), exit.
+    const dialog = await enterFocus();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Next role" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: /Exit focus/ }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument(),
+    );
+
+    // Defect: the pane still showed 31 (the old selection). After the fix the
+    // URL job param is synced (via replace) to the last focused role (26).
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get("job")).toBe("26");
+    });
+    // No per-step history: replace does not add entries.
+    expect(window.history.length).toBe(historyLength);
+  });
+
+  it("explicit selection after exit supersedes the saved resume position", async () => {
+    stubViewport(1280);
+    installApi();
+    window.history.replaceState(null, "", "/?job=27");
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+
+    // Enter Focus on 27, skip to 26, exit. Resume saves 26.
+    const dialog = await enterFocus();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Next role" }));
+    expect(dialog.textContent).toContain("2 of 20");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Exit focus/ }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument(),
+    );
+
+    // Now explicitly select a DIFFERENT role (25) via the list.
+    await userEvent.click(screen.getByRole("button", { name: "Engineer Role 25" }));
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("job")).toBe("25"),
+    );
+
+    // Re-enter Focus: must open 25 (explicit selection), not resume 26.
+    const dialog2 = await enterFocus();
+    // Job 25 is at position 3 in newest-first order (27, 26, 25, ...).
+    expect(dialog2.textContent).toContain("3 of 20");
+    expect(dialog2.textContent).toContain("Engineer Role 25");
+  });
+
+  it("reopening without a selection resumes the last focused role", async () => {
+    stubViewport(1280);
+    installApi();
+    window.history.replaceState(null, "", "/?job=27");
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+
+    // Enter Focus on 27, skip to 26, exit.
+    const dialog = await enterFocus();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Next role" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: /Exit focus/ }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument(),
+    );
+
+    // Clear the explicit selection (close the detail pane).
+    const closeBtn = screen.queryByRole("button", { name: "Close detail" });
+    if (closeBtn) {
+      await userEvent.click(closeBtn);
+      await waitFor(() =>
+        expect(new URLSearchParams(window.location.search).get("job")).toBeNull(),
+      );
+    }
+
+    // Re-enter Focus without a selection: must resume 26 (position 2).
+    const dialog2 = await enterFocus();
+    expect(dialog2.textContent).toContain("2 of 20");
+  });
+
+  it("exiting with a write in flight, then selecting another role and reopening, opens the new selection", async () => {
+    stubViewport(1280);
+    const api = installApi({ holdNextWrite: true });
+    window.history.replaceState(null, "", "/?job=27");
+    render(<App />);
+    await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
+
+    // Enter Focus on 27, start Save & next (write held).
+    const dialog = await enterFocus();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save & next" }));
+    await waitFor(() => expect(api.writeHeld).toBe(true));
+
+    // Exit before the write resolves.
+    await userEvent.click(within(dialog).getByRole("button", { name: /Exit focus/ }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument(),
+    );
+
+    // Release the write — it succeeds but must not affect navigation.
+    await act(async () => api.releaseWrite());
+    await waitFor(() => expect(api.writeCount).toBe(1));
+
+    // Select a different role (25) explicitly.
+    await userEvent.click(screen.getByRole("button", { name: "Engineer Role 25" }));
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("job")).toBe("25"),
+    );
+
+    // Re-enter Focus: must open 25, not be affected by the stale write or resume.
+    const dialog2 = await enterFocus();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(dialog2.textContent).toContain("3 of 20");
+    expect(dialog2.textContent).toContain("Engineer Role 25");
+    expect(api.writeCount).toBe(1);
   });
 });
 

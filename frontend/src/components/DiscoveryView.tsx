@@ -629,16 +629,19 @@ export function DiscoveryView({
       if (phone) {
         // Mobile: return to the list with the last visible role in view,
         // without opening a detail. The hook already restored the window
-        // scroll position; ensure the specific card is visible.
+        // scroll position; ensure the specific card is visible. The URL is
+        // deliberately left untouched (list-only exit).
         requestAnimationFrame(() => {
           document
             .getElementById(`job-row-${lastId}`)
             ?.scrollIntoView({ block: "nearest" });
         });
+      } else {
+        // Desktop: sync the URL selection so the detail pane shows the same
+        // role the Focus session ended on. URL replacement (not push) keeps
+        // per-step navigation out of history.
+        replace({ job: String(lastId) });
       }
-      // Desktop: the resume mechanism in useDiscoveryFocus preserves the
-      // last visible ID across exit/re-enter. The URL and history are
-      // deliberately left untouched (no per-step or exit history entries).
     },
   });
 

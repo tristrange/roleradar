@@ -249,7 +249,6 @@ describe("Copenhagen integration workspace", () => {
     const api = installApi();
     render(<App />);
     await screen.findByRole("button", { name: "Junior Vintage Backend Engineer" });
-    const url = window.location.href;
     const historyLength = window.history.length;
     await userEvent.click(screen.getByRole("button", { name: "Focus on current results" }));
     const dialog = await screen.findByRole("dialog", { name: "Focus mode" });
@@ -259,11 +258,16 @@ describe("Copenhagen integration workspace", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Next role" }));
     expect(dialog.textContent).toContain("2 of 20");
     expect(api.writeCount).toBe(0);
-    expect(window.location.href).toBe(url);
+    // In-session navigation never touches the URL or history.
+    expect(new URLSearchParams(window.location.search).get("job")).toBeNull();
     expect(window.history.length).toBe(historyLength);
     await userEvent.click(within(dialog).getByRole("button", { name: /Exit focus/ }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Focus mode" })).not.toBeInTheDocument());
-    expect(window.location.href).toBe(url);
+    // Desktop exit syncs the pane selection via URL replacement (no new
+    // history entry): the job param reflects the last focused role.
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("job")).not.toBeNull(),
+    );
     expect(window.history.length).toBe(historyLength);
   });
 

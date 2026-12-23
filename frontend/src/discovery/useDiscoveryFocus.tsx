@@ -194,23 +194,27 @@ export function useDiscoveryFocus({
     sessionRef.current += 1;
     const nextIds = visibleJobs.map((job) => job.id);
     const nextRowKey = nextIds.join(",");
-    // Resume the last visible role when the result set is unchanged since the
-    // ordinary exit that saved it; otherwise fall back to the current
-    // selection or the first row.
+    // Precedence: (1) an explicit URL selection (jobId) always wins — the
+    // user deliberately chose this role after any previous session;
+    // (2) the saved resume position when there is no explicit selection and
+    // the result set is unchanged; (3) the auto-preview/selection fallback;
+    // (4) the first row.
     const resume = resumeRef.current;
     resumeRef.current = null;
     const chosen =
-      resume !== null && resume.rowKey === nextRowKey && nextIds.includes(resume.id)
-        ? resume.id
-        : selectedId !== null && nextIds.includes(selectedId)
-          ? selectedId
-          : nextIds[0];
+      jobId !== null && nextIds.includes(jobId)
+        ? jobId
+        : resume !== null && resume.rowKey === nextRowKey && nextIds.includes(resume.id)
+          ? resume.id
+          : selectedId !== null && nextIds.includes(selectedId)
+            ? selectedId
+            : nextIds[0];
     scrollRef.current = window.scrollY;
     setNotice(null);
     setIds(nextIds);
     setCurrentId(chosen);
     setOpen(true);
-  }, [enabled, fresh, visibleJobs, selectedId, reviewFx.pending, pending]);
+  }, [enabled, fresh, visibleJobs, selectedId, jobId, reviewFx.pending, pending]);
 
   const move = useCallback(
     (delta: -1 | 1) => {
@@ -364,8 +368,23 @@ export function useDiscoveryFocus({
   useEffect(() => {
     const advance = advanceRef.current;
     if (!open || advance === null || loading || reviewFx.pending) return;
-    if (advance.session !== sessionRef.current || advance.rowKey !== rowKey) {
+    if (advance.session !== sessionRef.current) {
+      // A different session owns navigation now; this completion is obsolete.
       advanceRef.current = null;
+      return;
+    }
+    if (advance.rowKey !== rowKey) {
+      // The row set changed within the SAME session (e.g. another row was
+      // removed on the post-write refresh). Never auto-advance using the
+      // stale order, but DO release pending and the duplicate-request latch
+      // so Skip/Next stay usable for manual advance. The reconciliation
+      // effect above keeps the current role when it is still present and
+      // exits honestly when it was removed.
+      advanceRef.current = null;
+      if (mountedRef.current) {
+        setPending(false);
+        releaseRequest();
+      }
       return;
     }
     if (reviewNonce <= advance.nonce) return;
