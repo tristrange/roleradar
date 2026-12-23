@@ -9,7 +9,8 @@ RoleRadar is one Python package (`roleradar/`) run by uv, a loopback-only Postgr
 3. Run `docker compose up -d db`. The database binds to `127.0.0.1:5432` only.
 4. Configuration comes from `config.toml` (git-ignored; copy `config.example.toml`) or `ROLERADAR_CONFIG`; the database URL can be overridden with `ROLERADAR_DATABASE_URL`.
 5. Run `uv run alembic upgrade head`. Running it again at head is a no-op. Run upgrades with the scheduler stopped (`ops/scheduler.sh ensure-stopped`).
-6. Run `uv run python -m roleradar serve`. The API and dashboard are at `http://127.0.0.1:8000`; OpenAPI UI at `/docs`.
+6. Build the frontend: `cd frontend && npm ci && npm run build && cd ..`. Without `frontend/dist/`, `serve` starts the API only (dashboard routes return 404).
+7. Run `uv run python -m roleradar serve`. The API and dashboard are at `http://127.0.0.1:8000`; OpenAPI UI at `/docs`.
 
 ### Ingest sample data
 

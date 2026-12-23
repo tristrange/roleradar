@@ -29,9 +29,12 @@ RoleRadar is a personal job intelligence platform for finding software, AI, mach
 uv sync --locked
 docker compose up -d db
 uv run alembic upgrade head
+cd frontend && npm ci && npm run build && cd ..
 uv run python -m roleradar serve
 # API + dashboard at http://127.0.0.1:8000
 ```
+
+Without the frontend build, `serve` starts the API only (dashboard routes return 404). See [Development](docs/DEVELOPMENT.md) for details.
 
 See [Development](docs/DEVELOPMENT.md) for the full workflow, [Architecture](docs/ARCHITECTURE.md) for system design, and [Roadmap](docs/ROADMAP.md) for milestone status.
 
