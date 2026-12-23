@@ -1,4 +1,5 @@
 import type { CatalogSummary } from "../types";
+import "../secondary/secondary.css";
 
 const MODE_ORDER = ["remote", "hybrid", "onsite", "unknown"] as const;
 const MODE_LABEL: Record<string, string> = {
@@ -8,14 +9,25 @@ const MODE_LABEL: Record<string, string> = {
   unknown: "mode unknown",
 };
 
+/**
+ * Copenhagen redesign (Task 08): catalog inventory as warm paper metric
+ * cards. The scope disclosure (catalog-wide, unfiltered, availability clock)
+ * stays explicit below the cards. All counts and labels are unchanged from
+ * the M05A/M03B contract — each metric's full text stays in a single element
+ * so existing text queries keep matching.
+ */
 export function SummaryBar({ summary }: { summary: CatalogSummary }) {
   return (
-    <section className="summary" aria-label="Catalog summary">
-      <div className="summary-chips">
-        <span className="chip chip-strong">{summary.total_vacancies} retained vacancies</span>
-        <span className="chip">{summary.total_occurrences} source occurrences</span>
-        <span
-          className="chip"
+    <section aria-label="Catalog summary" style={{ marginBottom: 16 }}>
+      <div className="rr-metrics">
+        <div className="rr-metric rr-metric-strong">
+          <span className="rr-metric-value">{summary.total_vacancies} retained vacancies</span>
+        </div>
+        <div className="rr-metric">
+          <span className="rr-metric-value">{summary.total_occurrences} source occurrences</span>
+        </div>
+        <div
+          className="rr-metric"
           title={
             summary.availability_now
               ? `Availability counts as of ${summary.availability_now}: ` +
@@ -25,42 +37,55 @@ export function SummaryBar({ summary }: { summary: CatalogSummary }) {
               : "Availability counts unavailable"
           }
         >
-          {summary.discoverable_vacancies} in the normal discovery feed (unfiltered)
-        </span>
-        {Object.entries(summary.by_availability)
-          .filter(([state]) => state !== "active")
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([state, count]) => (
-            <span className="chip" key={state} title={`Availability state ${state} (inspection)`}>
-              {state}: {count}
-            </span>
-          ))}
-        {MODE_ORDER.map((mode) => (
-          <span className="chip" key={mode}>
-            {MODE_LABEL[mode]}: {summary.by_work_mode[mode] ?? 0}
+          <span className="rr-metric-value">
+            {summary.discoverable_vacancies} in the normal discovery feed (unfiltered)
           </span>
+        </div>
+        {MODE_ORDER.map((mode) => (
+          <div className="rr-metric" key={mode}>
+            <span className="rr-metric-value">
+              {MODE_LABEL[mode]}: {summary.by_work_mode[mode] ?? 0}
+            </span>
+          </div>
         ))}
       </div>
-      <div className="summary-sources">
+
+      {/* Non-active availability states as compact badges */}
+      {Object.entries(summary.by_availability).filter(([state]) => state !== "active").length > 0 && (
+        <div className="rr-result-tags" style={{ marginBottom: 10 }}>
+          {Object.entries(summary.by_availability)
+            .filter(([state]) => state !== "active")
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([state, count]) => (
+              <span className="rr-badge rr-badge-neutral" key={state} title={`Availability state ${state} (inspection)`}>
+                {state}: {count}
+              </span>
+            ))}
+        </div>
+      )}
+
+      {/* Source inventory */}
+      <div className="rr-result-tags" style={{ marginBottom: 10 }}>
         {summary.by_source.map((s) =>
           s.url ? (
-            <a key={s.key} className="chip chip-link" href={s.url} target="_blank" rel="noreferrer">
+            <a key={s.key} className="rr-badge rr-badge-tint" href={s.url} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
               {s.name} ({s.occurrences})
             </a>
           ) : (
-            <span key={s.key} className="chip">
+            <span key={s.key} className="rr-badge rr-badge-neutral">
               {s.name} ({s.occurrences})
             </span>
           ),
         )}
       </div>
+
       {/* M05A: the chips above are catalog-wide inventory, not counts of the
           currently filtered list — say so visibly, with the availability scope
           and its clock. */}
-      <div className="summary-scope">
+      <p className="rr-hint">
         Catalog-wide inventory — unfiltered (all retained rows; not the filtered list above). Availability
         counts as of {summary.availability_now ? new Date(summary.availability_now).toISOString() : "unknown"}.
-      </div>
+      </p>
     </section>
   );
 }

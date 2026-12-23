@@ -18,14 +18,19 @@ import type {
   Relevance,
   WorkMode,
 } from "../types";
+import "../secondary/secondary.css";
 
 /**
  * M05D shared live-result presentation, used by BOTH the employer-board
  * lookup (Veo / Inpay) and the Careers Denmark keyword search. The rows
  * deliberately reuse the retained catalog's row typography, spacing, evidence
- * badges, disclosure and link primitives (job-row / job-title / job-meta /
- * badge / disclosure / action-link classes) — while staying clearly live:
+ * badges, disclosure and link primitives — while staying clearly live:
  * no canonical ID, no catalog detail route, no provider request on expand.
+ *
+ * Copenhagen redesign (Task 08): rows render as warm paper cards with neutral
+ * monogram initials (never fetched logos), DM Sans body and Lora display
+ * typography, scoped rr- prefixed styles from secondary/secondary.css. All
+ * transient behavior, attribution, accounting and expiry are unchanged.
  */
 
 let nextResultSetId = 0;
@@ -148,6 +153,17 @@ function areaBadgeLabel(label: string): string {
   return "workplace unresolved";
 }
 
+/** Neutral monogram initials from an employer label — never a fetched logo. */
+function monogramInitials(employer: string): string {
+  const words = employer
+    .replace(/[^\p{L}\p{N} ]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
 /** One shared live result set: attribution, lookup time, expiry, counts,
  * in-memory display controls, intelligible states, inline row expansion and
  * the detailed request accounting behind a disclosure. */
@@ -189,23 +205,25 @@ export function LiveResultSet({
     (r.status === "empty" || r.status === "filtered_empty" || r.status === "partial");
 
   return (
-    <div className="live-results" aria-live="polite">
-      <div className="live-result-head">
-        <h3 className="live-results-title">
+    <div className="live-results" aria-live="polite" style={{ marginTop: 16 }}>
+      <div style={{ marginBottom: 12 }}>
+        <h4 className="rr-card-title" style={{ fontSize: 17, marginBottom: 4 }}>
           Live results —{" "}
           {sourceUrl ? (
-            <a href={sourceUrl} target="_blank" rel="noreferrer noopener">
+            <a href={sourceUrl} target="_blank" rel="noreferrer noopener" className="rr-link" style={{ minHeight: 0, fontSize: "inherit" }}>
               {r.source.name}
             </a>
           ) : (
             r.source.name
           )}{" "}
-          ({r.source.key})
-        </h3>
-        <p className="live-meta">
+          <span className="rr-muted" style={{ fontSize: 14, fontWeight: 400 }}>
+            ({r.source.key})
+          </span>
+        </h4>
+        <p className="rr-hint" style={{ marginBottom: 4 }}>
           looked up {r.looked_up_at ? formatDateTime(r.looked_up_at) : "—"} ·{" "}
           <span
-            className="badge badge-unknown"
+            className="rr-badge rr-badge-gold"
             title="Absolute 15-minute deadline measured from when the action started — also enforced on wake and back/forward-cache restore"
           >
             expires {formatDateTime(new Date(state.expiresAt).toISOString())}
@@ -221,10 +239,10 @@ export function LiveResultSet({
         {/* M07A: live (mode C) results are transient and carry no review
             action — save/dismiss exist only for catalog vacancies. Shown
             once per result set, near the header. */}
-        <p className="live-meta live-note">
+        <p className="rr-hint" style={{ marginBottom: 10 }}>
           Live results are temporary. Save and dismiss are available for vacancies in your catalog.
         </p>
-        <button type="button" className="tab" onClick={onClear}>
+        <button type="button" className="rr-btn rr-btn-ghost" onClick={onClear} style={{ minHeight: 40, fontSize: 13 }}>
           Clear live results
         </button>
       </div>
@@ -234,7 +252,7 @@ export function LiveResultSet({
           otherwise look like an ordinary successful response. Detailed
           counters stay behind the accounting disclosure. */}
       {r.status === "partial" && hasRows && (
-        <p className="state state-empty" role="status">
+        <p className="rr-state-warn" role="status">
           {capped || incomplete ? (
             <>
               Partial results:{" "}
@@ -259,22 +277,23 @@ export function LiveResultSet({
           broader Denmark search — it only selects the area in the form and
           never submits; an explicit Search press is still required. */}
       {offerBroaderDenmark && onPrepareBroaderDenmark && (
-        <p className="filter-note" role="status">
-          <button type="button" className="tab" onClick={onPrepareBroaderDenmark}>
+        <p className="rr-state-notice" role="status">
+          <button type="button" className="rr-btn" style={{ minHeight: 40, fontSize: 13 }} onClick={onPrepareBroaderDenmark}>
             Prepare a broader Denmark search
           </button>{" "}
-          <span className="relevance-note">
+          <span className="rr-hint" style={{ display: "inline" }}>
             selects the broader area in the form above — you still press Search to send anything.
           </span>
         </p>
       )}
 
       {hasRows && (
-        <div className="live-controls" role="group" aria-label="Live result display controls">
-          <label className="live-sort-label">
+        <div className="rr-action-bar" role="group" aria-label="Live result display controls" style={{ marginTop: 4, marginBottom: 12 }}>
+          <label className="rr-hint" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             Order{" "}
             <select
-              className="filter-select"
+              className="rr-select"
+              style={{ minHeight: 40, width: "auto", padding: "6px 10px", fontSize: 13 }}
               value={order}
               onChange={(e) => setOrder(e.target.value as "returned" | "relevance")}
               aria-label="Live result order"
@@ -284,22 +303,21 @@ export function LiveResultSet({
               <option value="relevance">Relevance</option>
             </select>
           </label>
-          <label className="live-sort-label">
+          <label className="rr-hint" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, cursor: "pointer" }}>
             <input
               type="checkbox"
               checked={inAreaOnly}
               onChange={(e) => setInAreaOnly(e.target.checked)}
+              style={{ width: 18, height: 18, accentColor: "var(--rr-accent)" }}
             />{" "}
             In my area
           </label>
-          <span className="live-sort-label">
-            (display-only — filtering never re-requests the provider)
-          </span>
+          <span className="rr-hint">(display-only — filtering never re-requests the provider)</span>
         </div>
       )}
 
       {hasRows && shown.length === 0 && (
-        <p className="state state-empty">
+        <p className="rr-state-notice">
           All {r.rows_returned} returned row{r.rows_returned === 1 ? "" : "s"}{" "}
           {r.rows_returned === 1 ? "is" : "are"} hidden by the local “In my area” filter — clear the
           filter to show {r.rows_returned === 1 ? "it" : "them"}. This is local display filtering,
@@ -308,7 +326,7 @@ export function LiveResultSet({
       )}
 
       {hasRows && (
-        <ul className="job-list live-list">
+        <ul className="rr-result-list live-list">
           {shown.map((row) => (
             <LiveRow
               key={row.ordinal}
@@ -329,56 +347,57 @@ export function LiveResultSet({
 
       {/* Detailed request/page/rejection accounting behind an explicit
           disclosure — the everyday meta line above stays short. */}
-      <details className="disclosure live-accounting">
+      <details className="rr-disclosure live-accounting">
         <summary>Request accounting and response details</summary>
-        <dl className="kv">
-          <dt>Physical attempts accounted</dt>
-          <dd>{r.accounted_attempts} (charged to the shared request ledger)</dd>
-          <dt>HTTP requests observed</dt>
-          <dd>{r.http_requests}</dd>
-          <dt>Logical tool calls</dt>
-          <dd>{r.tool_calls}</dd>
-          <dt>Dispatched</dt>
-          <dd>{r.dispatched ? "yes — at least one attempt was charged" : "no — refused with zero requests"}</dd>
-          {search && (
-            <>
-              <dt>Raw rows</dt>
-              <dd>{search.raw_rows}</dd>
-              <dt>Rejected during validation</dt>
-              <dd>{search.rejected_count}</dd>
-              <dt>Duplicates</dt>
-              <dd>{search.duplicate_count}</dd>
-              <dt>Filtered by the query scope</dt>
-              <dd>
-                {search.filtered_count}
-                {search.filtered_count > 0 && state.area === "copenhagen" && (
-                  <span className="relevance-note">
-                    {" "}
-                    — the Copenhagen search excludes rows without an evidenced in-area workplace,
-                    including unresolved locations, so this count does not prove those rows are
-                    outside the area.
-                  </span>
-                )}
-              </dd>
-              <dt>Pages fetched</dt>
-              <dd>
-                {search.pages_fetched} · capped: {search.capped ? "yes" : "no"} · later page failed:{" "}
-                {search.later_page_failed ? "yes" : "no"}
-                {search.stop_reason ? ` · stop reason: ${search.stop_reason}` : ""}
-              </dd>
-            </>
-          )}
-          {lookup && (
-            <>
-              <dt>Rejected during validation</dt>
-              <dd>{lookup.rejected_count}</dd>
-              <dt>Row cap hit</dt>
-              <dd>{lookup.bounded ? "yes — capped page, more may exist" : "no"}</dd>
-            </>
-          )}
-          <dt>Embargo persistence</dt>
-          <dd>{r.embargo_persistence ?? "none recorded"}</dd>
-        </dl>
+        <div className="rr-disclosure-body">
+          <dl className="rr-kv">
+            <dt>Physical attempts accounted</dt>
+            <dd>{r.accounted_attempts} (charged to the shared request ledger)</dd>
+            <dt>HTTP requests observed</dt>
+            <dd>{r.http_requests}</dd>
+            <dt>Logical tool calls</dt>
+            <dd>{r.tool_calls}</dd>
+            <dt>Dispatched</dt>
+            <dd>{r.dispatched ? "yes — at least one attempt was charged" : "no — refused with zero requests"}</dd>
+            {search && (
+              <>
+                <dt>Raw rows</dt>
+                <dd>{search.raw_rows}</dd>
+                <dt>Rejected during validation</dt>
+                <dd>{search.rejected_count}</dd>
+                <dt>Duplicates</dt>
+                <dd>{search.duplicate_count}</dd>
+                <dt>Filtered by the query scope</dt>
+                <dd>
+                  {search.filtered_count}
+                  {search.filtered_count > 0 && state.area === "copenhagen" && (
+                    <span className="rr-hint" style={{ display: "block", marginTop: 4 }}>
+                      — the Copenhagen search excludes rows without an evidenced in-area workplace,
+                      including unresolved locations, so this count does not prove those rows are
+                      outside the area.
+                    </span>
+                  )}
+                </dd>
+                <dt>Pages fetched</dt>
+                <dd>
+                  {search.pages_fetched} · capped: {search.capped ? "yes" : "no"} · later page failed:{" "}
+                  {search.later_page_failed ? "yes" : "no"}
+                  {search.stop_reason ? ` · stop reason: ${search.stop_reason}` : ""}
+                </dd>
+              </>
+            )}
+            {lookup && (
+              <>
+                <dt>Rejected during validation</dt>
+                <dd>{lookup.rejected_count}</dd>
+                <dt>Row cap hit</dt>
+                <dd>{lookup.bounded ? "yes — capped page, more may exist" : "no"}</dd>
+              </>
+            )}
+            <dt>Embargo persistence</dt>
+            <dd>{r.embargo_persistence ?? "none recorded"}</dd>
+          </dl>
+        </div>
       </details>
     </div>
   );
@@ -393,55 +412,59 @@ function LiveStatusMessage({ state }: { state: LiveResultState }) {
   return (
     <>
       {r.status === "cooldown" && (
-        <p className="state state-empty" role="status">
+        <p className="rr-state-warn" role="status">
           Cooling down: shared pacing or a provider embargo needs about{" "}
           {Math.max(1, Math.ceil(r.retry_after_seconds ?? 0))}s more. No request was sent or charged.
           {retryHint(r.retry_after_seconds)}
         </p>
       )}
       {r.status === "busy" && (
-        <p className="state state-empty" role="status">
+        <p className="rr-state-warn" role="status">
           Another lookup or an ingestion pass holds the shared lock right now. No request was sent.
           {retryHint(null)}
         </p>
       )}
       {r.status === "error" && (
-        <p className="state state-error" role="alert">
-          {r.dispatched ? (
-            <>
-              The action failed ({r.error_kind ?? "error"}
-              {r.retry_after_seconds != null
-                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
-                : ""}
-              ). The attempt was accounted for (charged to the request ledger — see the disclosure
-              below); no results are kept.{retryHint(r.retry_after_seconds)}
-            </>
-          ) : (
-            <>
-              The action was refused before any request ({r.error_kind ?? "error"}
-              {r.retry_after_seconds != null
-                ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
-                : ""}
-              ). Nothing was sent or charged; no results are kept.{retryHint(r.retry_after_seconds)}
-            </>
-          )}
-        </p>
+        <div className="rr-state-error" role="alert">
+          <p className="rr-state-body">
+            {r.dispatched ? (
+              <>
+                The action failed ({r.error_kind ?? "error"}
+                {r.retry_after_seconds != null
+                  ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                  : ""}
+                ). The attempt was accounted for (charged to the request ledger — see the disclosure
+                below); no results are kept.{retryHint(r.retry_after_seconds)}
+              </>
+            ) : (
+              <>
+                The action was refused before any request ({r.error_kind ?? "error"}
+                {r.retry_after_seconds != null
+                  ? ` — retry after about ${Math.max(1, Math.ceil(r.retry_after_seconds))}s`
+                  : ""}
+                ). Nothing was sent or charged; no results are kept.{retryHint(r.retry_after_seconds)}
+              </>
+            )}
+          </p>
+        </div>
       )}
       {r.embargo_persistence === "unresolved" && (
-        <p className="state state-error" role="alert">
-          The provider embargo could NOT be persisted to any durable storage (database and recovery
-          marker both failed). It is held in memory for this session only — NOT restart-safe — and
-          needs intervention (check the configured embargo marker directory).
-        </p>
+        <div className="rr-state-error" role="alert">
+          <p className="rr-state-body">
+            The provider embargo could NOT be persisted to any durable storage (database and recovery
+            marker both failed). It is held in memory for this session only — NOT restart-safe — and
+            needs intervention (check the configured embargo marker directory).
+          </p>
+        </div>
       )}
       {r.embargo_persistence === "recovery_marker" && (
-        <p className="state state-empty" role="status">
+        <p className="rr-state-warn" role="status">
           The provider embargo was recorded via a fail-closed recovery marker on disk (restart-safe);
           the database row is still pending and retried on later actions.
         </p>
       )}
       {r.status === "empty" && (
-        <p className="state state-empty">
+        <p className="rr-state-notice">
           {state.kind === "search"
             ? "The source returned zero postings for this search."
             : "The source returned no postings on this page."}{" "}
@@ -449,7 +472,7 @@ function LiveStatusMessage({ state }: { state: LiveResultState }) {
         </p>
       )}
       {r.status === "all_rejected" && (
-        <p className="state state-empty">
+        <p className="rr-state-notice">
           The source returned {search ? search.raw_rows : r.rejected_count} row
           {(search ? search.raw_rows : r.rejected_count) === 1 ? "" : "s"} but every row was rejected
           during validation (invalid identity or links). No results are kept — try a different
@@ -457,7 +480,7 @@ function LiveStatusMessage({ state }: { state: LiveResultState }) {
         </p>
       )}
       {r.status === "filtered_empty" && search && (
-        <p className="state state-empty">
+        <p className="rr-state-notice">
           {search.raw_rows} row{search.raw_rows === 1 ? "" : "s"} came back, but none has an
           evidenced in-area workplace for the Copenhagen area search. This includes unresolved
           locations — the server&apos;s filtered count ({search.filtered_count}) does not prove
@@ -473,6 +496,10 @@ function LiveStatusMessage({ state }: { state: LiveResultState }) {
  * inline evidence expansion keyed by the result-set ordinal (no route change,
  * no catalog detail request, no new provider call), and source links as the
  * shared action-link primitives (missing links render as plain text).
+ *
+ * Copenhagen redesign: a warm paper card with a neutral monogram (initials,
+ * never a fetched logo), Lora display title, pill badges and a footer with
+ * source attribution and action links.
  */
 function LiveRow({
   row,
@@ -492,83 +519,86 @@ function LiveRow({
   const apply = safeUrl(row.applyUrl);
   const evidenceId = `${idPrefix}-${row.ordinal}`;
   return (
-    <li className="job-row live-row">
-      <button
-        type="button"
-        className="job-title live-expand"
-        aria-expanded={open}
-        aria-controls={evidenceId}
-        onClick={onToggle}
-        title={open ? "Hide the evidence for this live row" : "Show the evidence for this live row in place"}
-      >
-        {row.title}
-      </button>
-      <div className="job-sub">
-        <span className="job-employer">{row.employer}</span>
-        {row.upstream && (
-          <>
-            <span className="job-sep" aria-hidden="true">
-              ·
+    <li className="rr-result-card job-row live-row">
+      <span className="rr-monogram" aria-hidden="true">
+        {monogramInitials(row.employer)}
+      </span>
+      <div className="rr-result-body">
+        <div className="rr-result-employer job-sub">
+          <span className="job-employer">{row.employer}</span>
+          {row.upstream && (
+            <span className="rr-muted" style={{ fontSize: 12.5 }}>
+              via {row.upstream} (upstream credit)
             </span>
-            <span>via {row.upstream} (upstream credit)</span>
-          </>
-        )}
-        <span className="job-sep" aria-hidden="true">
-          ·
-        </span>
-        <span>{row.location ?? "workplace unresolved"}</span>
-      </div>
-      <div className="job-meta">
-        <span className={`badge badge-mode-${row.workMode}`}>{workModeLabel(row.workMode)}</span>
-        {row.areaLabel && <span className="badge badge-unknown">{areaBadgeLabel(row.areaLabel)}</span>}
-        {/* Provider geography and remote/Denmark eligibility stay separate
-            facts: a Danish workplace or area match never implies remote
-            Denmark eligibility, and search rows carry no eligibility evidence. */}
-        {(row.workMode === "remote" || row.areaLabel !== null) && (
-          <span className="badge badge-unknown">Denmark eligibility unknown</span>
-        )}
-        <span className="badge badge-unknown">{row.employment ?? "employment type unknown"}</span>
-        {row.publishedAt && (
-          <span className="job-date">posted {row.publishedAt.slice(0, 10)} (upstream, day precision)</span>
-        )}
-        <span className="job-source">{sourceName}</span>
-      </div>
-      {row.relevance && (
-        <div className="relevance-line" title={relevanceTooltip(row.relevance)}>
-          <span className={roleMatchClass(row.relevance.role_match)}>
-            {roleMatchLabel(row.relevance.role_match)}
-          </span>
-          <span className="relevance-reasons">{row.relevance.reasons.join(" · ")}</span>
+          )}
         </div>
-      )}
-      <div className="live-links">
+        <h5 className="rr-result-title" style={{ margin: "4px 0 6px" }}>
+          <button
+            type="button"
+            className="rr-result-title-btn job-title live-expand"
+            aria-expanded={open}
+            aria-controls={evidenceId}
+            onClick={onToggle}
+            title={open ? "Hide the evidence for this live row" : "Show the evidence for this live row in place"}
+          >
+            {row.title}
+          </button>
+        </h5>
+        <p className="rr-result-location">{row.location ?? "workplace unresolved"}</p>
+        <div className="rr-result-tags">
+          <span className="rr-badge rr-badge-tint">{workModeLabel(row.workMode)}</span>
+          {row.areaLabel && <span className="rr-badge rr-badge-neutral">{areaBadgeLabel(row.areaLabel)}</span>}
+          {/* Provider geography and remote/Denmark eligibility stay separate
+              facts: a Danish workplace or area match never implies remote
+              Denmark eligibility, and search rows carry no eligibility evidence. */}
+          {(row.workMode === "remote" || row.areaLabel !== null) && (
+            <span className="rr-badge rr-badge-neutral">Denmark eligibility unknown</span>
+          )}
+          <span className="rr-badge rr-badge-neutral">{row.employment ?? "employment type unknown"}</span>
+          {row.publishedAt && (
+            <span className="rr-hint" style={{ alignSelf: "center" }}>
+              posted {row.publishedAt.slice(0, 10)} (upstream, day precision)
+            </span>
+          )}
+        </div>
+        {row.relevance && (
+          <div className="rr-hint" title={relevanceTooltip(row.relevance)} style={{ marginBottom: 8 }}>
+            <span className={roleMatchClass(row.relevance.role_match)}>
+              {roleMatchLabel(row.relevance.role_match)}
+            </span>{" "}
+            {row.relevance.reasons.join(" · ")}
+          </div>
+        )}
+      </div>
+      <div className="rr-result-footer">
         {listing ? (
-          <a className="action-link" href={listing} target="_blank" rel="noreferrer noopener">
+          <a className="rr-link" href={listing} target="_blank" rel="noreferrer noopener">
             Open original listing
           </a>
         ) : (
-          <span className="link-missing">Original listing: none recorded</span>
+          <span className="rr-link-missing">Original listing: none recorded</span>
         )}
         {apply ? (
-          <a className="action-link action-apply" href={apply} target="_blank" rel="noreferrer noopener">
+          <a className="rr-link" href={apply} target="_blank" rel="noreferrer noopener" style={{ fontWeight: 700 }}>
             Apply on the source site
           </a>
         ) : (
-          <span className="link-missing">Apply: no supported application link recorded</span>
+          <span className="rr-link-missing">Apply: no supported application link recorded</span>
         )}
+        <span className="rr-result-source">{sourceName}</span>
       </div>
       {open && (
-        <div className="live-evidence" id={evidenceId}>
-          <p className="relevance-note">
+        <div className="rr-disclosure-body" id={evidenceId} style={{ gridColumn: "1 / -1", borderTop: "1px solid var(--rr-line)", marginTop: 10, paddingTop: 10 }}>
+          <p className="rr-hint" style={{ marginBottom: 10 }}>
             Transient live row #{row.ordinal} of this result set — never added to the catalog and never
             given a catalog detail page. Expanding it sent no request.
           </p>
-          <dl className="kv">
+          <dl className="rr-kv">
             <dt>Work mode</dt>
             <dd>{workModeLabel(row.workMode)}</dd>
             <dt>Denmark eligibility</dt>
             <dd>
-              <span className="badge badge-unknown">unknown</span> — this source gives no eligibility
+              <span className="rr-badge rr-badge-neutral">unknown</span> — this source gives no eligibility
               evidence; a Danish workplace or area match never implies remote Denmark eligibility
             </dd>
             <dt>Location (as listed)</dt>
@@ -576,7 +606,7 @@ function LiveRow({
             {row.geography && (
               <>
                 <dt>Geography evidence (raw)</dt>
-                <dd className="raw">{row.geography}</dd>
+                <dd className="rr-raw">{row.geography}</dd>
               </>
             )}
             {row.areaLabel && (
@@ -615,9 +645,9 @@ function LiveRow({
  * explanation (read-time only, never saved, scope "live"). */
 function RelevanceEvidence({ relevance }: { relevance: Relevance }) {
   return (
-    <section aria-label="Relevance evidence (read-time, transient)">
-      <h4 className="live-evidence-title">Why ranked here (transient assessment)</h4>
-      <dl className="kv">
+    <section aria-label="Relevance evidence (read-time, transient)" style={{ marginTop: 12 }}>
+      <h6 className="rr-label" style={{ marginBottom: 6 }}>Why ranked here (transient assessment)</h6>
+      <dl className="rr-kv">
         <dt>Role match</dt>
         <dd>
           <span className={roleMatchClass(relevance.role_match)}>
@@ -627,16 +657,16 @@ function RelevanceEvidence({ relevance }: { relevance: Relevance }) {
         <dt>Suitability</dt>
         <dd>
           <span className={suitabilityClass(relevance.suitability)}>{relevance.suitability}</span>{" "}
-          <span className="badge badge-unknown">uncertainty {relevance.uncertainty}</span>
+          <span className="rr-badge rr-badge-neutral">uncertainty {relevance.uncertainty}</span>
         </dd>
         {relevance.dimensions.map((d) => (
           <Fragment key={d.dimension}>
             <dt>Relevance · {d.dimension}</dt>
             <dd>
               {d.value}
-              {d.unknown && <span className="badge badge-unknown">unknown</span>}
+              {d.unknown && <span className="rr-badge rr-badge-neutral">unknown</span>}
               {d.evidence.length > 0 && (
-                <span className="relevance-note"> — {d.evidence.join("; ")}</span>
+                <span className="rr-hint"> — {d.evidence.join("; ")}</span>
               )}
             </dd>
           </Fragment>
@@ -646,7 +676,7 @@ function RelevanceEvidence({ relevance }: { relevance: Relevance }) {
         <dt>Reasons</dt>
         <dd>{relevance.reasons.join(" · ") || "none"}</dd>
       </dl>
-      <p className="relevance-note">
+      <p className="rr-hint">
         read-time, not saved · rules v{relevance.rules_version} · profile {relevance.profile_source} ·
         scope {relevance.scope} · session-local row key, not a catalog ID
       </p>
