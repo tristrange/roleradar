@@ -829,6 +829,17 @@ class ApplicationDraft(Base):
         BigInteger, ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Durable letter-staleness state (task 05). `selection_revision` increments
+    # on every REAL selection change — an evidence capture/refresh that alters
+    # the snapshot, a selected-order change, or an override change — never on
+    # unrelated notes or progress-step writes, and never derived from
+    # `updated_at`. `letter_selection_revision` is the selection revision at
+    # which `letter_text` was last deliberately saved (keep / regenerate /
+    # edit); NULL while no letter text is stored. The served `letter_stale`
+    # flag derives deterministically from this pair: a stored letter whose
+    # letter_selection_revision is behind selection_revision is stale.
+    selection_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    letter_selection_revision: Mapped[int | None] = mapped_column(Integer)
     # Profile revision validated at capture; NULL when nothing was captured.
     profile_revision: Mapped[int | None] = mapped_column(Integer)
     # Independent snapshot of selected profile facts (stable fact IDs + content).
