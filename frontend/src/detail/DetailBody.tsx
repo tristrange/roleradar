@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import type { ApplicationEntrySlotProps } from "../applications/contracts";
 import {
   availabilityClass,
   availabilityLabel,
@@ -181,6 +182,7 @@ export function DetailBody({
   showReviewFeedback = true,
   titleId = "detail-heading",
   presentation = "modal",
+  applicationEntry,
 }: {
   job: Job;
   jobId: number;
@@ -196,6 +198,11 @@ export function DetailBody({
   titleId?: string;
   /** Current presentation, exposed as a data attribute for scoped CSS. */
   presentation?: "modal" | "pane" | "focus";
+  /** M07B task 07: frozen 01 entry slot props. When present, the primary
+   *  Prepare application action renders (disabled with its reason when the
+   *  context disallows it) beside a Career profile link. Absent while the
+   *  host has not bound the application workspace — no dead controls. */
+  applicationEntry?: ApplicationEntrySlotProps;
 }) {
   const TitleTag = `h${headingLevel}` as "h1" | "h2" | "h3";
   const whyId = `${titleId}-why`;
@@ -236,6 +243,45 @@ export function DetailBody({
 
         <div className="detail-body rr-detail-content">
           <ActionLinks job={job} />
+
+          {applicationEntry && (
+            <div className="rr-detail-entry" role="group" aria-label="Application actions">
+              <button
+                type="button"
+                className="rr-detail-prepare"
+                disabled={
+                  applicationEntry.disabledReason !== null ||
+                  applicationEntry.targetHandle === null
+                }
+                aria-label={
+                  applicationEntry.roleContext?.title
+                    ? `Prepare application for ${applicationEntry.roleContext.title}`
+                    : "Prepare application"
+                }
+                onClick={() => {
+                  // Guard on the slot state at click time: a disabled or
+                  // handle-less entry never fires, and the exact requested
+                  // handle (alias preserved) is passed through unchanged.
+                  const handle = applicationEntry.targetHandle;
+                  if (handle !== null && applicationEntry.disabledReason === null) {
+                    applicationEntry.onPrepare(handle);
+                  }
+                }}
+              >
+                Prepare application
+              </button>
+              <button
+                type="button"
+                className="rr-detail-profile-link"
+                onClick={applicationEntry.onOpenProfile}
+              >
+                Career profile
+              </button>
+              {applicationEntry.disabledReason !== null && (
+                <p className="rr-detail-entry-reason">{applicationEntry.disabledReason}</p>
+              )}
+            </div>
+          )}
 
           {reviewFx && job.action_basis && (
             <div className="detail-review rr-detail-review" role="group" aria-label="Review actions">

@@ -5,6 +5,7 @@ import "../discovery/discovery.css";
 import { useFetch, type FetchState } from "../hooks";
 import type { ReviewFx } from "../reviewActions";
 import { JobDetail } from "./JobDetail";
+import type { ApplicationEntryBinding } from "./JobDetail";
 import { ReviewFeedback } from "./ReviewFeedback";
 import { usePhoneLayout } from "../discovery/usePhoneLayout";
 import { useDiscoveryFocus } from "../discovery/useDiscoveryFocus";
@@ -189,6 +190,7 @@ export function DiscoveryView({
   renderWorkspace,
   renderResults,
   focusAction,
+  applicationEntry,
 }: {
   dest: "browse" | "foryou";
   view: View;
@@ -238,6 +240,13 @@ export function DiscoveryView({
    * not wired by this branch.
    */
   focusAction?: ReactNode;
+  /**
+   * M07B task 07: application entry binding for the EXPLICITLY selected
+   * detail (pane/modal) and Focus. Never passed to the automatic desktop
+   * auto-preview pane — a transient preview is not a deliberate selection and
+   * must not offer a creation action. Absent while unbound.
+   */
+  applicationEntry?: ApplicationEntryBinding;
 }) {
   const phone = usePhoneLayout();
   // Local search-box state. The URL `q` is the source of truth: browser
@@ -624,6 +633,7 @@ export function DiscoveryView({
     detailState,
     resultsHeadingRef,
     onInspect: inspectDetail,
+    applicationEntry,
     onSessionEnd: (lastId, reason) => {
       if (reason !== "ordinary" || lastId === null) return;
       if (phone) {
@@ -656,6 +666,7 @@ export function DiscoveryView({
         fallbackFocus={resultsHeadingRef}
         reviewFx={reviewFx}
         presentation={presentation}
+        applicationEntry={applicationEntry}
       />
     );
   };

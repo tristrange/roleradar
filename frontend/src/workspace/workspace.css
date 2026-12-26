@@ -491,7 +491,11 @@ div.app.rr-ws-app-root {
 
 .rr-ws-bottomnav {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* Auto-balanced columns: identical to repeat(4, 1fr) with the four
+     pre-M07B items, and evenly five-way when the bound workspace adds
+     Applications (M07B task 07). */
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 2px;
   background: var(--rr-ws-paper);
   border-top: 1px solid var(--rr-ws-line);
@@ -730,4 +734,80 @@ div.app.rr-ws-app-root {
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* --- M07B task 07: application entry actions in the vacancy detail ------------------
+   The Prepare application / Career profile group renders inside DetailBody
+   (modal, pane and focus presentations). The modal presentation mounts
+   outside .rr-ws, so these classes are global (like the rr-detail-* classes
+   in detail.css) and consume the shared --rr-* tokens from design/tokens.css
+   with local fallbacks; they are only emitted while the host binds the
+   application workspace. */
+
+.rr-detail-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 14px;
+  background: var(--rr-tint, #e7efe4);
+}
+
+.rr-detail-prepare {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border: none;
+  border-radius: 12px;
+  background: var(--rr-accent, #175844);
+  color: var(--rr-on-accent, #fffefa);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.rr-detail-prepare:hover:not(:disabled) {
+  background: var(--rr-accent-strong, #103e31);
+}
+
+.rr-detail-prepare:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.rr-detail-entry-reason {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--rr-muted, #60726b);
+}
+
+.rr-detail-profile-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--rr-accent, #175844);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 560;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.rr-detail-profile-link:hover {
+  background: var(--rr-paper, #fffefa);
 }
