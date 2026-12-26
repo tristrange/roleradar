@@ -1,0 +1,401 @@
+/* M07B application workspace chrome (task 12). Consumes the Copenhagen
+   --rr-* tokens; no global selectors, no redefinition of shared tokens, so
+   existing screens are unaffected. Layout: header + stepper + two columns
+   (main step panel + private-notes sidebar) on desktop/tablet; single column
+   with a sticky bottom action bar above the safe area on phones (<=780px),
+   matching the approved 1440/390 reference captures. */
+
+.rr-app {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-md, 16px);
+  padding: var(--rr-space-lg, 24px);
+  max-width: 1200px;
+  margin: 0 auto;
+  color: var(--rr-ink, #193f35);
+}
+
+/* --- Header ---------------------------------------------------------------- */
+
+.rr-app-header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--rr-space-md, 16px);
+  flex-wrap: wrap;
+}
+
+.rr-app-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  padding: 4px 0;
+  font: inherit;
+  font-size: var(--rr-text-sm, 13px);
+  color: var(--rr-muted, #60726b);
+  cursor: pointer;
+}
+
+.rr-app-back:hover {
+  color: var(--rr-accent, #175844);
+}
+
+.rr-app-titleblock {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rr-app-title {
+  font-size: var(--rr-text-2xl, 28px);
+  overflow-wrap: anywhere;
+}
+
+.rr-app-subtitle {
+  color: var(--rr-muted, #60726b);
+  font-size: var(--rr-text-sm, 13px);
+  margin-top: 2px;
+}
+
+.rr-app-status {
+  align-self: center;
+  border-radius: var(--rr-radius-pill, 999px);
+  padding: 3px 12px;
+  font-size: var(--rr-text-xs, 12px);
+  font-weight: 600;
+  background: var(--rr-tint, #e7efe4);
+  color: var(--rr-accent, #175844);
+  white-space: nowrap;
+}
+
+.rr-app-status-applied,
+.rr-app-status-interview,
+.rr-app-status-offer {
+  background: var(--rr-ok-bg, #e0f2e6);
+  color: var(--rr-ok, #1e6b3a);
+}
+
+.rr-app-status-rejected,
+.rr-app-status-withdrawn {
+  background: var(--rr-danger-bg, #fbe9e9);
+  color: var(--rr-danger, #9c2b2b);
+}
+
+.rr-app-saveindicator {
+  align-self: center;
+  font-size: var(--rr-text-xs, 12px);
+  color: var(--rr-muted, #60726b);
+  white-space: nowrap;
+}
+
+/* --- Banners --------------------------------------------------------------- */
+
+.rr-app-banner {
+  border-radius: var(--rr-radius-md, 12px);
+  padding: 12px 16px;
+  font-size: var(--rr-text-sm, 13px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rr-app-banner-error {
+  background: var(--rr-danger-bg, #fbe9e9);
+  border: 1px solid var(--rr-danger-border, #eec5c5);
+  color: var(--rr-danger, #9c2b2b);
+}
+
+.rr-app-banner-warn {
+  background: var(--rr-warn-bg, #fbf0d3);
+  border: 1px solid var(--rr-gold, #f8cd85);
+  color: var(--rr-warn, #8a5a00);
+}
+
+.rr-app-banner-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* --- Buttons ------------------------------------------------------------------ */
+
+.rr-app-primary,
+.rr-app-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--rr-radius-pill, 999px);
+  padding: 10px 20px;
+  font: inherit;
+  font-size: var(--rr-text-sm, 13px);
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.rr-app-primary {
+  background: var(--rr-accent, #175844);
+  color: var(--rr-on-accent, #fffefa);
+}
+
+.rr-app-primary:hover:not(:disabled) {
+  background: var(--rr-accent-strong, #103e31);
+}
+
+.rr-app-secondary {
+  background: var(--rr-paper, #fffefa);
+  border-color: var(--rr-line, #dfe3d8);
+  color: var(--rr-ink, #193f35);
+}
+
+.rr-app-secondary:hover:not(:disabled) {
+  border-color: var(--rr-accent, #175844);
+}
+
+.rr-app-primary:disabled,
+.rr-app-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.rr-app-primary:focus-visible,
+.rr-app-secondary:focus-visible,
+.rr-app-back:focus-visible,
+.rr-app-step:focus-visible {
+  outline: 2px solid var(--rr-focus, #d88f5c);
+  outline-offset: 2px;
+}
+
+/* --- Stepper -------------------------------------------------------------------- */
+
+.rr-app-stepper {
+  display: flex;
+  gap: 4px;
+  background: var(--rr-tint, #e7efe4);
+  border-radius: var(--rr-radius-pill, 999px);
+  padding: 4px;
+}
+
+.rr-app-step {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  background: none;
+  border-radius: var(--rr-radius-pill, 999px);
+  padding: 8px 6px;
+  font: inherit;
+  font-size: var(--rr-text-sm, 13px);
+  color: var(--rr-muted, #60726b);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rr-app-step-current {
+  background: var(--rr-accent, #175844);
+  color: var(--rr-on-accent, #fffefa);
+  font-weight: 600;
+}
+
+.rr-app-step-done {
+  color: var(--rr-accent, #175844);
+}
+
+.rr-app-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: var(--rr-text-xs, 12px);
+  flex: none;
+}
+
+.rr-app-step-current .rr-app-step-index {
+  border-color: var(--rr-gold, #f8cd85);
+  color: var(--rr-gold, #f8cd85);
+}
+
+/* --- Columns ------------------------------------------------------------------------ */
+
+.rr-app-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--rr-space-lg, 24px);
+  align-items: start;
+}
+
+/* Task 14 — document steps (cv/letter) carry their own internal two-column
+   editor+preview layout; stacking the notes below avoids a narrow third
+   column squeezing the document preview. Higher specificity than the base
+   and the tablet rule so it wins at every width above the phone breakpoint. */
+.rr-app-columns.rr-app-columns-stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rr-app-main {
+  min-width: 0;
+}
+
+.rr-app-steppanel:focus {
+  outline: none;
+}
+
+.rr-app-steppanel:focus-visible {
+  outline: 2px solid var(--rr-focus, #d88f5c);
+  outline-offset: 4px;
+  border-radius: var(--rr-radius-md, 12px);
+}
+
+.rr-app-sidebar {
+  min-width: 0;
+}
+
+.rr-app-loading {
+  color: var(--rr-muted, #60726b);
+  padding: 24px 0;
+}
+
+/* --- Prepare root ---------------------------------------------------------------------- */
+
+.rr-app-prepare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-md, 16px);
+  background: var(--rr-paper, #fffefa);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-lg, 16px);
+  padding: var(--rr-space-lg, 24px);
+}
+
+.rr-app-rolefacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.rr-app-rolefacts dt {
+  font-size: var(--rr-text-xs, 12px);
+  color: var(--rr-muted, #60726b);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rr-app-rolefacts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+
+/* --- Documents row (apply step) ----------------------------------------------------------- */
+
+.rr-app-documents {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: var(--rr-space-md, 16px);
+}
+
+/* --- Action bar ----------------------------------------------------------------------------- */
+
+.rr-app-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-top: var(--rr-space-md, 16px);
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+}
+
+/* --- Preview overlay -------------------------------------------------------------------------- */
+
+.rr-app-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--rr-overlay, rgba(16, 22, 37, 0.45));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--rr-space-lg, 24px);
+  z-index: 60;
+}
+
+.rr-app-preview-dialog {
+  background: var(--rr-paper, #fffefa);
+  border-radius: var(--rr-radius-lg, 16px);
+  box-shadow: var(--rr-shadow-lg, 0 18px 50px rgba(14, 41, 44, 0.27));
+  max-width: 720px;
+  width: 100%;
+  max-height: 85vh;
+  overflow: auto;
+  padding: var(--rr-space-lg, 24px);
+}
+
+.rr-app-preview-dialog:focus {
+  outline: none;
+}
+
+/* --- Phone (<=780px): single column, sticky actions above the safe area --------------------- */
+
+@media (max-width: 780px) {
+  /* Task 14 — the shell's bottom navigation (.rr-ws-bottomnav) is an in-flow
+     flex row BELOW the scroll container (.rr-ws-content), not an overlay on
+     top of it. The shell already reserves the navigation height, so the
+     workspace must NOT add its own bottom offset: a sticky bar offset by the
+     nav height floated one navigation above the bottom nav and covered
+     content. Stick the action bar to the bottom of the scroll port (flush
+     against the top of the in-flow bottom nav) and keep only normal padding. */
+  .rr-app {
+    padding: var(--rr-space-md, 16px);
+  }
+
+  .rr-app-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rr-app-stepper {
+    overflow-x: auto;
+  }
+
+  .rr-app-step {
+    flex: 0 0 auto;
+    padding: 8px 10px;
+  }
+
+  .rr-app-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--rr-bg, #f8f7ef);
+    margin: 0 calc(-1 * var(--rr-space-md, 16px));
+    padding: 12px var(--rr-space-md, 16px);
+    border-top: 1px solid var(--rr-line, #dfe3d8);
+    z-index: 20;
+  }
+
+  .rr-app-title {
+    font-size: var(--rr-text-xl, 22px);
+  }
+}
+
+/* --- Tablet (781–1150px): compact two columns ------------------------------------------------ */
+
+@media (min-width: 781px) and (max-width: 1150px) {
+  .rr-app-columns {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+}
+
+/* --- Reduced motion ---------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-app *,
+  .rr-app *::before,
+  .rr-app *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
