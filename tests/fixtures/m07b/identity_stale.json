@@ -1,0 +1,8 @@
+{
+  "state": "stale",
+  "target_handle": 5001,
+  "current_vacancy_id": 5001,
+  "anchor_occurrence_id": 9001,
+  "reason": "the vacancy identity or membership changed since the basis was issued; refresh",
+  "basis": null
+}

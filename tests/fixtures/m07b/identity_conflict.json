@@ -1,0 +1,8 @@
+{
+  "state": "conflict",
+  "target_handle": 5005,
+  "current_vacancy_id": 5005,
+  "anchor_occurrence_id": 9005,
+  "reason": "several applications now resolve to this target; choose a record explicitly",
+  "basis": null
+}

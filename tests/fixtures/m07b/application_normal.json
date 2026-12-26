@@ -1,0 +1,78 @@
+{
+  "id": 101,
+  "revision": 2,
+  "status": "preparing",
+  "status_updated_at": "2026-12-21T09:30:00Z",
+  "identity": {
+    "state": "resolved",
+    "target_handle": 5001,
+    "current_vacancy_id": 5001,
+    "anchor_occurrence_id": 9001,
+    "reason": "",
+    "basis": "v1.eyJ2IjoxfQ.examplebasisvalue"
+  },
+  "notes": "Referred by a former colleague. Synthetic note.",
+  "reminder_date": "2027-01-15",
+  "draft": {
+    "revision": 2,
+    "snapshot": {
+      "profile_revision": 3,
+      "captured_at": "2026-12-21T09:35:00Z",
+      "facts": [
+        {
+          "fact_id": "exp-01",
+          "kind": "experience",
+          "role": "Backend Engineer",
+          "organization": "Example ApS",
+          "institution": null,
+          "credential": null,
+          "start_date": "2019-08-01",
+          "end_date": "2023-12-31",
+          "skills": ["Python", "PostgreSQL"],
+          "cv_line": "Built and operated Python backend services.",
+          "evidence": "Designed a PostgreSQL-backed ingestion pipeline handling daily batch runs.",
+          "note": null,
+          "skill": null
+        },
+        {
+          "fact_id": "skill-python",
+          "kind": "skill",
+          "role": null,
+          "organization": null,
+          "institution": null,
+          "credential": null,
+          "start_date": null,
+          "end_date": null,
+          "skills": [],
+          "cv_line": null,
+          "evidence": null,
+          "note": null,
+          "skill": "Python"
+        }
+      ]
+    },
+    "overrides": {
+      "exp-01": {
+        "included": true,
+        "cv_line": "Built and operated Python backend services at scale.",
+        "evidence": null
+      }
+    },
+    "selected_order": ["exp-01", "skill-python"],
+    "cv_text": "Ada Example — Backend Engineer\n\nExperience\nBackend Engineer, Example ApS (2019-08 - 2023-12)\nBuilt and operated Python backend services at scale.\n\nSkills\nPython, PostgreSQL, TypeScript",
+    "letter_text": "Dear Hiring Team,\n\nI am writing to apply for the advertised role. Synthetic letter body.\n\nKind regards,\nAda Example",
+    "letter_template": "standard",
+    "progress": "documents",
+    "updated_at": "2026-12-21T10:05:00Z",
+    "frozen": false
+  },
+  "history": [
+    {
+      "from_status": null,
+      "to_status": "preparing",
+      "recorded_at": "2026-12-21T09:30:00Z"
+    }
+  ],
+  "created_at": "2026-12-21T09:30:00Z",
+  "updated_at": "2026-12-21T10:05:00Z"
+}

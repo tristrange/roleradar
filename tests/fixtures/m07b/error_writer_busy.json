@@ -1,0 +1,4 @@
+{
+  "error": "writer_busy",
+  "message": "another catalog writer holds the database lock; retry shortly"
+}

@@ -1,0 +1,8 @@
+{
+  "state": "unavailable",
+  "target_handle": 5004,
+  "current_vacancy_id": null,
+  "anchor_occurrence_id": 9004,
+  "reason": "this target is withheld by the private read boundary and cannot take a write",
+  "basis": null
+}

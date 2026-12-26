@@ -1,0 +1,42 @@
+{
+  "revision": 3,
+  "display_name": "Ada Example",
+  "contact_email": "ada@example.test",
+  "contact_phone": "+45 00 00 00 00",
+  "summary": "Backend engineer with a focus on Python services. Synthetic example profile.",
+  "education": [
+    {
+      "fact_id": "edu-01",
+      "institution": "Example University",
+      "credential": "BSc Computer Science",
+      "start_date": "2015-09-01",
+      "end_date": "2019-06-30",
+      "note": null
+    }
+  ],
+  "experience": [
+    {
+      "fact_id": "exp-01",
+      "role": "Backend Engineer",
+      "organization": "Example ApS",
+      "start_date": "2019-08-01",
+      "end_date": "2023-12-31",
+      "skills": ["Python", "PostgreSQL"],
+      "cv_line": "Built and operated Python backend services.",
+      "evidence": "Designed a PostgreSQL-backed ingestion pipeline handling daily batch runs."
+    },
+    {
+      "fact_id": "exp-02",
+      "role": "Software Engineer",
+      "organization": "Sample Studio",
+      "start_date": "2024-01-15",
+      "end_date": null,
+      "skills": ["TypeScript", "React"],
+      "cv_line": "Frontend and tooling work in TypeScript.",
+      "evidence": "Maintained a React component library and its build tooling."
+    }
+  ],
+  "skills": ["Python", "PostgreSQL", "TypeScript"],
+  "updated_at": "2026-12-20T10:00:00Z",
+  "cleared_at": null
+}

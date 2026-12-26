@@ -1,0 +1,4 @@
+{
+  "error": "stale_revision",
+  "message": "the record changed since it was read; refresh and retry"
+}
