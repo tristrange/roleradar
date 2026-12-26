@@ -122,6 +122,19 @@ _NO_STORE_HEADERS = {"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache
 # Signed bigint maximum: route IDs beyond this cannot exist in the catalog.
 _MAX_ROUTE_ID = 9_223_372_036_854_775_807
 
+# Digit strings longer than this are refused BEFORE int() conversion: CPython
+# raises ValueError beyond its int-max-str-digits limit (default 4300), which
+# would otherwise surface as an unhandled 500. 19 digits cover the signed
+# bigint maximum, so no legitimate value is refused.
+_MAX_INT_DIGITS = 19
+
+# Safe upper bound for the list OFFSET: far beyond any realistic page depth
+# of a single-owner application list, well inside the bigint range PostgreSQL
+# accepts, and cheap to scan with the listing index. The frozen contract
+# model leaves offset unbounded (ge=0 only); the router caps it here before
+# the value reaches the database.
+_MAX_LIST_OFFSET = 1_000_000
+
 # Stable fact IDs are 1-64 characters. roleradar/applications/contracts.py
 # owns the bound; it is repeated here because the shared contract file is
 # frozen and the router re-checks list items the models do not bound.
@@ -183,8 +196,9 @@ def _guard_error_response(exc: HTTPException) -> JSONResponse:
 def _parse_route_id(raw: str) -> int | None:
     """Explicit strict route-ID parsing: plain ASCII digits, positive,
     bounded. Returns None for blank, signed, non-numeric, non-positive or
-    oversized values."""
-    if not raw or not raw.isascii() or not raw.isdigit():
+    oversized values. The digit count is bounded BEFORE int() so an
+    arbitrarily long digit string answers a sanitized 422, never a 500."""
+    if not raw or not raw.isascii() or not raw.isdigit() or len(raw) > _MAX_INT_DIGITS:
         return None
     value = int(raw)
     if value < 1 or value > _MAX_ROUTE_ID:
@@ -195,10 +209,11 @@ def _parse_route_id(raw: str) -> int | None:
 def _parse_query_int(
     raw: str | None, *, default: int, minimum: int, maximum: int | None
 ) -> int | JSONResponse:
-    """Explicit strict query-integer parsing (no coercion, no signs)."""
+    """Explicit strict query-integer parsing (no coercion, no signs). The
+    digit count is bounded BEFORE int() for the same reason as route IDs."""
     if raw is None:
         return default
-    if not raw or not raw.isascii() or not raw.isdigit():
+    if not raw or not raw.isascii() or not raw.isdigit() or len(raw) > _MAX_INT_DIGITS:
         return _validation_error("the query parameter must be a plain non-negative integer")
     value = int(raw)
     if value < minimum or (maximum is not None and value > maximum):
@@ -226,7 +241,7 @@ def _parse_list_query(request: Request) -> ApplicationListQuery | JSONResponse:
     )
     if isinstance(limit, JSONResponse):
         return limit
-    offset = _parse_query_int(params.get("offset"), default=0, minimum=0, maximum=None)
+    offset = _parse_query_int(params.get("offset"), default=0, minimum=0, maximum=_MAX_LIST_OFFSET)
     if isinstance(offset, JSONResponse):
         return offset
     return ApplicationListQuery(status=status, limit=limit, offset=offset)
@@ -307,13 +322,20 @@ def bind_application_guard(guard: ApplicationMutationGuard) -> ApplicationRouter
         @contextmanager
         def snapshot() -> Iterator[Session]:
             """One coherent read snapshot per request (REPEATABLE READ when
-            the factory is engine-bound), mirroring roleradar/api/app.py."""
+            the factory is engine-bound), mirroring roleradar/api/app.py.
+            The Session lifetime is explicit: it closes on success AND on
+            exception (the context managers unwind in order), so no request
+            leaks a session or a connection."""
             bind = session_factory.kw.get("bind")
             if isinstance(bind, Engine):
-                with bind.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
-                    yield Session(bind=conn)
+                with (
+                    bind.connect().execution_options(isolation_level="REPEATABLE READ") as conn,
+                    Session(bind=conn) as session,
+                ):
+                    yield session
             else:
-                yield session_factory()
+                with session_factory() as session:
+                    yield session
 
         async def run_guard(request: Request) -> bytes | JSONResponse:
             """Run the injected guard before any body parsing; re-enforce

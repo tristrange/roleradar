@@ -67,9 +67,24 @@ class FakeCreation:
 
 
 @dataclass
+class FakeBasis:
+    """One issued fake basis token: bound to a handle, a kind ("create" for
+    creation/entry bases, "target" for application-bound first-submission
+    bases) and — for target bases — the application ID, mirroring the real
+    CatalogIdentity payload binding so wrong-kind and other-application
+    bases are rejected exactly like the real validator rejects them."""
+
+    handle_id: int
+    kind: str
+    app_id: int | None
+    valid: bool = True
+
+
+@dataclass
 class FakeIdentity:
     """Typed fake of the task-04 `IdentityPort` plus its bound batch
-    projection `project_application_rows` (the 04/05 seam task 13 wires).
+    projection `project_application_rows` and bound first-submission
+    validator `validate_target_basis` (the 04/05 seam task 13 wires).
 
     Scripting model:
     - `creation[handle]` — how a handle resolves for creation; bases are
@@ -86,33 +101,42 @@ class FakeIdentity:
     role_contexts: dict[int, RoleContextOut | None] = field(default_factory=dict)
     projection_calls: list[list[int]] = field(default_factory=list)
     _basis_seq: int = 0
-    _basises: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    _basises: dict[str, FakeBasis] = field(default_factory=dict)
 
     # -- basis issuance -----------------------------------------------------
 
-    def _issue(self, handle_id: int) -> str:
+    def _issue(self, handle_id: int, *, kind: str, app_id: int | None = None) -> str:
         self._basis_seq += 1
-        token = f"fake-basis-{handle_id}-{self._basis_seq}"
-        self._basises[token] = (handle_id, True)
+        token = f"fake-basis-{kind}-{handle_id}-{self._basis_seq}"
+        self._basises[token] = FakeBasis(handle_id=handle_id, kind=kind, app_id=app_id)
         return token
 
     def invalidate(self, basis: str) -> None:
-        handle_id, _valid = self._basises.get(basis, (0, False))
-        self._basises[basis] = (handle_id, False)
+        entry = self._basises.get(basis)
+        if entry is not None:
+            self._basises[basis] = FakeBasis(
+                handle_id=entry.handle_id, kind=entry.kind, app_id=entry.app_id, valid=False
+            )
 
     # -- IdentityPort --------------------------------------------------------
 
     def issue_creation_basis(self, session: Session, handle_id: int, now: datetime) -> str | None:
         if handle_id not in self.creation:
             return None
-        return self._issue(handle_id)
+        return self._issue(handle_id, kind="create")
 
     def resolve_creation(
         self, session: Session, handle_id: int, basis: str, now: datetime
     ) -> ResolvedTarget:
         entry = self._basises.get(basis)
         creation = self.creation.get(handle_id)
-        if entry is None or not entry[1] or entry[0] != handle_id or creation is None:
+        if (
+            entry is None
+            or not entry.valid
+            or entry.kind != "create"
+            or entry.handle_id != handle_id
+            or creation is None
+        ):
             raise ApplicationError(
                 "stale_basis",
                 "the basis is invalid, superseded or for a different target; refresh and retry",
@@ -134,7 +158,7 @@ class FakeIdentity:
         return EntryContextOut(
             handle=handle_id,
             state="resolved",
-            basis=self._issue(handle_id),
+            basis=self._issue(handle_id, kind="create"),
             role_context=RoleContextOut(title="Synthetic Role", employer_label="Example ApS"),
             reason="",
             resumable_application_id=resumable[0].id if len(resumable) == 1 else None,
@@ -156,7 +180,11 @@ class FakeIdentity:
         self, session: Session, application: Application, now: datetime
     ) -> TargetIdentityOut:
         res = self._resolution_for(application)
-        basis = self._issue(application.target_handle) if res.state == "resolved" else None
+        basis = (
+            self._issue(application.target_handle, kind="target", app_id=application.id)
+            if res.state == "resolved"
+            else None
+        )
         return TargetIdentityOut(
             state=res.state,
             target_handle=application.target_handle,
@@ -164,6 +192,53 @@ class FakeIdentity:
             anchor_occurrence_id=res.anchor_id,
             reason=res.reason,
             basis=basis,
+        )
+
+    # -- bound first-submission validator (the 04/05/13 seam) ------------------
+
+    def validate_target_basis(
+        self, session: Session, application: Application, basis: str, now: datetime
+    ) -> TargetIdentityOut:
+        """Fake of CatalogIdentity.validate_target_basis, mirroring its check
+        order: token binding first (unknown, invalidated, wrong kind, wrong
+        handle or wrong application -> stale_basis), then the current
+        projection state (ambiguous/unavailable/missing mapped like the real
+        validator, anything else non-resolved -> stale_target)."""
+        entry = self._basises.get(basis)
+        if (
+            entry is None
+            or not entry.valid
+            or entry.kind != "target"
+            or entry.handle_id != application.target_handle
+            or entry.app_id != application.id
+        ):
+            raise ApplicationError(
+                "stale_basis",
+                "the basis is invalid, superseded or for a different target; refresh and retry",
+            )
+        res = self._resolution_for(application)
+        if res.state != "resolved":
+            if res.state == "ambiguous":
+                raise ApplicationError(
+                    "ambiguous_target", "the target is ambiguous; choose explicitly"
+                )
+            if res.state == "unavailable":
+                raise ApplicationError(
+                    "unavailable", "the target is temporarily unavailable; retry shortly"
+                )
+            if res.state == "missing":
+                raise ApplicationError("not_found", "application not found")
+            raise ApplicationError(
+                "stale_target",
+                "the captured target no longer resolves as issued; refresh the application",
+            )
+        return TargetIdentityOut(
+            state="resolved",
+            target_handle=application.target_handle,
+            current_vacancy_id=res.canon_id,
+            anchor_occurrence_id=res.anchor_id,
+            reason=res.reason,
+            basis=self._issue(application.target_handle, kind="target", app_id=application.id),
         )
 
     def _find_resumable_by_canon(self, session: Session, canon_id: int) -> list[Application]:
@@ -213,14 +288,16 @@ _fake_port_check: IdentityPort = FakeIdentity()
 def make_service(
     engine: Engine, identity: FakeIdentity | None = None, clock: Clock | None = None
 ) -> tuple[ApplicationService, FakeIdentity, Clock]:
-    """Wire the service exactly like task 13 will: engine, identity adapter,
-    its bound batch projection, and the clock."""
+    """Wire the service exactly like task 13 does: engine, identity adapter,
+    its bound batch projection, its bound first-submission validator, and the
+    clock — one fake identity instance across reads and writes."""
     identity = identity or FakeIdentity()
     clock = clock or Clock()
     service = create_application_service(
         engine=engine,
         identity=identity,
         project_application_rows=identity.project_application_rows,
+        validate_target_basis=identity.validate_target_basis,
         now=clock,
     )
     return service, identity, clock

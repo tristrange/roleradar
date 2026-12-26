@@ -401,6 +401,13 @@ def test_submission_requires_resolved_target(engine, session_factory) -> None:
     service, identity, _clock = make_service(engine)
     occ_id, handle = seed_occurrence(session_factory)
     app_id = create_app(session_factory, service, identity, handle, occ_id, canon_id=handle)
+    with session_factory() as session:
+        # A valid application-bound target basis issued while resolved...
+        detail = service.get_application(session, app_id, NOW)
+        assert detail.identity.state == "resolved"
+        basis = detail.identity.basis
+        assert basis is not None
+    # ...then the target association is lost (source loss / erasure).
     identity.resolutions[app_id] = FakeResolution(state="unlinked", title=None, employer=None)
     with session_factory() as session:
         detail = service.get_application(session, app_id, NOW)
@@ -416,7 +423,7 @@ def test_submission_requires_resolved_target(engine, session_factory) -> None:
                     revision=1,
                     to_status=ApplicationStatus.APPLIED,
                     confirm_submit=True,
-                    basis="fake-basis-stale",
+                    basis=basis,
                     acknowledge_missing_cv=True,
                     acknowledge_missing_letter=True,
                 ),

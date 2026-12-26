@@ -12,7 +12,13 @@ keep working without the lock. Each mutation is ONE transaction: any failure
 rolls the whole change back. The identity port is injected by the integrator
 (task 13); tests use a typed fake. The bounded batch list projection
 (`project_application_rows`, exported by task 04 as a bound method on its
-concrete identity adapter) is injected the same way.
+concrete identity adapter) is injected the same way, together with the
+application-bound first-submission validator (`validate_target_basis`, the
+same adapter's bound method) — one CatalogIdentity instance per configured
+app serves reads, creation and first-submission revalidation so issued bases
+verify. FIRST submission (preparing -> applied) requires the exact
+application-bound target basis under the writer lock; a creation basis is
+never accepted there (create/resume alone uses `resolve_creation`).
 
 Concurrency model (desired-state idempotence): a mutation whose requested end
 state already holds is a no-op success — this protects double clicks, lost
@@ -67,6 +73,7 @@ from roleradar.applications.contracts import (
     DraftPut,
     RoleContextOut,
     StatusTransitionRequest,
+    TargetIdentityOut,
     TargetIdentityState,
     UpdateApplicationRequest,
 )
@@ -91,6 +98,17 @@ type ProjectApplicationRows = Callable[
     [Session, Sequence[Application], datetime],
     Mapping[int, tuple[TargetIdentityState, str | None, str | None]],
 ]
+
+# The write-time first-submission validator exported by task 04 as a bound
+# method on its concrete identity adapter: (session, application, basis, now)
+# -> the fresh target projection. It re-projects the application's CURRENT
+# target under the service's writer lock and requires the exact
+# application-bound target basis (kind, application ID, handle, scope member
+# set and captured anchor all re-derived) — a creation basis is NEVER
+# accepted here (no creation-token fallback). Task 13 injects the bound
+# method of the same CatalogIdentity instance that issues the bases; unit
+# tests inject a fake. Create/resume stays on IdentityPort.resolve_creation.
+type ValidateTargetBasis = Callable[[Session, Application, str, datetime], TargetIdentityOut]
 
 _PREPARING = ApplicationStatus.PREPARING.value
 
@@ -132,11 +150,13 @@ class ApplicationService:
         engine: Engine,
         identity: IdentityPort,
         project_application_rows: ProjectApplicationRows,
+        validate_target_basis: ValidateTargetBasis,
         now: Callable[[], datetime],
     ) -> None:
         self._engine = engine
         self._identity = identity
         self._project_rows = project_application_rows
+        self._validate_target_basis = validate_target_basis
         self._now = now
 
     # -- writer lock + transaction wrapper ------------------------------------
@@ -711,19 +731,18 @@ class ApplicationService:
                 raise ApplicationError(
                     "invalid_transition", "submission requires explicit owner confirmation"
                 )
-            target = self._identity.revalidate_target(session, app, now)
-            if target.state != "resolved":
-                raise ApplicationError(
-                    "stale_target",
-                    "the captured target no longer resolves as issued; refresh the application",
-                )
             if body.basis is None:
                 raise ApplicationError(
                     "stale_basis", "first submission requires a fresh target basis"
                 )
-            # Raises typed stale_basis / ambiguous_target / not_found /
-            # unavailable when the basis no longer matches the current target.
-            self._identity.resolve_creation(session, app.target_handle, body.basis, now)
+            # The injected application-bound validator re-projects the current
+            # target UNDER this lock and requires the exact target basis
+            # (kind, application ID, handle, scope, member set and captured
+            # anchor all re-derived). Raises typed stale_basis / stale_target /
+            # ambiguous_target / not_found / unavailable on any mismatch. A
+            # creation basis is never accepted here (no creation-token
+            # fallback); create/resume alone uses resolve_creation.
+            self._validate_target_basis(session, app, body.basis, now)
             draft = repo.get_draft(session, app.id)
             cv_present = draft is not None and draft.cv_text is not None
             letter_present = draft is not None and draft.letter_text is not None
@@ -846,18 +865,27 @@ def create_application_service(
     engine: Engine,
     identity: IdentityPort,
     project_application_rows: ProjectApplicationRows,
+    validate_target_basis: ValidateTargetBasis,
     now: Callable[[], datetime],
 ) -> ApplicationService:
     """The factory task 13 wires: the shared engine (for the advisory writer
     lock), the task-04 identity adapter, its bound `project_application_rows`
-    batch projection, and the UTC clock. Callers pass their own session per
-    call; the service commits it while holding the writer lock."""
+    batch projection, its bound `validate_target_basis` first-submission
+    validator (the SAME CatalogIdentity instance across reads and writes, so
+    issued bases verify), and the UTC clock. Callers pass their own session
+    per call; the service commits it while holding the writer lock."""
     return ApplicationService(
         engine=engine,
         identity=identity,
         project_application_rows=project_application_rows,
+        validate_target_basis=validate_target_basis,
         now=now,
     )
 
 
-__all__ = ["ApplicationService", "ProjectApplicationRows", "create_application_service"]
+__all__ = [
+    "ApplicationService",
+    "ProjectApplicationRows",
+    "ValidateTargetBasis",
+    "create_application_service",
+]

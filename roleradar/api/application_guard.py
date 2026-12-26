@@ -9,9 +9,13 @@ same contract:
 
 - **Local mode** (`deployment is None`): loopback `Host`, an exact same
   loopback `Origin` when one is supplied (absent Origin allowed for CLI
-  clients), a bounded JSON body (16 KiB cap on both `Content-Length` and the
-  actual streamed body), `application/json` content type when present, and
-  valid JSON. Typed, sanitized errors only — input values are never echoed.
+  clients), a bounded JSON body (16 KiB cap on the declared `Content-Length`
+  and enforced WHILE streaming the actual body — an absent or understated
+  length never causes an unbounded buffer), an exact `application/json`
+  media type when a content type is present (never substring matching), no
+  duplicate or conflicting `Content-Length`/`Transfer-Encoding`/content-type
+  headers, and valid JSON. Typed, sanitized errors only — input values are
+  never echoed.
 - **Private mode** (`deployment` set): defense-in-depth re-check beside the
   ASGI boundary middleware (`PrivateBoundaryMiddleware`) — exactly one
   `Host` equal to the configured private authority, exactly one `Origin`
@@ -73,6 +77,66 @@ def _err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"error": code, "message": message})
 
 
+def _check_length_and_type(request: Request, *, require_type: bool) -> None:
+    """Strict Content-Length and Content-Type checks shared by both branches.
+
+    Rejects duplicate or conflicting lengths (repeated Content-Length, or
+    Content-Length together with Transfer-Encoding), malformed lengths
+    (anything but plain ASCII digits — signs, padding and junk included) and
+    declared lengths over the cap, plus duplicate or non-JSON content types.
+    The media type must be exactly `application/json` (parameters such as
+    `charset` allowed) — never substring matching, so `application/jsonp`
+    or `text/application/json` are refused. Local mode allows an absent
+    content type (CLI clients); private mode requires exactly one.
+    """
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1:
+        raise _err(400, "invalid_request", "malformed Content-Length header")
+    if lengths and request.headers.getlist("transfer-encoding"):
+        raise _err(400, "invalid_request", "malformed Content-Length header")
+    if lengths:
+        raw_length = lengths[0].strip()
+        if not raw_length.isdigit():
+            raise _err(400, "invalid_request", "malformed Content-Length header")
+        if int(raw_length) > MAX_APPLICATION_BODY_BYTES:
+            raise _err(413, "body_too_large", "the request body exceeds the size bound")
+    content_types = request.headers.getlist("content-type")
+    if len(content_types) > 1:
+        raise _err(
+            415,
+            "unsupported_media_type",
+            "application mutations require a JSON body",
+        )
+    if content_types:
+        if content_types[0].split(";", 1)[0].strip().lower() != "application/json":
+            raise _err(
+                415,
+                "unsupported_media_type",
+                "application mutations require a JSON body",
+            )
+    elif require_type:
+        raise _err(
+            415,
+            "unsupported_media_type",
+            "application mutations require a JSON body",
+        )
+
+
+async def _read_bounded_body(request: Request) -> bytes:
+    """Read the request body WHILE streaming, rejecting as soon as the
+    accumulated bytes cross the cap — including when no Content-Length is
+    present. Never buffer-then-check: an unbounded body is never held in
+    memory whole."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_APPLICATION_BODY_BYTES:
+            raise _err(413, "body_too_large", "the request body exceeds the size bound")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def guard_application_mutation(
     request: Request, deployment: PrivateDeployment | None
 ) -> bytes:
@@ -90,7 +154,8 @@ async def guard_application_mutation(
 
 async def _guard_local(request: Request) -> bytes:
     """Local-mode guard: loopback Host, same-origin Origin when supplied,
-    bounded JSON body. Mirrors `_review_guard`'s local branch in app.py."""
+    strict length/type headers and a stream-bounded JSON body. Mirrors
+    `_review_guard`'s local branch in app.py."""
     host_header = request.headers.get("host", "")
     if _loopback_hostname(host_header) is None:
         raise _err(
@@ -122,27 +187,8 @@ async def _guard_local(request: Request) -> bytes:
                 "cross_origin",
                 "application mutations require the exact same loopback origin",
             )
-    content_length = request.headers.get("content-length")
-    if content_length is not None:
-        try:
-            if int(content_length) > MAX_APPLICATION_BODY_BYTES:
-                raise _err(
-                    413,
-                    "body_too_large",
-                    "the request body exceeds the size bound",
-                )
-        except ValueError:
-            raise _err(400, "invalid_request", "malformed Content-Length header") from None
-    raw = await request.body()
-    if len(raw) > MAX_APPLICATION_BODY_BYTES:
-        raise _err(413, "body_too_large", "the request body exceeds the size bound")
-    content_type = request.headers.get("content-type", "")
-    if content_type and "application/json" not in content_type.lower():
-        raise _err(
-            415,
-            "unsupported_media_type",
-            "application mutations require a JSON body",
-        )
+    _check_length_and_type(request, require_type=False)
+    raw = await _read_bounded_body(request)
     try:
         json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -153,8 +199,9 @@ async def _guard_local(request: Request) -> bytes:
 async def _guard_private(request: Request, deployment: PrivateDeployment) -> bytes:
     """Private-mode guard (defense in depth beside the boundary middleware):
     one Host equal to the private authority, one exact private Origin,
-    same-origin fetch metadata when present, a single JSON content type, and
-    the 16 KiB cap. Mirrors `_private_review_guard` in app.py."""
+    same-origin fetch metadata when present, strict length/type headers and
+    the stream-bounded 16 KiB cap. Mirrors `_private_review_guard` in app.py;
+    the boundary middleware's own safeguards are unchanged."""
     hosts = request.headers.getlist("host")
     if len(hosts) != 1 or hosts[0].strip().lower() != deployment.authority:
         raise _err(403, "bad_host", "the Host must be the one configured private authority")
@@ -168,27 +215,8 @@ async def _guard_private(request: Request, deployment: PrivateDeployment) -> byt
     sites = request.headers.getlist("sec-fetch-site")
     if any(v.strip().lower() != "same-origin" for v in sites):
         raise _err(403, "fetch_metadata", "conflicting fetch metadata is refused")
-    content_types = request.headers.getlist("content-type")
-    if len(content_types) != 1 or content_types[0].split(";", 1)[0].strip().lower() != (
-        "application/json"
-    ):
-        raise _err(
-            415,
-            "unsupported_media_type",
-            "application mutations require a JSON body",
-        )
-    lengths = request.headers.getlist("content-length")
-    if len(lengths) > 1:
-        raise _err(400, "invalid_request", "malformed Content-Length header")
-    if lengths:
-        raw_length = lengths[0].strip()
-        if not raw_length.isdigit():
-            raise _err(400, "invalid_request", "malformed Content-Length header")
-        if int(raw_length) > MAX_APPLICATION_BODY_BYTES:
-            raise _err(413, "body_too_large", "the request body exceeds the size bound")
-    raw = await request.body()
-    if len(raw) > MAX_APPLICATION_BODY_BYTES:
-        raise _err(413, "body_too_large", "the request body exceeds the size bound")
+    _check_length_and_type(request, require_type=True)
+    raw = await _read_bounded_body(request)
     try:
         json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError):
