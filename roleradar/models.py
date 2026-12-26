@@ -696,12 +696,14 @@ SUBMITTED_STATUSES: frozenset[ApplicationStatus] = frozenset(
 
 
 class DraftProgress(enum.StrEnum):
-    """The four workspace steps (task 12 layout); NULL means not started."""
+    """The four workspace steps (task 12 layout). Profile setup is a SEPARATE
+    workspace root, not a draft step — progress tracks only the application
+    steps: fit, cv, letter, apply. NULL means not started."""
 
-    PROFILE = "profile"
     FIT = "fit"
-    DOCUMENTS = "documents"
-    REVIEW = "review"
+    CV = "cv"
+    LETTER = "letter"
+    APPLY = "apply"
 
 
 class CareerProfile(Base):
@@ -731,7 +733,10 @@ class CareerProfile(Base):
     # Ordered fact documents: lists of entries each with a stable `fact_id`.
     education: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
     experience: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
-    skills: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    # Skills are first-class facts with stable server-assigned `fact_id`s, like
+    # education/experience: a list of {"fact_id": str, "name": str} objects, so
+    # drafts select skills by stable ID and the selection round-trips.
+    skills: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -815,7 +820,7 @@ class ApplicationDraft(Base):
     __tablename__ = "application_drafts"
     __table_args__ = (
         CheckConstraint(
-            "progress IN ('profile', 'fit', 'documents', 'review') OR progress IS NULL",
+            "progress IN ('fit', 'cv', 'letter', 'apply') OR progress IS NULL",
             name="ck_application_draft_progress",
         ),
     )

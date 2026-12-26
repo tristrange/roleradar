@@ -22,12 +22,15 @@ import type {
     ApplicationErrorBody,
     ApplicationList,
     CareerProfile,
+    EntryContext,
     TargetIdentity,
 } from "./contracts";
 import {
     APPLICATION_LIST,
     APPLICATION_NORMAL,
     APPLICATION_UNLINKED,
+    ENTRY_CONTEXT,
+    ENTRY_CONTEXT_CONFLICT,
     ERROR_STALE_REVISION,
     ERROR_WRITER_BUSY,
     IDENTITY_CONFLICT,
@@ -46,8 +49,7 @@ function loadJson(name: string): unknown {
     return JSON.parse(readFileSync(resolve(FIXTURES, name), "utf-8"));
 }
 
-// --- Runtime shape guards (the wire types are compile-time; these check the
-// --- actual JSON the Python side serializes) -----------------------------------
+// --- Runtime shape guards -----------------------------------------------------
 
 function isRecord(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -87,6 +89,7 @@ function assertApplicationDetail(v: unknown): asserts v is ApplicationDetail {
         ["preparing", "applied", "interview", "offer", "rejected", "withdrawn"],
     ).toContain(o.status);
     assertTargetIdentity(o.identity);
+    expect("role_context" in o).toBe(true);
     expect("notes" in o).toBe(true);
     expect("reminder_date" in o).toBe(true);
     expect("draft" in o).toBe(true);
@@ -113,7 +116,22 @@ function assertApplicationList(v: unknown): asserts v is ApplicationList {
         expect("draft" in it).toBe(false);
         expect("notes" in it).toBe(false);
         expect(typeof it.notes_present).toBe("boolean");
+        // Minimal current display fields present (null for unlinked):
+        expect("current_title" in it).toBe(true);
+        expect("current_employer" in it).toBe(true);
     }
+}
+
+function assertEntryContext(v: unknown): asserts v is EntryContext {
+    expect(isRecord(v)).toBe(true);
+    const o = v as Record<string, unknown>;
+    expect(typeof o.handle).toBe("number");
+    expect(typeof o.state).toBe("string");
+    expect("basis" in o).toBe(true);
+    expect("role_context" in o).toBe(true);
+    expect(typeof o.reason).toBe("string");
+    expect("resumable_application_id" in o).toBe(true);
+    expect(typeof o.conflict).toBe("boolean");
 }
 
 function assertErrorBody(v: unknown): asserts v is ApplicationErrorBody {
@@ -150,6 +168,7 @@ describe("shared JSON fixtures validate against the TS wire shapes", () => {
         expect(d.identity.current_vacancy_id).toBeNull();
         expect(d.identity.anchor_occurrence_id).toBeNull();
         expect(d.identity.basis).toBeNull();
+        expect(d.role_context).toBeNull(); // no job payload escapes
         // Owner-authored material survives source disappearance:
         expect(d.notes).not.toBeNull();
         expect(d.draft?.frozen).toBe(true);
@@ -158,6 +177,15 @@ describe("shared JSON fixtures validate against the TS wire shapes", () => {
     });
     it("application_list.json (bounded, minimal rows)", () => {
         assertApplicationList(loadJson("application_list.json"));
+    });
+    it("entry_context.json (creation-context read)", () => {
+        assertEntryContext(loadJson("entry_context.json"));
+    });
+    it("entry_context_conflict.json (explicit conflict selection)", () => {
+        const raw = loadJson("entry_context_conflict.json");
+        assertEntryContext(raw);
+        expect((raw as EntryContext).conflict).toBe(true);
+        expect((raw as EntryContext).basis).toBeNull();
     });
     it("identity_stale.json", () => {
         assertTargetIdentity(loadJson("identity_stale.json"));
@@ -195,6 +223,12 @@ describe("fixtures.ts constants match the shared JSON examples", () => {
     });
     it("APPLICATION_LIST == application_list.json", () => {
         expect(APPLICATION_LIST).toEqual(loadJson("application_list.json"));
+    });
+    it("ENTRY_CONTEXT == entry_context.json", () => {
+        expect(ENTRY_CONTEXT).toEqual(loadJson("entry_context.json"));
+    });
+    it("ENTRY_CONTEXT_CONFLICT == entry_context_conflict.json", () => {
+        expect(ENTRY_CONTEXT_CONFLICT).toEqual(loadJson("entry_context_conflict.json"));
     });
     it("IDENTITY_STALE == identity_stale.json", () => {
         expect(IDENTITY_STALE).toEqual(loadJson("identity_stale.json"));
@@ -239,5 +273,54 @@ describe("evidence snapshots contain only user-authored profile facts", () => {
                 ].sort(),
             );
         }
+    });
+
+    it("snapshot captures profile identity for reconstruction after clear", () => {
+        const detail = loadJson("application_normal.json") as ApplicationDetail;
+        const snap = detail.draft?.snapshot;
+        expect(snap).not.toBeNull();
+        expect(snap?.display_name).toBe("Ada Example");
+        expect(snap?.contact_email).toBe("ada@example.test");
+        // The submitted document is reconstructable from the snapshot alone:
+        expect(snap?.facts.length).toBeGreaterThan(0);
+    });
+
+    it("fixture CV contains no unsupported claim such as 'at scale'", () => {
+        const detail = loadJson("application_normal.json") as ApplicationDetail;
+        const cv = detail.draft?.cv_text ?? "";
+        expect(cv.toLowerCase()).not.toContain("at scale");
+        // Overrides must not introduce unsupported claims either:
+        for (const o of Object.values(detail.draft?.overrides ?? {})) {
+            expect((o.cv_line ?? "").toLowerCase()).not.toContain("at scale");
+        }
+    });
+
+    it("skills are first-class facts with stable IDs", () => {
+        const profile = loadJson("profile_normal.json") as CareerProfile;
+        expect(profile.skills.length).toBeGreaterThan(0);
+        for (const s of profile.skills) {
+            expect(typeof s.fact_id).toBe("string");
+            expect(s.fact_id.length).toBeGreaterThan(0);
+            expect(typeof s.name).toBe("string");
+        }
+        // The draft selects a skill by its stable fact_id:
+        const detail = loadJson("application_normal.json") as ApplicationDetail;
+        expect(detail.draft?.selected_order).toContain("skill-01");
+    });
+});
+
+// --- Draft progress uses the four workspace steps --------------------------------
+
+describe("draft progress uses fit/cv/letter/apply", () => {
+    it("fixture progress values are valid workspace steps", () => {
+        const valid = ["fit", "cv", "letter", "apply", null];
+        const normal = loadJson("application_normal.json") as ApplicationDetail;
+        const unlinked = loadJson("application_unlinked.json") as ApplicationDetail;
+        expect(valid).toContain(normal.draft?.progress ?? null);
+        expect(valid).toContain(unlinked.draft?.progress ?? null);
+        // 'profile'/'documents'/'review' are NOT draft steps (profile is separate):
+        expect(normal.draft?.progress).not.toBe("profile");
+        expect(normal.draft?.progress).not.toBe("documents");
+        expect(normal.draft?.progress).not.toBe("review");
     });
 });

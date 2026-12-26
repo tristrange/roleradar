@@ -16,18 +16,24 @@
 
 Runs against its own disposable databases; the shared test database is
 untouched. Synthetic data only.
+
+Each run uses PER-RUN unique database names (a UUID suffix) and cleans up only
+the databases it created — fixed sibling names are never dropped, so parallel
+or repeated runs cannot destroy each other's databases. The restore owner is
+derived from the connection user, never hardcoded.
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from datetime import UTC, date, datetime
 
 import psycopg
 import pytest
 from alembic.config import Config as AlembicConfig
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import sessionmaker
 
 from alembic import command
@@ -47,15 +53,54 @@ TEST_URL = os.environ.get(
     "ROLERADAR_TEST_DATABASE_URL",
     "postgresql+psycopg://roleradar:roleradar@127.0.0.1:5432/roleradar_test",
 )
-MIG_DB = "roleradar_m07b01_mig"
-MIG_URL = TEST_URL.rsplit("/", 1)[0] + f"/{MIG_DB}"
-BAK_DB = "roleradar_m07b01_bak"
-BAK_URL = TEST_URL.rsplit("/", 1)[0] + f"/{BAK_DB}"
-COLD_DB = "roleradar_m07b01_cold"
-COLD_URL = TEST_URL.rsplit("/", 1)[0] + f"/{COLD_DB}"
+
+# Per-run unique suffix so concurrent/repeated runs never collide or drop a
+# sibling run's databases.
+_RUN = uuid.uuid4().hex[:12]
+_BASE = TEST_URL.rsplit("/", 1)[0]
 ADMIN_URL = (
     TEST_URL.replace("postgresql+psycopg://", "postgresql://").rsplit("/", 1)[0] + "/postgres"
 )
+
+# Databases created by THIS run, tracked for cleanup of only our own resources.
+_CREATED: list[str] = []
+
+
+def _db_name(kind: str) -> str:
+    return f"roleradar_m07b01_{kind}_{_RUN}"
+
+
+def _url_for(name: str) -> str:
+    return f"{_BASE}/{name}"
+
+
+def _db_user() -> str:
+    """The connecting role, derived from the URL — never hardcoded."""
+    return make_url(TEST_URL).username or "roleradar"
+
+
+def _drop_create(name: str) -> None:
+    """Create a fresh database owned by this run; track it for cleanup."""
+    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        conn.execute(f"CREATE DATABASE {name}")
+    if name not in _CREATED:
+        _CREATED.append(name)
+
+
+def _cleanup() -> None:
+    """Drop only the databases this run created."""
+    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+        for name in _CREATED:
+            conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+    _CREATED.clear()
+
+
+@pytest.fixture(autouse=True)
+def _run_cleanup():
+    yield
+    _cleanup()
+
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ROLERADAR_SKIP_MIGRATION_TEST") == "1",
@@ -74,12 +119,6 @@ def _alembic(url: str) -> AlembicConfig:
     cfg = AlembicConfig("alembic.ini")
     cfg.set_main_option("sqlalchemy.url", url)
     return cfg
-
-
-def _drop_create(name: str) -> None:
-    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        conn.execute(f"CREATE DATABASE {name}")
 
 
 def _engine(url: str) -> Engine:
@@ -138,6 +177,10 @@ def _seed_application(sf: sessionmaker, occurrence_id: int, handle: int) -> int:
                 evidence_snapshot={
                     "profile_revision": 1,
                     "captured_at": NOW.isoformat(),
+                    "display_name": "Ada Example",
+                    "contact_email": None,
+                    "contact_phone": None,
+                    "summary": None,
                     "facts": [
                         {
                             "fact_id": "exp-01",
@@ -161,7 +204,7 @@ def _seed_application(sf: sessionmaker, occurrence_id: int, handle: int) -> int:
                 cv_text="Synthetic CV text",
                 letter_text=None,
                 letter_template=None,
-                progress="documents",
+                progress="cv",
                 updated_at=NOW,
             )
         )
@@ -181,40 +224,40 @@ def _seed_application(sf: sessionmaker, occurrence_id: int, handle: int) -> int:
 
 
 def test_cold_start_reaches_head_twice() -> None:
-    _drop_create(COLD_DB)
+    cold_db = _db_name("cold")
+    _drop_create(cold_db)
+    cold_url = _url_for(cold_db)
+    cfg = _alembic(cold_url)
+    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "head")  # repeat head is a no-op
+    eng = _engine(cold_url)
     try:
-        cfg = _alembic(COLD_URL)
-        command.upgrade(cfg, "head")
-        command.upgrade(cfg, "head")  # repeat head is a no-op
-        eng = _engine(COLD_URL)
-        try:
-            with eng.connect() as conn:
-                tables = {
-                    r[0]
-                    for r in conn.execute(
-                        text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-                    )
-                }
-                assert set(_NEW_TABLES) <= tables
-                for t in _NEW_TABLES:
-                    count = conn.execute(text(f"SELECT count(*) FROM {t}")).scalar_one()
-                    assert count == 0, f"{t} starts empty on a cold start"
-        finally:
-            eng.dispose()
+        with eng.connect() as conn:
+            tables = {
+                r[0]
+                for r in conn.execute(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+                )
+            }
+            assert set(_NEW_TABLES) <= tables
+            for t in _NEW_TABLES:
+                count = conn.execute(text(f"SELECT count(*) FROM {t}")).scalar_one()
+                assert count == 0, f"{t} starts empty on a cold start"
     finally:
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {COLD_DB} WITH (FORCE)")
+        eng.dispose()
 
 
 # --- Upgrade from a populated prior schema --------------------------------------
 
 
 def test_upgrade_from_populated_0008_keeps_catalog() -> None:
-    _drop_create(MIG_DB)
-    eng = _engine(MIG_URL)
+    mig_db = _db_name("mig")
+    _drop_create(mig_db)
+    mig_url = _url_for(mig_db)
+    eng = _engine(mig_url)
     try:
         # Upgrade only to 0008, seed catalog + a decision, then upgrade to head.
-        command.upgrade(_alembic(MIG_URL), "0008_vacancy_decisions")
+        command.upgrade(_alembic(mig_url), "0008_vacancy_decisions")
         sf = sessionmaker(bind=eng, expire_on_commit=False)
         occurrence_id, handle = _seed_catalog(sf)
         with sf() as session:
@@ -227,8 +270,8 @@ def test_upgrade_from_populated_0008_keeps_catalog() -> None:
             )
             session.commit()
 
-        command.upgrade(_alembic(MIG_URL), "head")
-        command.upgrade(_alembic(MIG_URL), "head")  # idempotent at head
+        command.upgrade(_alembic(mig_url), "head")
+        command.upgrade(_alembic(mig_url), "head")  # idempotent at head
 
         with eng.connect() as conn:
             # Existing catalog and decision rows are intact.
@@ -241,18 +284,18 @@ def test_upgrade_from_populated_0008_keeps_catalog() -> None:
                 assert conn.execute(text(f"SELECT count(*) FROM {t}")).scalar_one() == 0
     finally:
         eng.dispose()
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {MIG_DB} WITH (FORCE)")
 
 
 # --- FK erasure: SET NULL without cascading loss --------------------------------
 
 
 def test_fk_erasure_clears_anchor_without_deleting_record() -> None:
-    _drop_create(MIG_DB)
-    eng = _engine(MIG_URL)
+    mig_db = _db_name("mig")
+    _drop_create(mig_db)
+    mig_url = _url_for(mig_db)
+    eng = _engine(mig_url)
     try:
-        command.upgrade(_alembic(MIG_URL), "head")
+        command.upgrade(_alembic(mig_url), "head")
         sf = sessionmaker(bind=eng, expire_on_commit=False)
         occurrence_id, handle = _seed_catalog(sf)
         app_id = _seed_application(sf, occurrence_id, handle=handle)
@@ -277,31 +320,31 @@ def test_fk_erasure_clears_anchor_without_deleting_record() -> None:
             assert len(events) == 1, "status history survives"
     finally:
         eng.dispose()
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {MIG_DB} WITH (FORCE)")
 
 
 # --- Downgrade protection ---------------------------------------------------------
 
 
 def test_downgrade_refuses_when_populated() -> None:
-    _drop_create(MIG_DB)
-    eng = _engine(MIG_URL)
+    mig_db = _db_name("mig")
+    _drop_create(mig_db)
+    mig_url = _url_for(mig_db)
+    eng = _engine(mig_url)
     try:
-        command.upgrade(_alembic(MIG_URL), "head")
+        command.upgrade(_alembic(mig_url), "head")
         sf = sessionmaker(bind=eng, expire_on_commit=False)
         occurrence_id, handle = _seed_catalog(sf)
         _seed_application(sf, occurrence_id, handle=handle)
 
         with pytest.raises(RuntimeError, match="refusing to downgrade"):
-            command.downgrade(_alembic(MIG_URL), "0008_vacancy_decisions")
+            command.downgrade(_alembic(mig_url), "0008_vacancy_decisions")
 
         # Once the owner's records are explicitly removed, downgrade succeeds.
         with sf() as session:
             for app in session.query(Application).all():
                 session.delete(app)
             session.commit()
-        command.downgrade(_alembic(MIG_URL), "0008_vacancy_decisions")
+        command.downgrade(_alembic(mig_url), "0008_vacancy_decisions")
         with eng.connect() as conn:
             tables = {
                 r[0]
@@ -314,18 +357,19 @@ def test_downgrade_refuses_when_populated() -> None:
             assert conn.execute(text("SELECT count(*) FROM source_occurrences")).scalar_one() == 1
     finally:
         eng.dispose()
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {MIG_DB} WITH (FORCE)")
 
 
 # --- Restore into an isolated database -------------------------------------------
 
 
 def test_restore_preserves_application_records() -> None:
-    _drop_create(MIG_DB)
-    eng = _engine(MIG_URL)
+    mig_db = _db_name("mig")
+    bak_db = _db_name("bak")
+    _drop_create(mig_db)
+    mig_url = _url_for(mig_db)
+    eng = _engine(mig_url)
     try:
-        command.upgrade(_alembic(MIG_URL), "head")
+        command.upgrade(_alembic(mig_url), "head")
         sf = sessionmaker(bind=eng, expire_on_commit=False)
         occurrence_id, handle = _seed_catalog(sf)
         app_id = _seed_application(sf, occurrence_id, handle=handle)
@@ -340,7 +384,7 @@ def test_restore_preserves_application_records() -> None:
                     summary=None,
                     education=[],
                     experience=[],
-                    skills=["Python"],
+                    skills=[{"fact_id": "skill-01", "name": "Python"}],
                     created_at=NOW,
                     updated_at=NOW,
                     cleared_at=None,
@@ -352,9 +396,11 @@ def test_restore_preserves_application_records() -> None:
         # Dispose the source engine first so no connection blocks the TEMPLATE copy.
         eng.dispose()
         with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {BAK_DB} WITH (FORCE)")
-            conn.execute(f"CREATE DATABASE {BAK_DB} WITH TEMPLATE {MIG_DB} OWNER roleradar")
-        bak = _engine(BAK_URL)
+            conn.execute(f"DROP DATABASE IF EXISTS {bak_db} WITH (FORCE)")
+            conn.execute(f"CREATE DATABASE {bak_db} WITH TEMPLATE {mig_db} OWNER {_db_user()}")
+        if bak_db not in _CREATED:
+            _CREATED.append(bak_db)
+        bak = _engine(_url_for(bak_db))
         try:
             with bak.connect() as conn:
                 row = conn.execute(
@@ -378,6 +424,3 @@ def test_restore_preserves_application_records() -> None:
             bak.dispose()
     finally:
         eng.dispose()
-        with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
-            conn.execute(f"DROP DATABASE IF EXISTS {MIG_DB} WITH (FORCE)")
-            conn.execute(f"DROP DATABASE IF EXISTS {BAK_DB} WITH (FORCE)")

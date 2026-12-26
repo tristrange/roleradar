@@ -11,6 +11,7 @@
     "reason": "the captured occurrence was erased; the record is kept without retained content",
     "basis": null
   },
+  "role_context": null,
   "notes": "Applied through the employer site before the listing was removed.",
   "reminder_date": null,
   "draft": {
@@ -18,6 +19,10 @@
     "snapshot": {
       "profile_revision": 3,
       "captured_at": "2026-12-21T16:00:00Z",
+      "display_name": "Ada Example",
+      "contact_email": "ada@example.test",
+      "contact_phone": null,
+      "summary": null,
       "facts": [
         {
           "fact_id": "exp-02",
@@ -41,9 +46,10 @@
     "cv_text": "Ada Example — Software Engineer\n\nExperience\nSoftware Engineer, Sample Studio (2024-01 - present)\nFrontend and tooling work in TypeScript.",
     "letter_text": "Dear Hiring Team,\n\nPlease find my application attached. Synthetic submitted letter.\n\nKind regards,\nAda Example",
     "letter_template": "standard",
-    "progress": "review",
+    "progress": "apply",
     "updated_at": "2026-12-22T13:55:00Z",
-    "frozen": true
+    "frozen": true,
+    "letter_stale": false
   },
   "history": [
     {

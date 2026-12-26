@@ -14,6 +14,7 @@ import type {
     ApplicationList,
     ApplicationErrorBody,
     CareerProfile,
+    EntryContext,
     TargetIdentity,
 } from "./contracts";
 
@@ -55,7 +56,11 @@ export const PROFILE_NORMAL: CareerProfile = {
             evidence: "Maintained a React component library and its build tooling.",
         },
     ],
-    skills: ["Python", "PostgreSQL", "TypeScript"],
+    skills: [
+        { fact_id: "skill-01", name: "Python" },
+        { fact_id: "skill-02", name: "PostgreSQL" },
+        { fact_id: "skill-03", name: "TypeScript" },
+    ],
     updated_at: "2026-12-20T10:00:00Z",
     cleared_at: null,
 };
@@ -109,12 +114,51 @@ export const IDENTITY_CONFLICT: TargetIdentity = {
     basis: null,
 };
 
+export const ROLE_CONTEXT_RESOLVED = {
+    title: "Backend Engineer",
+    employer_label: "Example ApS",
+    work_mode: "hybrid",
+    denmark_eligibility: "eligible",
+    availability_state: "active",
+    availability_reason: "discoverable_occurrence",
+    occurrences: [
+        {
+            source_key: "freehire",
+            source_name: "Freehire",
+            listing_url: "https://freehire.example/jobs/synth-1",
+            apply_url: "https://freehire.example/apply/synth-1",
+            observed_at: "2026-12-21T08:00:00Z",
+        },
+    ],
+};
+
+export const ENTRY_CONTEXT: EntryContext = {
+    handle: 5001,
+    state: "resolved",
+    basis: "v1.eyJ2IjoxfQ.examplecreationbasis",
+    role_context: ROLE_CONTEXT_RESOLVED,
+    reason: "",
+    resumable_application_id: null,
+    conflict: false,
+};
+
+export const ENTRY_CONTEXT_CONFLICT: EntryContext = {
+    handle: 5006,
+    state: "conflict",
+    basis: null,
+    role_context: null,
+    reason: "several applications already resolve to this target; choose a record explicitly",
+    resumable_application_id: null,
+    conflict: true,
+};
+
 export const APPLICATION_NORMAL: ApplicationDetail = {
     id: 101,
     revision: 2,
     status: "preparing",
     status_updated_at: "2026-12-21T09:30:00Z",
     identity: IDENTITY_RESOLVED,
+    role_context: ROLE_CONTEXT_RESOLVED,
     notes: "Referred by a former colleague. Synthetic note.",
     reminder_date: "2027-01-15",
     draft: {
@@ -122,6 +166,10 @@ export const APPLICATION_NORMAL: ApplicationDetail = {
         snapshot: {
             profile_revision: 3,
             captured_at: "2026-12-21T09:35:00Z",
+            display_name: "Ada Example",
+            contact_email: "ada@example.test",
+            contact_phone: "+45 00 00 00 00",
+            summary: "Backend engineer with a focus on Python services. Synthetic example profile.",
             facts: [
                 {
                     fact_id: "exp-01",
@@ -140,7 +188,7 @@ export const APPLICATION_NORMAL: ApplicationDetail = {
                     skill: null,
                 },
                 {
-                    fact_id: "skill-python",
+                    fact_id: "skill-01",
                     kind: "skill",
                     role: null,
                     organization: null,
@@ -159,19 +207,20 @@ export const APPLICATION_NORMAL: ApplicationDetail = {
         overrides: {
             "exp-01": {
                 included: true,
-                cv_line: "Built and operated Python backend services at scale.",
+                cv_line: "Built and operated Python backend services.",
                 evidence: null,
             },
         },
-        selected_order: ["exp-01", "skill-python"],
+        selected_order: ["exp-01", "skill-01"],
         cv_text:
-            "Ada Example — Backend Engineer\n\nExperience\nBackend Engineer, Example ApS (2019-08 - 2023-12)\nBuilt and operated Python backend services at scale.\n\nSkills\nPython, PostgreSQL, TypeScript",
+            "Ada Example — Backend Engineer\n\nExperience\nBackend Engineer, Example ApS (2019-08 - 2023-12)\nBuilt and operated Python backend services.\n\nSkills\nPython, PostgreSQL, TypeScript",
         letter_text:
             "Dear Hiring Team,\n\nI am writing to apply for the advertised role. Synthetic letter body.\n\nKind regards,\nAda Example",
         letter_template: "standard",
-        progress: "documents",
+        progress: "cv",
         updated_at: "2026-12-21T10:05:00Z",
         frozen: false,
+        letter_stale: false,
     },
     history: [
         {
@@ -197,6 +246,7 @@ export const APPLICATION_UNLINKED: ApplicationDetail = {
         reason: "the captured occurrence was erased; the record is kept without retained content",
         basis: null,
     },
+    role_context: null,
     notes: "Applied through the employer site before the listing was removed.",
     reminder_date: null,
     draft: {
@@ -204,6 +254,10 @@ export const APPLICATION_UNLINKED: ApplicationDetail = {
         snapshot: {
             profile_revision: 3,
             captured_at: "2026-12-21T16:00:00Z",
+            display_name: "Ada Example",
+            contact_email: "ada@example.test",
+            contact_phone: null,
+            summary: null,
             facts: [
                 {
                     fact_id: "exp-02",
@@ -229,9 +283,10 @@ export const APPLICATION_UNLINKED: ApplicationDetail = {
         letter_text:
             "Dear Hiring Team,\n\nPlease find my application attached. Synthetic submitted letter.\n\nKind regards,\nAda Example",
         letter_template: "standard",
-        progress: "review",
+        progress: "apply",
         updated_at: "2026-12-22T13:55:00Z",
         frozen: true,
+        letter_stale: false,
     },
     history: [
         {
@@ -257,8 +312,10 @@ export const APPLICATION_LIST: ApplicationList = {
             status: "applied",
             status_updated_at: "2026-12-22T14:00:00Z",
             identity_state: "unlinked",
+            current_title: null,
+            current_employer: null,
             has_draft: true,
-            progress: "review",
+            progress: "apply",
             notes_present: true,
             reminder_date: null,
             updated_at: "2026-12-22T14:00:00Z",
@@ -269,8 +326,10 @@ export const APPLICATION_LIST: ApplicationList = {
             status: "preparing",
             status_updated_at: "2026-12-21T09:30:00Z",
             identity_state: "resolved",
+            current_title: "Backend Engineer",
+            current_employer: "Example ApS",
             has_draft: true,
-            progress: "documents",
+            progress: "cv",
             notes_present: true,
             reminder_date: "2027-01-15",
             updated_at: "2026-12-21T10:05:00Z",
@@ -281,6 +340,8 @@ export const APPLICATION_LIST: ApplicationList = {
             status: "preparing",
             status_updated_at: "2026-12-20T08:00:00Z",
             identity_state: "resolved",
+            current_title: "Data Engineer",
+            current_employer: "Sample Data ApS",
             has_draft: false,
             progress: null,
             notes_present: false,

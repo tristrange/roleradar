@@ -1,0 +1,25 @@
+{
+  "handle": 5001,
+  "state": "resolved",
+  "basis": "v1.eyJ2IjoxfQ.examplecreationbasis",
+  "role_context": {
+    "title": "Backend Engineer",
+    "employer_label": "Example ApS",
+    "work_mode": "hybrid",
+    "denmark_eligibility": "eligible",
+    "availability_state": "active",
+    "availability_reason": "discoverable_occurrence",
+    "occurrences": [
+      {
+        "source_key": "freehire",
+        "source_name": "Freehire",
+        "listing_url": "https://freehire.example/jobs/synth-1",
+        "apply_url": "https://freehire.example/apply/synth-1",
+        "observed_at": "2026-12-21T08:00:00Z"
+      }
+    ]
+  },
+  "reason": "",
+  "resumable_application_id": null,
+  "conflict": false
+}

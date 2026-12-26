@@ -36,7 +36,11 @@
       "evidence": "Maintained a React component library and its build tooling."
     }
   ],
-  "skills": ["Python", "PostgreSQL", "TypeScript"],
+  "skills": [
+    { "fact_id": "skill-01", "name": "Python" },
+    { "fact_id": "skill-02", "name": "PostgreSQL" },
+    { "fact_id": "skill-03", "name": "TypeScript" }
+  ],
   "updated_at": "2026-12-20T10:00:00Z",
   "cleared_at": null
 }

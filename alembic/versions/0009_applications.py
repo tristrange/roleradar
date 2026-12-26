@@ -35,10 +35,14 @@ application workspace. This migration is strictly ADDITIVE over
   application record removes its draft — that is the explicit owner delete,
   never a catalog cascade). Holds the profile evidence SNAPSHOT (an
   independent copy of selected user-authored profile facts with their
-  stable fact IDs — never catalog fields), per-fact overrides, the selected
-  order, CV text, letter text/template, and draft progress. Once the
-  application leaves `preparing`, the service freezes this row as the
-  submitted snapshot; it is never regressed into an editable draft.
+  stable fact IDs, PLUS the captured profile identity — name, contact,
+  summary — so a submitted document stays reconstructable after profile edit
+  or clear; never catalog fields), per-fact overrides, the selected
+  order, CV text, letter text/template, and draft progress. Profile setup is
+  a SEPARATE workspace root; draft progress tracks only the four application
+  steps (fit, cv, letter, apply). Once the application leaves `preparing`,
+  the service freezes this row as the submitted snapshot; it is never
+  regressed into an editable draft.
 
 - `application_status_events` — the APPEND-ONLY transition history. One row
   per recorded transition with UTC `recorded_at`; `from_status` is NULL only
@@ -80,7 +84,10 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _APPLICATION_STATUSES = ("preparing", "applied", "interview", "offer", "rejected", "withdrawn")
-_DRAFT_PROGRESS = ("profile", "fit", "documents", "review")
+# Workspace steps (task 12 four-step layout). Profile setup is a SEPARATE
+# workspace root, not a draft step — the draft progress tracks only the four
+# application steps: fit, cv, letter, apply.
+_DRAFT_PROGRESS = ("fit", "cv", "letter", "apply")
 
 _NEW_TABLES = (
     "application_status_events",
@@ -103,7 +110,9 @@ def upgrade() -> None:
         sa.Column("contact_phone", sa.Text(), nullable=True),
         sa.Column("summary", sa.Text(), nullable=True),
         # Ordered fact documents; each entry carries a stable server-assigned
-        # `fact_id`. JSONB keeps the singleton profile one revisioned row.
+        # `fact_id`. Skills are first-class facts ({"fact_id", "name"}) so
+        # drafts select them by stable ID. JSONB keeps the singleton profile
+        # one revisioned row.
         sa.Column("education", sa.dialects.postgresql.JSONB(), nullable=False, server_default="[]"),
         sa.Column(
             "experience", sa.dialects.postgresql.JSONB(), nullable=False, server_default="[]"
