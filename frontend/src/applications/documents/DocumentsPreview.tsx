@@ -74,11 +74,22 @@ export function DocumentsPreview({
             </p>
           </div>
         ) : (
-          <div className="rr-doc-preview-paper">
-            <div className="rr-doc-preview-text" data-testid="rr-doc-preview-text">
-              {text}
+          <>
+            {/* Task 15 correction — say plainly what this sheet is: the exact
+                text that downloads and prints, not a re-derivation. */}
+            <p className="rr-doc-export-label">
+              <strong>Export preview</strong>
+              <span>
+                This is the exact saved text that the download and print export
+                produce — plain text, no styling added here.
+              </span>
+            </p>
+            <div className="rr-doc-preview-paper">
+              <div className="rr-doc-preview-text" data-testid="rr-doc-preview-text">
+                {text}
+              </div>
             </div>
-          </div>
+          </>
         )}
 
         <footer className="rr-doc-preview-actions">

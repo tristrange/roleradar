@@ -294,3 +294,118 @@ export function isDraftProgress(value: unknown): value is DraftProgress {
 }
 
 export { STEPS };
+
+/**
+ * Task 15 correction — deliberate discard of a staged (uncaptured) fit
+ * selection. Removes the staged selected_order/selectionStaged pair so the
+ * display falls back to the server-confirmed selection, and drops overrides
+ * that reference facts outside the server-confirmed selection (they could
+ * only have been staged together with the discarded selection and would be
+ * rejected by the server). Overrides for still-selected facts are kept.
+ * Returns the same object when there is no staged selection.
+ */
+export function discardStagedSelection(
+  p: PendingChanges,
+  serverSelectedOrder: readonly string[],
+): PendingChanges {
+  if (!hasStagedSelection(p) || !p.draft) return p;
+  const draft: PendingDraft = { ...p.draft };
+  delete draft.selectedOrder;
+  delete draft.selectionStaged;
+  if (draft.overrides !== undefined) {
+    const kept = Object.fromEntries(
+      Object.entries(draft.overrides).filter(([factId]) => serverSelectedOrder.includes(factId)),
+    );
+    if (Object.keys(kept).length > 0) draft.overrides = kept;
+    else delete draft.overrides;
+  }
+  const next: PendingChanges = { ...p, draft };
+  // Drop the draft overlay entirely when nothing defined remains in it.
+  const d = next.draft;
+  if (
+    d &&
+    d.overrides === undefined &&
+    d.selectedOrder === undefined &&
+    d.cvText === undefined &&
+    d.letterText === undefined &&
+    d.letterTemplate === undefined &&
+    d.progress === undefined &&
+    d.capture === undefined
+  ) {
+    delete next.draft;
+  }
+  return hasPending(next) ? next : { seq: p.seq };
+}
+
+/**
+ * Task 15 correction — reconcile a recovered pending overlay against a fresh
+ * server read after temporary concealment. Never a blind overwrite:
+ * - Same revision as the overlay's base: nothing landed meanwhile (including
+ *   any in-flight save, which the overlay already contains), so the overlay
+ *   is restored as-is.
+ * - Different revision: a save landed (ours or another tab's). Fields the
+ *   fresh record already carries IDENTICALLY are dropped from the overlay
+ *   (our own landed save); everything else is kept and reported as a
+ *   conflict so the owner deliberately retries on top of the current state
+ *   or discards. Comparisons are conservative: anything uncertain is kept
+ *   (a false conflict is safe; a false clean would lose work silently).
+ */
+export function reconcileRecoveredPending(
+  pending: PendingChanges,
+  baseRevision: number,
+  fresh: ApplicationDetail,
+): { pending: PendingChanges; conflict: boolean } {
+  if (fresh.revision === baseRevision) {
+    return { pending, conflict: false };
+  }
+  const next: PendingChanges = { seq: pending.seq };
+  if (pending.notes !== undefined && fresh.notes !== pending.notes) {
+    next.notes = pending.notes;
+  }
+  if (pending.reminderDate !== undefined && fresh.reminder_date !== pending.reminderDate) {
+    next.reminderDate = pending.reminderDate;
+  }
+  const d = pending.draft;
+  if (d) {
+    const fd = fresh.draft;
+    const nd: PendingDraft = {};
+    if (d.overrides !== undefined) {
+      // Keep unless the fresh record carries the exact same override map.
+      if (JSON.stringify(fd?.overrides ?? {}) !== JSON.stringify(d.overrides)) {
+        nd.overrides = d.overrides;
+      }
+    }
+    if (d.selectedOrder !== undefined || d.capture !== undefined) {
+      const snapshotFactIds =
+        fd?.snapshot?.facts.map((f) => f.fact_id).sort() ?? null;
+      const captureLanded =
+        d.capture !== undefined &&
+        fd?.snapshot != null &&
+        fd.snapshot.profile_revision === d.capture.profileRevision &&
+        snapshotFactIds !== null &&
+        JSON.stringify(snapshotFactIds) === JSON.stringify([...d.capture.factIds].sort()) &&
+        JSON.stringify(fd.selected_order) ===
+          JSON.stringify(d.selectedOrder ?? d.capture.factIds);
+      if (!captureLanded) {
+        if (d.selectedOrder !== undefined) {
+          nd.selectedOrder = d.selectedOrder;
+          nd.selectionStaged = d.selectionStaged;
+        }
+        if (d.capture !== undefined) nd.capture = d.capture;
+      }
+    }
+    if (d.cvText !== undefined && fd?.cv_text !== d.cvText) nd.cvText = d.cvText;
+    if (d.letterText !== undefined && fd?.letter_text !== d.letterText) {
+      nd.letterText = d.letterText;
+    }
+    if (d.letterTemplate !== undefined && fd?.letter_template !== d.letterTemplate) {
+      nd.letterTemplate = d.letterTemplate;
+    }
+    if (d.progress !== undefined && fd?.progress !== d.progress) nd.progress = d.progress;
+    if (Object.keys(nd).length > 0) next.draft = nd;
+  }
+  // A conflict means sendable work would blind-overwrite the fresh state if
+  // flushed without review. A purely staged selection is not sendable, so it
+  // resumes without a conflict banner.
+  return { pending: next, conflict: hasSendablePending(next) };
+}

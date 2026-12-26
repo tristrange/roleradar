@@ -148,6 +148,9 @@ export function LetterEditor({
         <label className="rr-doc-label" htmlFor="rr-doc-letter-text">
           Letter text saved with this application
         </label>
+        <p className="rr-doc-muted">
+          This saved text is what the preview and the download export produce.
+        </p>
         <textarea
           id="rr-doc-letter-text"
           className="rr-doc-textarea rr-doc-textarea-lg"

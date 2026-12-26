@@ -21,8 +21,22 @@
  *   scoped CSS). Test harnesses (testHarness.tsx, documents/harness.tsx) are
  *   NOT imported here and never ship in the production bundle.
  *
+ * Task 15 correction — two host↔controller channels close the navigation and
+ * concealment gaps:
+ * - `conceal()` (shell → controller): on visibility change / pagehide /
+ *   offline the shell removes the protected DOM immediately; the controller
+ *   first hands unsaved work to a volatile page-memory recovery stash so a
+ *   same-page restore can recover it. Ordinary unmount never writes it.
+ * - the discard channel (controller → host): when the owner CONFIRMS leaving
+ *   with unsaved work (in-app navigation or a browser Back/Forward traversal
+ *   routed through `canLeaveWorkspace`), the controller clears pending work
+ *   and the recovery stash synchronously, so the confirmed leave is a
+ *   deliberate discard — never a silent save and never recoverable state
+ *   left behind.
+ *
  * Private concealment writes nothing to browser storage; an interrupted
- * session simply re-reads the server record.
+ * session simply re-reads the server record, and recovered work lives only
+ * in volatile page memory scoped to the record and revision.
  */
 
 import type { ReactNode } from "react";
@@ -60,6 +74,9 @@ export function createApplicationWorkspaceHost(): ApplicationWorkspaceHost {
   const handleDirtyStateChange = (dirty: boolean): void => {
     dirtyRef.current = dirty;
   };
+  // Controller-registered channels (set on mount, cleared on unmount).
+  const concealHandlerRef: { current: (() => void) | null } = { current: null };
+  const discardHandlerRef: { current: (() => void) | null } = { current: null };
 
   return {
     render: (root: WorkspaceRoot, navigation: ApplicationNavigation): ReactNode => (
@@ -70,17 +87,30 @@ export function createApplicationWorkspaceHost(): ApplicationWorkspaceHost {
         slots={slots}
         documents={documentExport}
         onDirtyStateChange={handleDirtyStateChange}
+        concealHandlerRef={concealHandlerRef}
+        discardHandlerRef={discardHandlerRef}
       />
     ),
     canLeaveWorkspace: (): boolean => {
       if (!dirtyRef.current) return true;
       // Shell-chrome navigation (sidebar / bottom nav / destination switch)
-      // while the workspace holds unsaved work: confirm explicitly. The
-      // controller's own Back control flushes first and only reaches this
-      // guard when the workspace is clean or the owner confirmed leaving.
-      return window.confirm(
+      // and browser Back/Forward traversals while the workspace holds unsaved
+      // work: confirm explicitly. The controller's own Back control flushes
+      // first and only reaches this guard when the workspace is clean or the
+      // owner confirmed leaving.
+      const leave = window.confirm(
         "You have unsaved changes in the application workspace. Leave without saving them?",
       );
+      if (leave) {
+        // Deliberate discard: clear pending work and any recovery stash
+        // synchronously so the confirmed navigation never leaves recoverable
+        // state behind.
+        discardHandlerRef.current?.();
+      }
+      return leave;
+    },
+    conceal: (): void => {
+      concealHandlerRef.current?.();
     },
   };
 }

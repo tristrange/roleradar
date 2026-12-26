@@ -72,7 +72,13 @@ interface EditableExperience {
   evidence: string;
 }
 
-interface EditorState {
+/**
+ * Task 15 correction — exported for the volatile recovery handoff: the
+ * workspace controller keeps this state in page memory only (never browser
+ * storage, URL or logs) across temporary concealment and hands it back on
+ * remount, scoped to the profile revision it was built against.
+ */
+export interface EditorState {
   displayName: string;
   contactEmail: string;
   contactPhone: string;
@@ -436,12 +442,21 @@ export function ProfileEditor({
   conflictProfile = null,
   onResolveConflict,
   onDirtyChange,
+  initialEditorState = null,
+  onEditorStateSnapshot,
 }: ProfileEditorProps) {
   // Client-side key counter for new facts (stable across renders).
   const keyCounter = useRef(0);
   const nextKey = () => `new-${++keyCounter.current}`;
 
-  const [state, setState] = useState<EditorState>(() => profileToState(profile));
+  // Task 15 correction — recovery restore: when the controller hands back a
+  // volatile stashed editor state (same page survived a concealment, base
+  // revision still matches), initialize from it so unsaved rows survive.
+  // The controller only passes a state scoped to the current base revision;
+  // a concurrent server change arrives as conflictProfile instead.
+  const [state, setState] = useState<EditorState>(
+    () => initialEditorState ?? profileToState(profile),
+  );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({
@@ -452,7 +467,9 @@ export function ProfileEditor({
   const [showValidation, setShowValidation] = useState(false);
 
   // Track whether the profile was empty when we mounted (interrupted flow).
-  const wasEmptyOnMount = useRef(isStateEmpty(profileToState(profile)));
+  const wasEmptyOnMount = useRef(
+    isStateEmpty(initialEditorState ?? profileToState(profile)),
+  );
   // Track whether a save has succeeded since mount (revision changed).
   const lastRevision = useRef(profile.revision);
   const [saveSucceeded, setSaveSucceeded] = useState(false);
@@ -502,6 +519,13 @@ export function ProfileEditor({
   useEffect(() => {
     onDirtyChange?.(isDirty || conflictProfile != null);
   }, [isDirty, conflictProfile, onDirtyChange]);
+
+  // Task 15 correction — report the current local editor state so the
+  // controller can hand it to the volatile recovery stash on concealment.
+  // Page memory only; fires on mount and every edit.
+  useEffect(() => {
+    onEditorStateSnapshot?.(state);
+  }, [state, onEditorStateSnapshot]);
 
   // Compute the byte budget for the current edit state.
   const putBody = useMemo(

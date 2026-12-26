@@ -516,6 +516,11 @@ div.app.rr-ws-app-root {
   justify-content: center;
   text-align: center;
   width: 100%;
+  /* Task 15 correction — grid items may shrink below their content width so
+     the five columns stay even at 320px; the label's ellipsis rule below is
+     the last-resort guard against overlap, never reached at >=320px with the
+     bundled fonts (measured). */
+  min-width: 0;
 }
 
 .rr-ws-bottomnav .rr-ws-navlink:hover {
@@ -541,11 +546,37 @@ div.app.rr-ws-app-root {
   flex: none;
   font-size: 11.5px;
   line-height: 1.15;
+  /* Task 15 correction — never wrap a nav label mid-word (at 320px the last
+     letter of "Applications" previously wrapped onto its own line). The
+     narrow-width rule below shrinks the type instead; the full label text —
+     and therefore the accessible name — is always kept. Ellipsis is a
+     last-resort guard against overlap, not reached at >=320px. */
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 375px) {
   .rr-ws-bottomnav .rr-ws-navlink-label {
     font-size: 10.5px;
+  }
+}
+
+/* Task 15 correction — at 320px five columns leave ~60px per item; "Applications"
+   at 10.5px measures ~63px in DM Sans and wrapped. At <=360px tighten the type
+   (10px, -0.02em ≈ 57px measured in Chromium with the bundled DM Sans) and drop
+   the item's inline padding so every label fits on one line without overlap.
+   Verified at 320px in Chromium and WebKit. */
+@media (max-width: 360px) {
+  .rr-ws-bottomnav .rr-ws-navlink {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .rr-ws-bottomnav .rr-ws-navlink-label {
+    font-size: 10px;
+    letter-spacing: -0.02em;
   }
 }
 

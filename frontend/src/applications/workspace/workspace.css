@@ -318,7 +318,16 @@
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding-top: var(--rr-space-md, 16px);
+  /* Task 15 correction — the primary step actions stay visible while
+     scrolling at EVERY width (previously sticky only on phones, so on
+     desktop they scrolled out of view). Full-bleed within the app padding
+     with an opaque background so scrolled content never shows through. */
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  background: var(--rr-bg, #f8f7ef);
+  margin: 0 calc(-1 * var(--rr-space-lg, 24px));
+  padding: 12px var(--rr-space-lg, 24px);
   border-top: 1px solid var(--rr-line, #dfe3d8);
 }
 
@@ -378,13 +387,10 @@
   }
 
   .rr-app-actions {
-    position: sticky;
-    bottom: 0;
-    background: var(--rr-bg, #f8f7ef);
+    /* Base rule already sticks the bar; the phone only tightens the
+       full-bleed spacing to the smaller app padding. */
     margin: 0 calc(-1 * var(--rr-space-md, 16px));
     padding: 12px var(--rr-space-md, 16px);
-    border-top: 1px solid var(--rr-line, #dfe3d8);
-    z-index: 20;
   }
 
   .rr-app-title {

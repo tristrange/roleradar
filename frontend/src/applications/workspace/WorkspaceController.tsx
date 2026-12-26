@@ -36,9 +36,22 @@
  *   missing documents against the owner's acknowledgements. Later status
  *   corrections send a null basis.
  * - Dirty navigation: controller-initiated navigation flushes first and
- *   confirms before leaving unsaved changes; a `beforeunload` guard covers
- *   browser refresh/close; `onDirtyStateChange` lets the host wire its own
- *   chrome. Private data never enters URLs, browser storage or logs.
+ *   confirms before leaving unsaved changes; shell-chrome navigation and
+ *   browser Back/Forward traversals route through the host guard (a refused
+ *   traversal is reversed by the router, keeping URL and local work); a
+ *   `beforeunload` guard covers browser refresh/close; `onDirtyStateChange`
+ *   lets the host wire its own chrome. Private data never enters URLs,
+ *   browser storage or logs.
+ * - Temporary concealment (task 15 correction): on the explicit conceal
+ *   signal (visibility change, pagehide, offline) unsaved work — pending
+ *   draft edits, staged fit selections, unsaved profile rows — is handed to
+ *   a VOLATILE page-memory recovery stash scoped to the record and revision,
+ *   then the protected DOM is removed. On same-page restore the controller
+ *   refetches first and reconciles (never a blind overwrite): an unchanged
+ *   revision restores the overlay as-is; a moved revision drops fields the
+ *   server already carries identically and surfaces a deliberate
+ *   retry-or-discard conflict for the rest. Nothing saves on concealment;
+ *   the stash clears on deliberate discard and successful save.
  * - The controller never opens external sites and never promotes
  *   `listing_url`; apply links are rendered by the slots from the exact
  *   current `apply_url`, preserving user activation.
@@ -75,6 +88,7 @@ import {
 import {
   applyPendingToDetail,
   buildUpdateBody,
+  discardStagedSelection,
   displayedLetterStale,
   emptyPending,
   hasPending,
@@ -83,9 +97,16 @@ import {
   isDraftProgress,
   isMissingText,
   mergePending,
+  reconcileRecoveredPending,
   retainUnsendable,
   type PendingChanges,
 } from "./draftState";
+import {
+  clearRecoveryStash,
+  readRecoveryStash,
+  writeRecoveryStash,
+} from "./recoveryStash";
+import type { EditorState } from "../profile/ProfileEditor";
 import {
   ActionBar,
   AppHeader,
@@ -124,6 +145,13 @@ const ACK_LETTER_MESSAGE = "Confirm that the letter is missing before submitting
 const FLUSH_FAILED_MESSAGE =
   "Your latest changes could not be saved, so the action was not completed. Retry the save first.";
 const PROFILE_LOAD_MESSAGE = "The career profile could not be loaded. Retry before refreshing evidence.";
+// Task 15 correction — a staged (uncaptured) fit selection must be resolved
+// deliberately (capture or discard) before the final handoff; submitting with
+// it would freeze a record whose displayed selection was never saved.
+const STAGED_SELECTION_MESSAGE =
+  "Your fit selection has not been captured as evidence yet. Capture it in the Role fit step, or discard it, before submitting.";
+const STAGED_SELECTION_BANNER =
+  "Your fit selection has not been captured as evidence yet. Capture it in the Role fit step, or discard it here.";
 
 // --- Per-root state shapes ----------------------------------------------------
 
@@ -156,6 +184,13 @@ interface ProfileRootState {
   conflictProfile: CareerProfile | null;
   /** Task 14 — whether the profile editor holds unsaved local changes. */
   editorDirty: boolean;
+  /**
+   * Task 15 correction — recovered editor state handed to the ProfileEditor
+   * slot on mount after a same-page concealment restore (volatile page
+   * memory only, scoped to the base revision by the loader). Cleared once
+   * the editor has taken it and on any root change.
+   */
+  recoveredEditorState: EditorState | null;
 }
 
 interface PrepareState {
@@ -197,6 +232,7 @@ function freshProfileRootState(): ProfileRootState {
     error: null,
     conflictProfile: null,
     editorDirty: false,
+    recoveredEditorState: null,
   };
 }
 function freshPrepareState(handle: number): PrepareState {
@@ -276,6 +312,19 @@ function subtitleOf(detail: ApplicationDetail): string {
 }
 
 /**
+ * Task 15 correction — reset the scroll port to the top on REAL transitions
+ * (root change, step change, tracker transition) so a new heading and its
+ * controls are never offscreen (e.g. the mobile tracker opening scrolled
+ * into the history). Called only from transition paths, never from edit or
+ * save responses, so typing never jumps the page. The shell's scroll port is
+ * `.rr-ws-content`; jsdom has no layout but accepts scrollTop writes.
+ */
+function scrollWorkspaceToTop(): void {
+  const port = document.getElementById("rr-ws-content");
+  if (port) port.scrollTop = 0;
+}
+
+/**
  * Task 14 — true when the ROLE the owner reviewed differs from the fresh
  * server detail at first-submission time. The revision check alone is not
  * enough: a catalog-side change (re-resolved target, changed scope, eligibility
@@ -330,16 +379,59 @@ export interface WorkspaceControllerInnerProps extends WorkspaceControllerProps 
    * can block its own chrome navigation while the workspace is dirty.
    */
   onDirtyStateChange?: (dirty: boolean) => void;
+  /**
+   * Task 15 correction — host-provided slot the controller fills with its
+   * conceal handler. The shell calls it BEFORE removing the protected DOM
+   * (visibility change, pagehide, offline) so unsaved work reaches the
+   * volatile recovery stash; ordinary unmount never writes the stash.
+   */
+  concealHandlerRef?: { current: (() => void) | null };
+  /**
+   * Task 15 correction — host-provided slot the controller fills with its
+   * deliberate-discard handler. The host invokes it when the owner CONFIRMS
+   * leaving with unsaved work (in-app navigation or a guarded browser
+   * traversal), so the confirmed leave clears pending work and the recovery
+   * stash synchronously.
+   */
+  discardHandlerRef?: { current: (() => void) | null };
 }
 
 // --- The controller -----------------------------------------------------------------
 
 export function WorkspaceController(props: WorkspaceControllerInnerProps) {
-  const { client, navigation, root, slots, documents, autosaveDelayMs, onDirtyStateChange } = props;
+  const {
+    client,
+    navigation,
+    root,
+    slots,
+    documents,
+    autosaveDelayMs,
+    onDirtyStateChange,
+    concealHandlerRef,
+    discardHandlerRef,
+  } = props;
 
   // Latest-props ref: async continuations always read current props.
-  const latest = useRef({ client, navigation, slots, documents, autosaveDelayMs, onDirtyStateChange });
-  latest.current = { client, navigation, slots, documents, autosaveDelayMs, onDirtyStateChange };
+  const latest = useRef({
+    client,
+    navigation,
+    slots,
+    documents,
+    autosaveDelayMs,
+    onDirtyStateChange,
+    concealHandlerRef,
+    discardHandlerRef,
+  });
+  latest.current = {
+    client,
+    navigation,
+    slots,
+    documents,
+    autosaveDelayMs,
+    onDirtyStateChange,
+    concealHandlerRef,
+    discardHandlerRef,
+  };
 
   const [, setTick] = useState(0);
   const render = useCallback(() => setTick((t) => t + 1), []);
@@ -361,8 +453,16 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   const rebasePromiseRef = useRef<Promise<void>>(Promise.resolve());
   const autosaveTimerRef = useRef<number | null>(null);
   const stepPanelRef = useRef<HTMLElement | null>(null);
+  const trackerMainRef = useRef<HTMLElement | null>(null);
   const previewDialogRef = useRef<HTMLDivElement | null>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  // Task 15 correction — the save batch currently in flight (detached from
+  // pendingRef for the flight). At concealment it is merged back into the
+  // recovery stash so an uncertain save (landed or not) loses no edit.
+  const inFlightBatchRef = useRef<PendingChanges | null>(null);
+  // Task 15 correction — the profile editor's latest local state, reported
+  // through onEditorStateSnapshot; handed to the recovery stash on concealment.
+  const profileEditorStateRef = useRef<EditorState | null>(null);
 
   const rootKey = JSON.stringify(root);
   const lastRootKeyRef = useRef<string | null>(null);
@@ -377,9 +477,20 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   // Synchronous per-root reset keyed on the root identity, so the first
   // render of a new root never shows the previous root's state.
   if (lastRootKeyRef.current !== rootKey) {
+    const isInitialMount = lastRootKeyRef.current === null;
     lastRootKeyRef.current = rootKey;
     cancelAutosave();
     pendingRef.current = emptyPending();
+    inFlightBatchRef.current = null;
+    // Task 15 correction — a REAL root transition is a deliberate navigation:
+    // any recovery stash belongs to the root being left and is cleared (the
+    // initial mount must NOT clear — it may be a same-page restore that needs
+    // the stash). The concealment path never changes the root key; it
+    // unmounts instead.
+    if (!isInitialMount) {
+      clearRecoveryStash();
+      profileEditorStateRef.current = null;
+    }
     if (root.kind === "board") boardRef.current = freshBoardState();
     else if (root.kind === "profile") profileRootRef.current = freshProfileRootState();
     else if (root.kind === "prepare") prepareRef.current = freshPrepareState(root.handle);
@@ -441,6 +552,28 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         const profile = await latest.current.client.getProfile();
         if (epoch !== epochRef.current || rootRef.current.kind !== "profile") return;
         const cur = profileRootRef.current;
+        // Task 15 correction — same-page concealment recovery for the profile
+        // root: hand the stashed editor state back AFTER the fresh read,
+        // scoped to the base revision it was built against. An unchanged
+        // revision restores the unsaved rows directly; a moved revision keeps
+        // them AND surfaces the fresh profile as a deliberate conflict review
+        // (never a blind overwrite, never a silent reset).
+        const stash = readRecoveryStash();
+        if (
+          stash !== null &&
+          stash.rootKey === JSON.stringify(rootRef.current) &&
+          stash.root.kind === "profile" &&
+          stash.profileEditorState != null &&
+          stash.profileBaseRevision !== null
+        ) {
+          const recoveredState = stash.profileEditorState as EditorState;
+          cur.recoveredEditorState = recoveredState;
+          profileEditorStateRef.current = recoveredState;
+          if (profile.revision !== stash.profileBaseRevision) {
+            cur.conflictProfile = profile;
+          }
+          clearRecoveryStash();
+        }
         cur.profile = profile;
         cur.status = "ready";
         cur.error = null;
@@ -525,6 +658,37 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       cur.detail = detailResult.value;
       lastDetailRef.current = detailResult.value;
       cur.step = detailResult.value.draft?.progress ?? "fit";
+      // Task 15 correction — same-page concealment recovery: after the fresh
+      // read, restore a stashed pending overlay scoped to THIS root, then
+      // reconcile against the fresh revision (never a blind overwrite). The
+      // stash is consumed once applied; a mismatched root leaves it for the
+      // root it belongs to (any real root transition clears it).
+      const stash = readRecoveryStash();
+      if (
+        stash !== null &&
+        stash.rootKey === JSON.stringify(rootRef.current) &&
+        stash.root.kind === "application" &&
+        stash.baseRevision !== null
+      ) {
+        const recovered = reconcileRecoveredPending(
+          stash.pending,
+          stash.baseRevision,
+          detailResult.value,
+        );
+        pendingRef.current = recovered.pending;
+        if (recovered.conflict) {
+          cur.save = {
+            state: "conflict",
+            error: { error: "stale_revision", message: CONFLICT_MESSAGE },
+          };
+        }
+        // The displayed step follows the recovered overlay (a pending
+        // progress edit wins over the server value).
+        const displayed = applyPendingToDetail(detailResult.value, pendingRef.current);
+        cur.step = displayed.draft?.progress ?? "fit";
+        clearRecoveryStash();
+        render();
+      }
       if (profileResult.status === "fulfilled") {
         cur.profile = profileResult.value;
         cur.profileError = null;
@@ -599,17 +763,26 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       }
       a.save = { state: "saving" };
       render();
+      // Task 15 correction — remember the detached batch while the flight is
+      // in the air so a concealment can merge it back into the recovery
+      // stash (an uncertain save must lose no edit either way).
+      inFlightBatchRef.current = batch;
       try {
         const response = await latest.current.client.updateApplication(detail.id, body);
+        inFlightBatchRef.current = null;
         if (epoch !== epochRef.current) return false;
         writeSeqRef.current += 1;
         const cur = appRef.current;
         cur.detail = response;
         lastDetailRef.current = response;
         cur.save = { state: "idle" };
+        // A successful save clears any recovery stash: confirmed work is no
+        // longer recoverable state.
+        clearRecoveryStash();
         render();
         return true;
       } catch (error) {
+        inFlightBatchRef.current = null;
         if (epoch !== epochRef.current) return false;
         const cur = appRef.current;
         pendingRef.current = mergePending(batch, pendingRef.current);
@@ -691,8 +864,12 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       updatePending((p) => {
         p.draft = { ...p.draft, progress: step };
       });
-      // Move keyboard focus to the step panel so the change is announced.
-      stepPanelRef.current?.focus();
+      // Move keyboard focus to the step panel so the change is announced,
+      // and reset the scroll port so the new step's heading and controls are
+      // visible even when the previous step was scrolled down. preventScroll
+      // keeps the focus itself from scrolling the tall panel into view.
+      stepPanelRef.current?.focus({ preventScroll: true });
+      scrollWorkspaceToTop();
       if (step === "apply") void flushRef.current();
       if (notify) latest.current.navigation.goToStep(step);
     },
@@ -840,7 +1017,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       // Explicit user-confirmed leave: clear pending work and report a clean
       // dirty state synchronously so the host guard lets the navigation through.
       pendingRef.current = emptyPending();
+      inFlightBatchRef.current = null;
       a.save = { state: "idle" };
+      clearRecoveryStash();
       latest.current.onDirtyStateChange?.(false);
     } else if (
       root.kind === "profile" &&
@@ -852,6 +1031,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       if (!leave) return;
       profileRootRef.current.editorDirty = false;
       profileRootRef.current.conflictProfile = null;
+      profileRootRef.current.recoveredEditorState = null;
+      profileEditorStateRef.current = null;
+      clearRecoveryStash();
       latest.current.onDirtyStateChange?.(false);
     }
     navigate();
@@ -911,6 +1093,10 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         cur.saving = false;
         cur.error = null;
         cur.conflictProfile = null;
+        // A successful save clears any recovery stash (confirmed work is no
+        // longer recoverable state) and the recovered handoff.
+        cur.recoveredEditorState = null;
+        clearRecoveryStash();
         render();
       } catch (error) {
         if (epoch !== epochRef.current) return;
@@ -1070,6 +1256,20 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         const cur = appRef.current;
         cur.transitioning = false;
         cur.transitionError = { error: "validation_error", message: FLUSH_FAILED_MESSAGE };
+        render();
+        return;
+      }
+      // Task 15 correction — a staged (uncaptured) fit selection is NOT
+      // resolved by the flush (it is deliberately unsendable alone), so the
+      // transition must not treat the flush as resolution: submitting now
+      // would freeze a record whose displayed selection was never captured
+      // (selected_order [] / snapshot null on the server while the tracker
+      // shows unsaved changes). Require explicit capture or deliberate
+      // discard first. The manual path (no selection) is unaffected.
+      if (firstSubmission && hasStagedSelection(pendingRef.current)) {
+        const cur = appRef.current;
+        cur.transitioning = false;
+        cur.transitionError = { error: "validation_error", message: STAGED_SELECTION_MESSAGE };
         render();
         return;
       }
@@ -1305,7 +1505,24 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   const discardLocalChanges = useCallback(async () => {
     await rebasePromiseRef.current;
     pendingRef.current = emptyPending();
+    inFlightBatchRef.current = null;
     appRef.current.save = { state: "idle" };
+    // Deliberate discard clears any recovery stash as well.
+    clearRecoveryStash();
+    render();
+  }, [render]);
+
+  // Task 15 correction — deliberate discard of a staged (uncaptured) fit
+  // selection, the alternative to capturing it before the final handoff.
+  // Reverts the display to the server-confirmed selection; overrides that
+  // only existed for the discarded selection are dropped with it.
+  const discardStagedFitSelection = useCallback(() => {
+    const detail = appRef.current.detail;
+    if (!detail?.draft) return;
+    pendingRef.current = discardStagedSelection(
+      pendingRef.current,
+      detail.draft.selected_order,
+    );
     render();
   }, [render]);
 
@@ -1325,6 +1542,8 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       returnToRef.current = null;
     }
     prevRootRef.current = root;
+    // A real root transition starts at the top of the scroll port.
+    scrollWorkspaceToTop();
 
     if (root.kind === "board") void loadBoard(epoch, boardRef.current.filter, 0, false);
     else if (root.kind === "profile") void loadProfileRoot(epoch);
@@ -1341,6 +1560,25 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
     // The root identity is the only trigger; loaders read latest props.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootKey]);
+
+  // Task 15 correction — tracker transition: when the application leaves the
+  // preparing status (first submission or a correction), reset the scroll
+  // port and move focus to the tracker main so the success status and title
+  // are on screen (a phone tracker previously opened scrolled into the
+  // history). Keyed on the status only — edits and save responses never move
+  // the scroll position.
+  const trackerStatus =
+    root.kind === "application" ? (appRef.current.detail?.status ?? null) : null;
+  useEffect(() => {
+    if (root.kind !== "application") return;
+    if (trackerStatus !== null && trackerStatus !== "preparing") {
+      // preventScroll: focusing the tall tracker main would otherwise scroll
+      // it fully into view and push the title/status header offscreen.
+      trackerMainRef.current?.focus({ preventScroll: true });
+      scrollWorkspaceToTop();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackerStatus, root.kind]);
 
   // --- Dirty-navigation guard ------------------------------------------------------------------
 
@@ -1365,6 +1603,97 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty, onDirtyStateChange]);
+
+  // Task 15 correction — concealment handoff. The shell calls this BEFORE
+  // removing the protected DOM (visibility change, pagehide, offline). Unsaved
+  // work goes to the volatile page-memory recovery stash, scoped to the
+  // current root and base revision; nothing is saved, written to browser
+  // storage, put in the URL or logged. Ordinary unmount never runs this, so
+  // deliberate navigation leaves no recoverable state behind.
+  useEffect(() => {
+    const ref = latest.current.concealHandlerRef;
+    if (!ref) return;
+    ref.current = () => {
+      cancelAutosave();
+      const currentRoot = rootRef.current;
+      const rootKeyNow = JSON.stringify(currentRoot);
+      if (currentRoot.kind === "application") {
+        const a = appRef.current;
+        const detail = a.detail;
+        // Merge any in-flight (uncertain) save batch back under newer edits so
+        // the stash loses no edit whether or not the request landed.
+        const inFlight = inFlightBatchRef.current;
+        const pending =
+          inFlight !== null ? mergePending(inFlight, pendingRef.current) : pendingRef.current;
+        if (detail && hasPending(pending)) {
+          writeRecoveryStash({
+            rootKey: rootKeyNow,
+            root: currentRoot,
+            baseRevision: detail.revision,
+            pending,
+            profileEditorState: null,
+            profileBaseRevision: null,
+          });
+          return;
+        }
+      } else if (currentRoot.kind === "profile") {
+        const p = profileRootRef.current;
+        const editorState = profileEditorStateRef.current;
+        if (
+          p.profile &&
+          editorState != null &&
+          (p.editorDirty || p.conflictProfile != null)
+        ) {
+          writeRecoveryStash({
+            rootKey: rootKeyNow,
+            root: currentRoot,
+            baseRevision: null,
+            pending: emptyPending(),
+            profileEditorState: editorState,
+            profileBaseRevision: p.profile.revision,
+          });
+          return;
+        }
+      }
+      // Nothing recoverable on this root: do not leave stale state behind.
+      clearRecoveryStash();
+    };
+    return () => {
+      if (ref.current) ref.current = null;
+    };
+    // Registered once; the handler reads current refs at call time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Task 15 correction — deliberate-discard handoff. The host invokes this
+  // when the owner CONFIRMS leaving with unsaved work (in-app chrome
+  // navigation or a guarded browser Back/Forward traversal): pending work and
+  // any recovery stash are cleared synchronously, so the confirmed leave is a
+  // deliberate discard — never a silent save, never recoverable state left
+  // behind.
+  useEffect(() => {
+    const ref = latest.current.discardHandlerRef;
+    if (!ref) return;
+    ref.current = () => {
+      cancelAutosave();
+      pendingRef.current = emptyPending();
+      inFlightBatchRef.current = null;
+      appRef.current.save = { state: "idle" };
+      profileRootRef.current.editorDirty = false;
+      profileRootRef.current.conflictProfile = null;
+      profileRootRef.current.recoveredEditorState = null;
+      profileEditorStateRef.current = null;
+      clearRecoveryStash();
+      latest.current.onDirtyStateChange?.(false);
+      // Re-render so the displayed state reflects the deliberate discard
+      // immediately (the confirmed navigation follows right after).
+      render();
+    };
+    return () => {
+      if (ref.current) ref.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // --- Preview focus management -------------------------------------------------------------------
 
@@ -1498,6 +1827,17 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
               conflictProfile={p.conflictProfile}
               onResolveConflict={resolveProfileConflict}
               onDirtyChange={setProfileEditorDirty}
+              initialEditorState={p.recoveredEditorState}
+              onEditorStateSnapshot={(state) => {
+                // Task 15 correction — keep the latest local editor state for
+                // the concealment handoff, and consume the recovered handoff
+                // once the editor has taken it (it initializes from it only
+                // on mount).
+                profileEditorStateRef.current = state;
+                if (profileRootRef.current.recoveredEditorState != null) {
+                  profileRootRef.current.recoveredEditorState = null;
+                }
+              }}
             />
           ) : null}
         </main>
@@ -1729,7 +2069,12 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
           onDiscard={() => void discardLocalChanges()}
         />
         {a.deleteError ? <ErrorBanner error={a.deleteError} /> : null}
-        <main className="rr-app-main">
+        <main
+          className="rr-app-main"
+          tabIndex={-1}
+          ref={trackerMainRef}
+          aria-label="Application tracker"
+        >
           <Tracker
             application={displayed}
             onTransition={(to, confirmSubmit) => void handleTransition(to, confirmSubmit)}
@@ -1867,6 +2212,33 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         onRetry={onSaveRetry}
         onDiscard={() => void discardLocalChanges()}
       />
+      {/* Task 15 correction — a staged (uncaptured) fit selection is called
+          out where the capture/discard decision matters (fit and apply
+          steps): the final handoff is blocked until the owner captures the
+          selection as evidence or discards it deliberately. */}
+      {hasStagedSelection(pendingRef.current) && (step === "fit" || step === "apply") ? (
+        <div className="rr-app-banner rr-app-banner-warn" role="alert">
+          <p>{STAGED_SELECTION_BANNER}</p>
+          <div className="rr-app-banner-actions">
+            {step !== "fit" ? (
+              <button
+                type="button"
+                className="rr-app-secondary"
+                onClick={() => goToStep("fit")}
+              >
+                Go to Role fit
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rr-app-secondary"
+              onClick={discardStagedFitSelection}
+            >
+              Discard uncaptured selection
+            </button>
+          </div>
+        </div>
+      ) : null}
       <Stepper current={step} disabled={a.transitioning} onJump={goToStep} />
       {/* Task 14 — the CV and letter editors render their OWN internal
           two-column (facts + preview) layout. Beside a fixed notes sidebar

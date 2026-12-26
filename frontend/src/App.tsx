@@ -11,7 +11,7 @@ import { LiveView } from "./components/LiveView";
 import { OperationsView } from "./components/OperationsView";
 import { ReviewView } from "./components/ReviewView";
 import { ReviewFeedback } from "./components/ReviewFeedback";
-import { useFetch, useQueryState } from "./hooks";
+import { useFetch, useQueryState, setHistoryGuard } from "./hooks";
 import { useReviewActions } from "./reviewActions";
 import { WorkspaceFrame } from "./workspace/WorkspaceFrame";
 import type { DetailMode } from "./workspace/WorkspaceShell";
@@ -47,11 +47,21 @@ export interface ApplicationWorkspaceHost {
   /**
    * Optional dirty-navigation guard (task 12/14): consulted before any
    * navigation that would leave the workspace or replace the current
-   * workspace root; returning false refuses the navigation. Browser Back
-   * cannot be intercepted without a router — the controller must also
-   * protect against it (e.g. flush-on-hide), see the task-07 handoff.
+   * workspace root — including browser Back/Forward traversals, which the
+   * router routes through this guard before applying them (a refused
+   * traversal is reversed, keeping both the URL and the local work).
+   * Returning false refuses the navigation; a confirmed leave discards the
+   * pending work deliberately.
    */
   canLeaveWorkspace?: () => boolean;
+  /**
+   * Task 15 correction — explicit concealment signal (visibility change,
+   * pagehide, offline): the shell removes the protected DOM immediately
+   * after this returns. The host hands unsaved work to a volatile page-memory
+   * recovery stash here so a same-page restore can recover it; ordinary
+   * unmount (deliberate navigation) never writes recovery state.
+   */
+  conceal?: () => void;
   /** Optional entry-button label context from the server entry context. */
   entryRoleContext?: { title: string | null; employer_label: string | null } | null;
   /** Optional entry disabled reason from the server entry state (task 12). */
@@ -248,6 +258,41 @@ export default function App({ isPrivate = false, applicationWorkspace }: AppProp
     if (!inWorkspaceRef.current) return true;
     const guard = hostRef.current?.canLeaveWorkspace;
     return guard ? guard() : true;
+  }, []);
+
+  // Task 15 correction — browser Back/Forward traversals pass through the
+  // same dirty guard as in-app navigation BEFORE the router applies them.
+  // A traversal that would leave the current workspace root (or the
+  // workspace) while unsaved work exists prompts; cancelling reverses the
+  // traversal so both the URL and the local work stay put, and confirming
+  // discards deliberately and continues to the requested entry. Traversals
+  // that keep the same root never prompt (no work is lost), and traversals
+  // outside the workspace never consult the guard.
+  const applicationsBoundRef = useRef(applicationsBound);
+  applicationsBoundRef.current = applicationsBound;
+  const workspaceRootRef = useRef(workspaceRoot);
+  workspaceRootRef.current = workspaceRoot;
+  useEffect(() => {
+    setHistoryGuard((href) => {
+      const currentRoot = inWorkspaceRef.current ? workspaceRootRef.current : null;
+      if (currentRoot === null) return true;
+      let target: URL;
+      try {
+        target = new URL(href, window.location.origin);
+      } catch {
+        return true;
+      }
+      const targetParams = new URLSearchParams(target.search);
+      const targetDest = parseDest(targetParams.get("dest"), applicationsBoundRef.current);
+      const targetInWorkspace =
+        applicationsBoundRef.current &&
+        (targetDest === "applications" || targetDest === "profile");
+      const targetRoot = targetInWorkspace ? parseWorkspaceRoot(targetParams, targetDest) : null;
+      if (JSON.stringify(currentRoot) === JSON.stringify(targetRoot)) return true;
+      const guard = hostRef.current?.canLeaveWorkspace;
+      return guard ? guard() : true;
+    });
+    return () => setHistoryGuard(null);
   }, []);
 
   const applicationNavigation: ApplicationNavigation = useMemo<ApplicationNavigation>(

@@ -9,6 +9,7 @@
  */
 
 import { render } from "@testing-library/react";
+import { useEffect } from "react";
 import type { ReactElement } from "react";
 import { vi, type Mock } from "vitest";
 import {
@@ -150,12 +151,47 @@ export function createFakeSlots(): {
     },
     profile: (props) => {
       seen.profile = props;
+      // Task 15 — exercise the recovery snapshot channel like the real editor:
+      // report a local state on mount and when the test edits locally.
+      useEffect(() => {
+        props.onEditorStateSnapshot?.({
+          displayName: props.profile.display_name ?? "",
+          contactEmail: props.profile.contact_email ?? "",
+          contactPhone: props.profile.contact_phone ?? "",
+          summary: props.profile.summary ?? "",
+          education: [],
+          experience: [],
+          skills: [],
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
       return (
         <div data-testid="slot-profile">
           <span data-testid="profile-name">{props.profile.display_name ?? "empty"}</span>
           <span data-testid="profile-saving">{String(props.saving)}</span>
           <span data-testid="profile-has-snapshot">{String(props.draftHasSnapshot)}</span>
+          <span data-testid="profile-initial-state">
+            {props.initialEditorState != null ? "recovered" : "none"}
+          </span>
           {props.error ? <span role="alert">{props.error.message}</span> : null}
+          <button
+            onClick={() => {
+              // Task 15 — simulate a local unsaved edit: report the state and
+              // the dirty flag like the real editor does.
+              props.onEditorStateSnapshot?.({
+                displayName: "Unsaved Local Name",
+                contactEmail: "",
+                contactPhone: "",
+                summary: "",
+                education: [],
+                experience: [],
+                skills: [],
+              });
+              props.onDirtyChange?.(true);
+            }}
+          >
+            edit-profile-locally
+          </button>
           <button
             onClick={() =>
               props.onSave({
@@ -511,7 +547,13 @@ export interface Harness {
 
 export function createHarness(
   client: ApplicationClient,
-  options: { autosaveDelayMs?: number; onDirtyStateChange?: (dirty: boolean) => void } = {},
+  options: {
+    autosaveDelayMs?: number;
+    onDirtyStateChange?: (dirty: boolean) => void;
+    /** Task 15 — host channels for concealment/discard tests. */
+    concealHandlerRef?: { current: (() => void) | null };
+    discardHandlerRef?: { current: (() => void) | null };
+  } = {},
 ): Harness {
   const navigation = createNavigation();
   const documents = createDocuments();
@@ -525,6 +567,8 @@ export function createHarness(
       documents={documents}
       autosaveDelayMs={options.autosaveDelayMs ?? 0}
       onDirtyStateChange={options.onDirtyStateChange}
+      concealHandlerRef={options.concealHandlerRef}
+      discardHandlerRef={options.discardHandlerRef}
     />
   );
   return { navigation, documents, seen, ui };

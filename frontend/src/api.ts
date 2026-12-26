@@ -35,10 +35,20 @@ export class ApiError extends Error {
 }
 
 let generation = 0;
+// Task 15 correction — concealment aborts in-flight requests, not just their
+// responses. Each request combines its own timeout (and caller signal) with
+// the CURRENT generation's abort signal; invalidateApiRequests() aborts that
+// generation and opens a fresh one, so requests started afterwards are
+// unaffected. Late responses were already ignored via the generation check;
+// aborting additionally stops the network transfer while the page is
+// concealed (ADR 0009: hide and invalidate sensitive views before suspension).
+let generationAbort: AbortController = new AbortController();
 export const apiAvailability = new EventTarget();
 
 export function invalidateApiRequests(): void {
   generation += 1;
+  generationAbort.abort();
+  generationAbort = new AbortController();
 }
 
 export function isUnavailable(error: unknown): boolean {
@@ -53,10 +63,12 @@ export async function requestJson<T>(path: string, init?: RequestInit, reportFai
   const timeout = AbortSignal.timeout(
     path === "/live/search" || path === "/live/lookup" ? 45_000 : 6_000,
   );
+  const signals: AbortSignal[] = [generationAbort.signal, timeout];
+  if (init?.signal) signals.push(init.signal);
   try {
     const resp = await fetch(path, {
       ...init,
-      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      signal: AbortSignal.any(signals),
       headers: { Accept: "application/json", ...(init?.headers ?? {}) },
       // WebKit can send Origin: null for explicit same-origin mode with no-referrer.
       redirect: "error",

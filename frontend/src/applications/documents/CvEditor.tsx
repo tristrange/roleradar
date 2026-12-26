@@ -363,6 +363,11 @@ export function CvEditor({ draft, disabled, onChange, onPreview }: CvEditorProps
             Deterministic proposal from the selected facts above — exact captured or
             owner-edited wording only. Nothing is invented.
           </p>
+          <p className="rr-doc-muted">
+            A proposal only: nothing exports from this panel. What exports is the
+            saved CV text below, and only after you accept the proposal or write
+            the text yourself.
+          </p>
           <pre className="rr-doc-proposal-preview">
             {proposal === "" ? "Nothing selected yet." : proposal}
           </pre>
@@ -392,6 +397,9 @@ export function CvEditor({ draft, disabled, onChange, onPreview }: CvEditorProps
 
       <div className="rr-doc-saved">
         <h3 className="rr-doc-subtitle">CV text saved with this application</h3>
+        <p className="rr-doc-muted">
+          This saved text is what the preview and the download export produce.
+        </p>
         <label className="rr-doc-label" htmlFor="rr-doc-cv-text">
           {draft.snapshot === null
             ? "Write your CV text here (manual path)"

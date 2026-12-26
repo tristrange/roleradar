@@ -27,6 +27,7 @@
  */
 
 import type { ComponentType } from "react";
+import type { EditorState } from "./profile/ProfileEditor";
 
 // --- Bounded input limits (owned by roleradar/applications/contracts.py) ----
 export const MAX_TEXT = 5000;
@@ -565,6 +566,22 @@ export interface ProfileEditorProps {
    * profile root (unsaved profile edits count as dirty workspace state).
    */
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * Task 15 correction (additive, optional): volatile recovery handoff for
+   * temporary concealment (visibility change / pagehide while the same page
+   * stays alive). The controller keeps the editor's local state in page
+   * memory ONLY and passes it back on remount after a fresh server read,
+   * scoped to the base revision it was built against (a concurrent server
+   * change arrives as `conflictProfile` instead). Never browser storage,
+   * never URL content, never logs. Null when no recovery applies.
+   */
+  initialEditorState?: EditorState | null;
+  /**
+   * Task 15 correction (additive, optional): reports the current local editor
+   * state (on mount and every edit) so the controller can hand it to the
+   * volatile recovery stash on the explicit conceal signal.
+   */
+  onEditorStateSnapshot?: (state: EditorState) => void;
 }
 
 /** Task 10 — CV editor. */

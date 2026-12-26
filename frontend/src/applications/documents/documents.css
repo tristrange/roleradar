@@ -341,14 +341,16 @@
   padding: var(--rr-space-4, 16px);
 }
 
+/* Task 15 correction — the proposal reads as a DRAFT sheet (dashed edge),
+   visually distinct from the saved text that actually exports. */
 .rr-doc-proposal-preview {
   background: var(--rr-doc-paper);
-  border: 1px solid var(--rr-doc-line);
+  border: 1px dashed var(--rr-doc-line);
   border-radius: var(--rr-doc-radius-sm);
   padding: var(--rr-space-3, 12px);
-  font-family: var(--rr-doc-body);
+  font-family: var(--rr-doc-display);
   font-size: var(--rr-text-sm, 13px);
-  line-height: 1.55;
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   max-height: 24rem;
@@ -406,19 +408,44 @@
   }
 }
 
+/* Task 15 correction — legible paper-like hierarchy for the export preview:
+   a centered sheet at the same measure as the exported HTML (46rem), serif
+   text at a comfortable reading size, and a soft sheet shadow. The preview
+   renders the exact exported plain text; the hierarchy comes from the sheet
+   framing and typography, never from re-styling the content itself. */
 .rr-doc-preview-paper {
   background: var(--rr-doc-paper);
   border: 1px solid var(--rr-doc-line);
   border-radius: var(--rr-doc-radius-sm);
-  padding: var(--rr-space-5, 20px);
+  box-shadow: 0 1px 2px rgba(14, 41, 44, 0.06), 0 8px 24px rgba(14, 41, 44, 0.08);
+  padding: var(--rr-space-6, 32px) var(--rr-space-5, 24px);
+  max-width: 46rem;
+  margin: 0 auto;
+  width: 100%;
 }
 
 .rr-doc-preview-text {
   font-family: var(--rr-doc-display);
   font-size: var(--rr-text-base, 15px);
-  line-height: 1.6;
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: break-word;
+}
+
+/* Task 15 correction — explicit labeling of what actually exports. */
+.rr-doc-export-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rr-space-2, 8px);
+  flex-wrap: wrap;
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-sm, 13px);
+  margin: 0;
+}
+
+.rr-doc-export-label strong {
+  color: var(--rr-doc-ink);
+  font-weight: 650;
 }
 
 .rr-doc-missing {
