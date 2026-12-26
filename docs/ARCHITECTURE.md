@@ -39,6 +39,7 @@ flowchart TB
 | Vacancy catalog | Shared normalization, occurrence identity, canonical vacancy membership, field provenance, lifecycle/availability evidence, retention, ranking, and read projections. |
 | Live service | Bounded mode-C lookups (board + search): allowlist validation, transport caps, in-memory projection, accounting. No persistence of provider content. |
 | Review | Personal save/dismiss/restore decisions, undo receipts, conflict handling ([ADR 0008](decisions/0008-personal-vacancy-decisions.md)). |
+| Applications | Owner-authored career profile, application drafts with evidence snapshots, tailored CV/letter, explicit-confirmation submission, append-only status history, and frozen submitted documents. Independent of the catalog and review decisions; keyed by stable private ID with a polymorphic handle and nullable occurrence anchor ([ADR 0010](decisions/0010-application-tracking-and-private-documents.md)). |
 | Persistence | PostgreSQL mapping, migrations, constraints, and transaction boundaries. Catalog writes use one path under the writer lock. |
 | Entry points | CLI, FastAPI HTTP schemas, frontend static serving, private deployment boundary, configuration and dependency wiring. |
 

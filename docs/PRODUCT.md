@@ -14,7 +14,9 @@ RoleRadar helps one person find roles worth applying for and check which sources
 
 The owner browses a discovery dashboard with local, remote, and combined views, explicit eligibility and freshness labels, evidence-based filters, and deterministic relevance ranking. A vacancy in both local and remote views appears once in the combined feed. The responsive workspace keeps desktop list and detail independent, requires explicit phone selection, and offers optional Focus only over the current loaded page. Personal review actions (save, dismiss, restore, undo) track decisions on retained vacancies and collect them in Saved. Bounded live lookup and search supplement the retained catalog with transient, memory-only results. Source health and operational metrics are visible in the Operations destination.
 
-Future slices (see [Roadmap](ROADMAP.md)): application tracking, interviews, deadlines, notes, outcomes, skill-gap analysis, and market trends.
+The owner maintains a private career profile of owner-authored facts and prepares an application from a retained role: select supporting evidence, tailor a CV and cover letter, and download them locally. Recording a submission happens only on explicit confirmation after applying on the employer site; status then follows an append-only UTC history (applied, interview, offer, rejected, withdrawn) with explicit correction among submitted statuses. Private notes and date-only reminders stay editable, submitted documents freeze as independent snapshots that survive later profile edits and source loss, and no application or profile text appears in logs, URLs, caches, browser storage, or telemetry ([ADR 0010](decisions/0010-application-tracking-and-private-documents.md)).
+
+Future slices (see [Roadmap](ROADMAP.md)): interviews/deadlines analytics, outcomes reporting, skill-gap analysis, and market trends.
 
 ## Public code and private data
 

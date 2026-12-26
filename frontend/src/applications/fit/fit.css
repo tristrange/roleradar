@@ -21,7 +21,10 @@
 
 @media (min-width: 960px) {
   .rr-fit-grid {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    /* Task 15: the evidence panel ("What you bring") leads in DOM order, so it
+       takes the wider left column; the role context sits beside it — matching
+       the approved reference layout. */
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     align-items: start;
   }
 }

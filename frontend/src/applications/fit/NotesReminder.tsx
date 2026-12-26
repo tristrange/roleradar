@@ -96,7 +96,7 @@ export function NotesReminder({
           onChange={(event) => emitNotes(event.target.value)}
         />
         <p className="rr-fit-hint">
-          Saved with this application through the shared save contract. Excluded
+          Saved with this application. Excluded
           from the CV, letter and every export; never sent to an employer.
         </p>
       </div>

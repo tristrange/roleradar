@@ -241,6 +241,17 @@
   min-width: 0;
 }
 
+/* Task 15 — submitted tracker: the workspace chrome header (.rr-app-header)
+   already shows the title, employer and status once. The tracker is only
+   rendered inside this workspace main (via the tracker slot), so suppress its
+   duplicate identity header here to keep a single header. Scoped to
+   .rr-app-main so the standalone tracker (test harnesses) is unaffected; the
+   article keeps its accessible name via aria-labelledby (computed from the
+   referenced heading even when visually hidden). */
+.rr-app-main .rr-pipeline-tracker > .rr-pipeline-tracker-header {
+  display: none;
+}
+
 .rr-app-steppanel:focus {
   outline: none;
 }

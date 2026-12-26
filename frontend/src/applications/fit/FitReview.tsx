@@ -289,12 +289,6 @@ export function FitReview({
         </p>
       )}
       <div className="rr-fit-grid">
-        <RolePanel
-          application={application}
-          roleContext={roleContext}
-          onRefreshEvidence={onRefreshEvidence}
-          readOnly={readOnly}
-        />
         <section className="rr-fit-panel" aria-labelledby="rr-fit-evidence-heading">
           <h2 id="rr-fit-evidence-heading" className="rr-fit-heading">
             What you bring
@@ -411,6 +405,12 @@ export function FitReview({
             </button>
           </div>
         </section>
+        <RolePanel
+          application={application}
+          roleContext={roleContext}
+          onRefreshEvidence={onRefreshEvidence}
+          readOnly={readOnly}
+        />
       </div>
       <div className="rr-fit-actions">
         <p className="rr-fit-hint">

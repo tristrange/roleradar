@@ -1,8 +1,8 @@
 # ADR 0010. Application tracking, career profile and private document lifetime
 
-Status: proposed for owner review (M07B task 01, migration `0009_applications`). Extends the user-record contract in [ADR 0004](0004-reconcilable-identity-and-removal.md) and the personal-decision pattern in [ADR 0008](0008-personal-vacancy-decisions.md); source-use rules in [ADR 0007](0007-source-use-by-acquisition-mode.md) and the private boundary in [ADR 0009](0009-private-mac-deployment.md) are unchanged.
+Status: implemented and verified on the integration branch (`app/m07b-15-integrate`, migration `0009_applications`); pending owner review before merge. Extends the user-record contract in [ADR 0004](0004-reconcilable-identity-and-removal.md) and the personal-decision pattern in [ADR 0008](0008-personal-vacancy-decisions.md); source-use rules in [ADR 0007](0007-source-use-by-acquisition-mode.md) and the private boundary in [ADR 0009](0009-private-mac-deployment.md) are unchanged.
 
-Date: 2026-12-23. Revised 2026-12-23 (task-01 correction pass: entry context, read projections, strict bounded mutations, reconstructable documents, submission/tracking reconciliation). Revised 2026-12-26 (task-13 integration: first-submission terminology corrected to the application-bound target basis; no contract change).
+Date: 2026-12-23. Revised 2026-12-23 (task-01 correction pass: entry context, read projections, strict bounded mutations, reconstructable documents, submission/tracking reconciliation). Revised 2026-12-26 (task-13 integration: first-submission terminology corrected to the application-bound target basis; no contract change). Revised 2026-12-26 (tasks 13–15: backend and frontend wired and verified — full isolated CI, real-browser journey, restart persistence and frozen-snapshot checks; the deterministic letter-staleness pair `selection_revision` / `letter_selection_revision` added by task 05 is recorded in the migration `0009` docstring; no contract change).
 
 ## Decision
 
