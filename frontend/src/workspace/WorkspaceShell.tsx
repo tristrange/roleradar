@@ -15,8 +15,9 @@ import "./workspace.css";
  *   - Tablet   781–1150px: navigation moves to a top bar; the split workspace
  *     is preserved in compact form.
  *   - Phone    <=780px: compact illustrated masthead, stable safe-area-aware
- *     bottom navigation, full-screen content. Live search, Operations and
- *     Appearance live in the reachable More menu with full keyboard access.
+ *     bottom navigation, full-screen content. Live search, Operations,
+ *     Career profile (while the M07B workspace is bound) and Appearance live
+ *     in the reachable More menu with full keyboard access.
  *
  * Only the active breakpoint's chrome renders in the DOM (driven by
  * useMediaQuery), so assistive technology and tests see exactly one
@@ -62,6 +63,14 @@ export interface WorkspaceShellProps {
   detailPane?: ReactNode;
   /** The active destination view (DiscoveryView, ReviewView, …). */
   children: ReactNode;
+  /**
+   * M07B task 07: when true, the Applications and Career profile destinations
+   * render in the navigation (Applications beside Saved; Career profile in the
+   * More group/menu). The host sets this only while the application workspace
+   * binding is present — absent/false means unbound and NO application
+   * controls render (no dead controls).
+   */
+  showApplicationNav?: boolean;
 }
 
 // --- useMediaQuery (workspace-local; hooks.ts stays untouched) ----------------
@@ -111,6 +120,14 @@ function IconRadio() {
 
 function IconGauge() {
   return <Icon name="gauge" size={24} />;
+}
+
+function IconBriefcase() {
+  return <Icon name="briefcase" size={24} />;
+}
+
+function IconSettings() {
+  return <Icon name="settings" size={24} />;
 }
 
 function IconMore() {
@@ -184,6 +201,24 @@ const MORE_ITEMS: NavItem[] = [
     hint: "catalog inventory, ingestion runs, source health and retention diagnostics",
   },
 ];
+
+// M07B task 07: application workspace destinations. Rendered only while the
+// host binds the workspace (showApplicationNav); Applications is a primary
+// destination (bottom navigation on phone), Career profile is the
+// lower-frequency destination and lives in the More group/menu everywhere.
+const APPLICATIONS_ITEM: NavItem = {
+  dest: "applications",
+  label: "Applications",
+  icon: IconBriefcase,
+  hint: "your private application drafts and submitted applications",
+};
+
+const PROFILE_ITEM: NavItem = {
+  dest: "profile",
+  label: "Career profile",
+  icon: IconSettings,
+  hint: "your private career profile and evidence (owner-authored, never provider content)",
+};
 
 const ALL_ITEMS: NavItem[] = [...DISCOVER_ITEMS, ...MAIN_ITEMS, ...MORE_ITEMS];
 
@@ -259,6 +294,7 @@ export function WorkspaceShell({
   detailMode = "modal",
   detailPane,
   children,
+  showApplicationNav = false,
 }: WorkspaceShellProps) {
   // Breakpoint tracking: only the active variant renders in the DOM.
   // Desktop is the fallback when matchMedia is unavailable (jsdom/tests).
@@ -277,7 +313,17 @@ export function WorkspaceShell({
   const moreOpenerRef = useRef<HTMLButtonElement | null>(null);
 
   const isActive = useCallback((d: Destination) => dest === d, [dest]);
-  const moreActive = dest === "live" || dest === "ops";
+  // M07B: the More trigger is current when a More-group destination is active
+  // (Career profile joins Live/Operations while the workspace is bound).
+  const moreActive =
+    dest === "live" || dest === "ops" || (showApplicationNav && dest === "profile");
+  // M07B: conditional destination lists — identical to the pre-M07B lists
+  // while unbound, so no application control renders without the binding.
+  const mainItems = showApplicationNav ? [...MAIN_ITEMS, APPLICATIONS_ITEM] : MAIN_ITEMS;
+  const moreItems = showApplicationNav ? [PROFILE_ITEM, ...MORE_ITEMS] : MORE_ITEMS;
+  const allItems = showApplicationNav
+    ? [...DISCOVER_ITEMS, ...mainItems, ...moreItems]
+    : ALL_ITEMS;
 
   const toggleMore = useCallback((opener: HTMLButtonElement | null) => {
     setMoreOpen((v) => {
@@ -395,7 +441,7 @@ export function WorkspaceShell({
                   />
                 ))}
               </div>
-              {MAIN_ITEMS.map((item) => (
+              {mainItems.map((item) => (
                 <NavLink
                   key={item.dest}
                   item={item}
@@ -409,7 +455,7 @@ export function WorkspaceShell({
                 More
               </div>
               <div role="group" aria-labelledby="rr-ws-group-more">
-                {MORE_ITEMS.map((item) => (
+                {moreItems.map((item) => (
                   <NavLink
                     key={item.dest}
                     item={item}
@@ -436,7 +482,7 @@ export function WorkspaceShell({
               <span>RoleRadar</span>
             </div>
             <nav className="rr-ws-topbar-nav" aria-label="Destinations">
-              {ALL_ITEMS.map((item) => (
+              {allItems.map((item) => (
                 <NavLink
                   key={item.dest}
                   item={item}
@@ -477,7 +523,7 @@ export function WorkspaceShell({
               variant="bottomnav"
             />
           ))}
-          {MAIN_ITEMS.map((item) => (
+          {mainItems.map((item) => (
             <NavLink
               key={item.dest}
               item={item}
@@ -504,10 +550,10 @@ export function WorkspaceShell({
         </nav>
       )}
 
-      {/* Phone More menu: Live search, Operations, Appearance */}
+      {/* Phone More menu: Career profile (when bound), Live search, Operations, Appearance */}
       {isPhone && moreOpen && (
         <div className="rr-ws-more-menu" id="rr-ws-more-menu" ref={moreMenuRef} role="menu" aria-label="More">
-          {MORE_ITEMS.map((item) => (
+          {moreItems.map((item) => (
             <NavLink
               key={item.dest}
               item={item}

@@ -12,8 +12,19 @@ export type AvailabilityMode = "discoverable" | "inspect";
 export type Order = "newest" | "relevance";
 // M05B destinations. Browse is the bare URL (no `dest` param); the others are
 // explicit `dest` query values on the same root. M07A adds Review
-// (`dest=review`, with a bounded `tab` parameter).
-export type Destination = "browse" | "foryou" | "review" | "live" | "ops";
+// (`dest=review`, with a bounded `tab` parameter). M07B task 07 adds the
+// application workspace destinations (`dest=applications`, with the
+// `application`/`prepare` root parameters, and `dest=profile`); the host
+// only accepts them while the application workspace binding is present —
+// unbound, they parse as Browse like any unknown value (no dead controls).
+export type Destination =
+  | "browse"
+  | "foryou"
+  | "review"
+  | "live"
+  | "ops"
+  | "applications"
+  | "profile";
 // M05B appearance preference: the only value stored in the browser.
 export type Appearance = "system" | "light" | "dark";
 

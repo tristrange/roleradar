@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { JobDetail } from "../components/JobDetail";
+import type { ApplicationEntryBinding } from "../components/JobDetail";
 import { ReviewFeedback } from "../components/ReviewFeedback";
 import { Icon } from "../design/Icon";
 import { FocusMode } from "../focus/FocusMode";
@@ -22,6 +23,14 @@ export interface DiscoveryFocusOptions {
   detailState?: FetchState<Job | null>;
   resultsHeadingRef: RefObject<HTMLHeadingElement | null>;
   onInspect: () => void;
+  /**
+   * M07B task 07: application entry binding for the embedded Focus detail.
+   * The hook injects a disabled reason while a write or load is in flight
+   * ("Focus where safe"): leaving Focus during a write can never fire a
+   * prepare. An activated prepare navigates to the workspace, which unmounts
+   * this discovery view and ends the session (no resume state survives).
+   */
+  applicationEntry?: ApplicationEntryBinding;
   /**
    * Called when a Focus session ends. `reason` distinguishes an ordinary
    * user exit (Exit button, Escape, Return to results) from forced exits
@@ -95,6 +104,7 @@ export function useDiscoveryFocus({
   resultsHeadingRef,
   onInspect,
   onSessionEnd,
+  applicationEntry,
 }: DiscoveryFocusOptions): DiscoveryFocusController {
   const [open, setOpen] = useState(false);
   const [ids, setIds] = useState<number[]>([]);
@@ -435,6 +445,21 @@ export function useDiscoveryFocus({
   );
   const busy = pending || reviewFx.pending || loading || (useExplicitDetail && detailState.loading);
 
+  // M07B: the Focus entry binding is disabled while any write or load is in
+  // flight — a prepare can never fire mid-write ("leaving Focus during a
+  // write" stays safe). An activated prepare navigates to the workspace,
+  // unmounting this view and ending the session (no resume state survives).
+  const focusEntryBinding: ApplicationEntryBinding | undefined =
+    applicationEntry == null
+      ? undefined
+      : busy
+        ? {
+            ...applicationEntry,
+            disabledReason:
+              applicationEntry.disabledReason ?? "Available once the current change finishes.",
+          }
+        : applicationEntry;
+
   const action =
     enabled && fresh && visibleJobs.length > 0 ? (
       <button
@@ -481,6 +506,7 @@ export function useDiscoveryFocus({
           onClose={() => exit("ordinary")}
           onInspect={onInspect}
           presentation="focus"
+          applicationEntry={focusEntryBinding}
         />
       </FocusMode>
     ) : null;
