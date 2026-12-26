@@ -48,7 +48,7 @@ export function isUnavailable(error: unknown): boolean {
   return error.status >= 500 || error.status === 401 || error.status === 403;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
   const started = generation;
   const timeout = AbortSignal.timeout(
     path === "/live/search" || path === "/live/lookup" ? 45_000 : 6_000,
@@ -79,6 +79,18 @@ async function requestJson<T>(path: string, init?: RequestInit, reportFailure = 
           } else {
             detail = JSON.stringify(d);
           }
+        } else if (
+          body &&
+          typeof body === "object" &&
+          "error" in body &&
+          typeof body.error === "string" &&
+          "message" in body &&
+          typeof body.message === "string"
+        ) {
+          // M07B application workspace envelope (ADR 0010): a frozen code and
+          // a static message at the top level, never an echo of input.
+          code = body.error;
+          detail = body.message;
         }
       } catch {
         // Keep the HTTP status when the error has no usable JSON body.
