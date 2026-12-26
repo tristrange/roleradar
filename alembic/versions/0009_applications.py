@@ -42,7 +42,11 @@ application workspace. This migration is strictly ADDITIVE over
   a SEPARATE workspace root; draft progress tracks only the four application
   steps (fit, cv, letter, apply). Once the application leaves `preparing`,
   the service freezes this row as the submitted snapshot; it is never
-  regressed into an editable draft.
+  regressed into an editable draft. `selection_revision` /
+  `letter_selection_revision` are the durable letter-staleness pair added by
+  task 05 (pre-release, in-place): staleness derives from real selection
+  changes (evidence refresh, ordering, overrides), never from `updated_at`,
+  so it survives reloads, restarts and restores.
 
 - `application_status_events` — the APPEND-ONLY transition history. One row
   per recorded transition with UTC `recorded_at`; `from_status` is NULL only
@@ -170,6 +174,17 @@ def upgrade() -> None:
             primary_key=True,
         ),
         sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
+        # Durable letter-staleness pair (task 05, pre-release in-place
+        # adjustment of this never-deployed migration). selection_revision
+        # increments on every real selection change (evidence refresh,
+        # ordering, overrides) — never on notes or step changes and never
+        # derived from updated_at. letter_selection_revision is the selection
+        # revision at which letter_text was last deliberately saved; NULL
+        # while no letter is stored. The served letter_stale flag derives
+        # from this pair, so staleness survives reloads, restarts and
+        # restores deterministically.
+        sa.Column("selection_revision", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("letter_selection_revision", sa.Integer(), nullable=True),
         # Profile revision validated at capture; NULL when no profile evidence
         # has been captured into this draft.
         sa.Column("profile_revision", sa.Integer(), nullable=True),
