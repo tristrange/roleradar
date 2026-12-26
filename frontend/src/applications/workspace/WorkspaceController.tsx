@@ -999,6 +999,12 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   const guardedNavigate = useCallback(async (navigate: () => void) => {
     const root = rootRef.current;
     const a = appRef.current;
+    // Task 15 correction — a pending recovery stash matching this root means
+    // unsaved work exists even while the controller is still loading (no
+    // detail/editor yet). Navigation must be guarded, not a silent discard.
+    const stash = readRecoveryStash();
+    const hasPendingRecovery =
+      stash !== null && stash.rootKey === JSON.stringify(root);
     if (root.kind === "application" && a.detail && hasPending(pendingRef.current)) {
       const ok = await flushRef.current();
       // Task 14 — after flushing the sendable edits, a staged (uncaptured) fit
@@ -1033,6 +1039,16 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       profileRootRef.current.conflictProfile = null;
       profileRootRef.current.recoveredEditorState = null;
       profileEditorStateRef.current = null;
+      clearRecoveryStash();
+      latest.current.onDirtyStateChange?.(false);
+    } else if (hasPendingRecovery) {
+      // Still loading with a pending recovery stash: the unsaved work lives
+      // only in the stash. Confirm before leaving; a confirmed leave is a
+      // deliberate discard.
+      const leave = window.confirm(
+        "You have unsaved changes in the application workspace. Leave without saving them?",
+      );
+      if (!leave) return;
       clearRecoveryStash();
       latest.current.onDirtyStateChange?.(false);
     }
@@ -1585,13 +1601,26 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   // Task 14 — dirty state covers draft writes AND unsaved profile edits AND
   // staged (uncaptured) fit selections, so the host can guard every navigation
   // that would leave pending work behind.
+  //
+  // Task 15 correction — a pending recovery stash matching THIS root also
+  // counts as dirty: while the remounted controller is still loading (no
+  // detail/editor yet, so the stash has not been consumed), the unsaved work
+  // lives only in the stash. Navigation during that window must be guarded,
+  // not silently discard the snapshot.
+  const pendingRecoveryStash = readRecoveryStash();
+  const hasPendingRecovery =
+    pendingRecoveryStash !== null &&
+    pendingRecoveryStash.rootKey === JSON.stringify(root);
   const dirty =
     (root.kind === "application" &&
-      (hasPending(pendingRef.current) || appRef.current.save.state === "saving")) ||
+      (hasPending(pendingRef.current) ||
+        appRef.current.save.state === "saving" ||
+        hasPendingRecovery)) ||
     (root.kind === "profile" &&
       (profileRootRef.current.editorDirty ||
         profileRootRef.current.conflictProfile != null ||
-        profileRootRef.current.saving));
+        profileRootRef.current.saving ||
+        hasPendingRecovery));
 
   useEffect(() => {
     onDirtyStateChange?.(dirty);
@@ -1610,6 +1639,14 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   // current root and base revision; nothing is saved, written to browser
   // storage, put in the URL or logged. Ordinary unmount never runs this, so
   // deliberate navigation leaves no recoverable state behind.
+  //
+  // A second concealment can arrive while the remounted controller is still
+  // loading (no detail/editor yet): its recovery read has not consumed the
+  // stash from the first concealment. Clearing here would destroy that
+  // still-pending snapshot and the old server value would silently replace
+  // the unsaved work. So when the controller has not loaded yet, a stash
+  // matching THIS root is preserved; only a loaded controller with nothing
+  // pending, or a stash for a different root, clears.
   useEffect(() => {
     const ref = latest.current.concealHandlerRef;
     if (!ref) return;
@@ -1636,6 +1673,12 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
           });
           return;
         }
+        // Still loading (no detail yet): a matching stash from an earlier
+        // concealment is still waiting for its recovery read — preserve it.
+        if (!detail) {
+          const existing = readRecoveryStash();
+          if (existing !== null && existing.rootKey === rootKeyNow) return;
+        }
       } else if (currentRoot.kind === "profile") {
         const p = profileRootRef.current;
         const editorState = profileEditorStateRef.current;
@@ -1653,6 +1696,11 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
             profileBaseRevision: p.profile.revision,
           });
           return;
+        }
+        // Still loading (no profile yet): preserve a matching pending stash.
+        if (!p.profile) {
+          const existing = readRecoveryStash();
+          if (existing !== null && existing.rootKey === rootKeyNow) return;
         }
       }
       // Nothing recoverable on this root: do not leave stale state behind.

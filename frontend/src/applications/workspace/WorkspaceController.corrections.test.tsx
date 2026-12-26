@@ -25,6 +25,7 @@ import { clearRecoveryStash, readRecoveryStash, writeRecoveryStash } from "./rec
 import {
   FakeBackend,
   createHarness,
+  deferred,
   renderHarness,
 } from "./testHarness";
 
@@ -406,5 +407,278 @@ describe("concealment recovery stash (task 15 correction)", () => {
     // The fresh profile is surfaced as a conflict review, not a blind overwrite.
     expect(harness.seen.profile?.conflictProfile?.display_name).toBe("Concurrent Name");
     expect(backend.profilePuts).toHaveLength(0);
+  });
+});
+
+describe("double concealment during recovery read (task 15 correction — data-loss race)", () => {
+  beforeEach(() => clearRecoveryStash());
+  afterEach(() => clearRecoveryStash());
+
+  // The reproduced race: first concealment stashes unsaved work; the remounted
+  // controller starts its recovery read; a SECOND concealment arrives while
+  // the read is still in flight (controller has no detail/editor yet); the
+  // old code cleared the still-unconsumed stash, so the fresh read replaced
+  // the unsaved work with the old server value.
+
+  it("profile root: unsaved display name survives a second concealment during the recovery read", async () => {
+    const backend = new FakeBackend({ profile: structuredClone(PROFILE_NORMAL) });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, { concealHandlerRef });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "profile" });
+    await waitFor(() => expect(screen.getByTestId("slot-profile")).toBeInTheDocument());
+
+    // Unsaved local edit (display name changed, not saved).
+    await user.click(screen.getByRole("button", { name: "edit-profile-locally" }));
+
+    // First concealment: stash written.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+    expect(backend.profilePuts).toHaveLength(0);
+
+    // Remount: the recovery read starts but is HELD (delayed GET).
+    const gate = deferred<void>();
+    backend.profileGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "profile" });
+    // The controller is now loading; the stash is still pending.
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Second concealment while "Loading career profile…" is visible.
+    // The newly mounted controller has no profile loaded yet — the old code
+    // cleared the stash here. The fix preserves it.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull(); // stash survives
+
+    // Release the delayed read; the recovery completes.
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-profile")).toBeInTheDocument());
+
+    // The unsaved editor state was recovered, not replaced by the server value.
+    await waitFor(() =>
+      expect(screen.getByTestId("profile-initial-state")).toHaveTextContent("recovered"),
+    );
+    expect(readRecoveryStash()).toBeNull(); // consumed
+    expect(backend.profilePuts).toHaveLength(0); // no unintended writes
+  });
+
+  it("application root: unsaved draft text and staged selection survive a second concealment during the recovery read", async () => {
+    const backend = new FakeBackend({ detail: freshDraftDetail() });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, { autosaveDelayMs: 60_000, concealHandlerRef });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    // Unsaved draft text + staged (uncaptured) selection.
+    await user.click(screen.getByRole("button", { name: "edit-notes" }));
+    await user.click(screen.getByRole("button", { name: "select-facts" }));
+
+    // First concealment: stash written.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+    expect(backend.updates).toHaveLength(0);
+
+    // Remount: hold the recovery read (detail + profile).
+    const gate = deferred<void>();
+    backend.detailGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "application", id: 101 });
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Second concealment while loading — the stash must survive.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Release the delayed read.
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    // The unsaved work was recovered on top of the fresh read.
+    await waitFor(() => expect(harness.seen.notesReminder?.notes).toBe("Updated note"));
+    expect(harness.seen.fitReview?.application.draft?.selected_order).toEqual(["exp-01"]);
+    expect(readRecoveryStash()).toBeNull();
+    expect(backend.updates).toHaveLength(0); // no unintended writes
+  });
+
+  it("application root: a concurrent server revision still surfaces a conflict after a double concealment", async () => {
+    const backend = new FakeBackend({ detail: freshDraftDetail() });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, { autosaveDelayMs: 60_000, concealHandlerRef });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "edit-notes" }));
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Hold the recovery read.
+    const gate = deferred<void>();
+    backend.detailGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "application", id: 101 });
+
+    // Second concealment during the held read.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Another tab saved while concealed (revision moved).
+    backend.detail = {
+      ...backend.detail,
+      revision: backend.detail.revision + 1,
+      notes: "Concurrent note",
+    };
+
+    // Release the delayed read.
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    // The owner's edit is kept and surfaced for deliberate review — the fresh
+    // value does NOT silently replace it, and no write happened.
+    await waitFor(() =>
+      expect(screen.getAllByText(/changed in another tab or session/i).length).toBeGreaterThan(0),
+    );
+    expect(harness.seen.notesReminder?.notes).toBe("Updated note");
+    expect(backend.updates).toHaveLength(0);
+  });
+
+  it("profile root: a concurrent server revision still surfaces a conflict after a double concealment", async () => {
+    const backend = new FakeBackend({ profile: structuredClone(PROFILE_NORMAL) });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, { concealHandlerRef });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "profile" });
+    await waitFor(() => expect(screen.getByTestId("slot-profile")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "edit-profile-locally" }));
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Hold the recovery read.
+    const gate = deferred<void>();
+    backend.profileGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "profile" });
+
+    // Second concealment during the held read.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Concurrent profile save while concealed.
+    backend.profile = {
+      ...backend.profile,
+      revision: backend.profile.revision + 1,
+      display_name: "Concurrent Name",
+    };
+
+    // Release the delayed read.
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-profile")).toBeInTheDocument());
+
+    // Recovered state handed to the editor; fresh profile surfaced as conflict.
+    await waitFor(() =>
+      expect(screen.getByTestId("profile-initial-state")).toHaveTextContent("recovered"),
+    );
+    expect(harness.seen.profile?.conflictProfile?.display_name).toBe("Concurrent Name");
+    expect(backend.profilePuts).toHaveLength(0);
+  });
+
+  it("deliberate discard during the held recovery read clears the stash — no resurrection", async () => {
+    const backend = new FakeBackend({ detail: freshDraftDetail() });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const discardHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, {
+      autosaveDelayMs: 60_000,
+      concealHandlerRef,
+      discardHandlerRef,
+    });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "edit-notes" }));
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Hold the recovery read and remount.
+    const gate = deferred<void>();
+    backend.detailGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "application", id: 101 });
+
+    // Second concealment — stash survives.
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Owner deliberately discards (confirmed leave via the host guard).
+    act(() => discardHandlerRef.current?.());
+    expect(readRecoveryStash()).toBeNull();
+
+    // Release the read — the stash is gone, nothing is resurrected.
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+    await waitFor(() => expect(harness.seen.notesReminder?.notes).toBe(backend.detail.notes));
+    expect(readRecoveryStash()).toBeNull();
+    expect(backend.updates).toHaveLength(0);
+  });
+
+  it("a stash for a DIFFERENT root is not preserved by a loading controller", async () => {
+    const backend = new FakeBackend({ detail: freshDraftDetail() });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    const harness = createHarness(backend, { autosaveDelayMs: 60_000, concealHandlerRef });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "edit-notes" }));
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()?.rootKey).toBe(JSON.stringify({ kind: "application", id: 101 }));
+
+    // Remount on a DIFFERENT application root while the stash is pending.
+    const gate = deferred<void>();
+    backend.detailGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "application", id: 202 });
+
+    // Second concealment on the new root: the stash belongs to id 101, not
+    // 202 — it must NOT be preserved (no cross-record retention).
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).toBeNull();
+
+    gate.resolve();
+  });
+
+  it("dirty state reflects a pending recovery stash during loading, guarding navigation", async () => {
+    const backend = new FakeBackend({ detail: freshDraftDetail() });
+    const concealHandlerRef: { current: (() => void) | null } = { current: null };
+    let dirtyReported = false;
+    const harness = createHarness(backend, {
+      autosaveDelayMs: 60_000,
+      concealHandlerRef,
+      onDirtyStateChange: (d) => {
+        dirtyReported = d;
+      },
+    });
+    const user = userEvent.setup();
+    const view = renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "edit-notes" }));
+    act(() => concealHandlerRef.current?.());
+    expect(readRecoveryStash()).not.toBeNull();
+
+    // Remount with a held read — the controller is loading with a pending stash.
+    const gate = deferred<void>();
+    backend.detailGate = { promise: gate.promise };
+    view.unmount();
+    renderHarness(harness, { kind: "application", id: 101 });
+
+    // While loading with a pending stash, dirty must be true so the host
+    // guard prompts before navigation.
+    await waitFor(() => expect(dirtyReported).toBe(true));
+
+    gate.resolve();
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
   });
 });

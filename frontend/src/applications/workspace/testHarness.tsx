@@ -360,6 +360,9 @@ export class FakeBackend implements ApplicationClient {
   createGate: { promise: Promise<ApplicationDetail> } | null = null;
   transitionGate: { promise: Promise<void> } | null = null;
   entryGate: { promise: Promise<EntryContext> } | null = null;
+  /** Task 15 correction — hold a recovery read across a second concealment. */
+  profileGate: { promise: Promise<void> } | null = null;
+  detailGate: { promise: Promise<void> } | null = null;
 
   constructor(options: BackendOptions = {}) {
     this.detail = structuredClone(options.detail ?? APPLICATION_NORMAL);
@@ -377,6 +380,9 @@ export class FakeBackend implements ApplicationClient {
   }
 
   async getProfile(): Promise<CareerProfile> {
+    const gate = this.profileGate;
+    this.profileGate = null;
+    if (gate) await gate.promise;
     return structuredClone(this.profile);
   }
 
@@ -443,6 +449,9 @@ export class FakeBackend implements ApplicationClient {
   async getApplication(id: number): Promise<ApplicationDetail> {
     this.detailReads += 1;
     void id;
+    const gate = this.detailGate;
+    this.detailGate = null;
+    if (gate) await gate.promise;
     return structuredClone(this.detail);
   }
 
