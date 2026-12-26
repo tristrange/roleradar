@@ -8,12 +8,15 @@ A pure ASGI middleware that runs before every route and static mount in
 - exactly one `Tailscale-User-Login` equal to the configured owner login
   (missing, duplicate, foreign, or underscore-variant values are rejected),
 - no `Tailscale-Funnel-Request` marker (hyphen or underscore variant),
-- for review writes (`PUT`/`POST` under `/review/`) and provider-triggering
-  live POSTs (`/live/lookup`, `/live/search`): exactly one `Origin` equal to
-  the configured origin, `Sec-Fetch-Site: same-origin` when present, a single
-  `application/json` content type, no unsupported content/transfer encoding,
-  an unambiguous in-bound `Content-Length`, and a 16 KiB cap enforced WHILE
-  streaming (absent `Content-Length` included) — all before JSON parsing.
+- for ALL private mutations — review writes (`PUT`/`POST` under `/review/`),
+  provider-triggering live POSTs (`/live/lookup`, `/live/search`), and the
+  M07B application/career-profile writes (`POST`/`PUT` on `/applications`
+  and its descendants, `PUT` on `/career-profile`): exactly one `Origin`
+  equal to the configured origin, `Sec-Fetch-Site: same-origin` when present,
+  a single `application/json` content type, no unsupported content/transfer
+  encoding, an unambiguous in-bound `Content-Length`, and a 16 KiB cap
+  enforced WHILE streaming (absent `Content-Length` included) — all before
+  JSON parsing.
 
 Forwarded host/scheme/IP/port headers carry no authority here: the server runs
 with `proxy_headers=False` and this middleware never reads them, so header
@@ -31,6 +34,21 @@ GET/HEAD requests that answer 200 with a build-generated
 any other asset stay no-store). Logs record only method, a sanitized route
 category, and status — never request target, query, response, identity, or
 review tokens.
+
+M07B (task 02) extends the boundary to the application workspace routes:
+
+- API path classification is STRICT — exact known roots plus path-segment
+  descendants (`/applications/{id}/...`), never bare prefix matching, so
+  near-prefix lookalikes (`/applicationsx`, `/career-profile-evil`) are not
+  misclassified and cannot smuggle a rejected route past the boundary into
+  the SPA fallback.
+- `/applications` (root POST create/resume, plus `PUT`/`POST` descendants
+  `{id}`, `{id}/status`, `{id}/delete`) and `/career-profile` (root `PUT`)
+  mutations receive the same strict Origin + fetch-metadata + JSON content
+  type + 16 KiB pre-parse body cap as the existing review writes and live
+  POSTs. The shared policy lives in `is_protected_write` and
+  `_check_write_headers`; `roleradar/api/application_guard.py` exposes the
+  route-level re-check helper for task 13's wiring.
 """
 
 from __future__ import annotations
@@ -47,7 +65,6 @@ from roleradar.deployment import PrivateDeployment
 MAX_PRIVATE_BODY_BYTES = 16 * 1024
 
 _LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
-_REVIEW_WRITE_PREFIX = "/review/"
 _LIVE_POST_PATHS = frozenset({"/live/lookup", "/live/search"})
 # Hashed build assets are the only private-mode responses allowed to cache —
 # and only when the response is successful (200) and the basename is a
@@ -56,18 +73,54 @@ _LIVE_POST_PATHS = frozenset({"/live/lookup", "/live/search"})
 _ASSET_PREFIX = "/assets/"
 _ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+-[0-9a-f]{8,64}\.[A-Za-z0-9]+$")
 
-_API_PREFIXES = (
-    "/jobs",
-    "/review",
-    "/live",
-    "/health",
-    "/ready",
-    "/sources",
-    "/catalog",
-    "/ingestion-runs",
-    "/docs",
-    "/openapi.json",
-    "/redoc",
+# --- Strict API path classification (M07B task 02) -------------------------
+# NO bare prefix matching: a path is an API path only when it is exactly a
+# known root, or a path-segment descendant (`root + "/" + ...`) of a root
+# that defines descendants. Near-prefix lookalikes (`/applicationsx`,
+# `/career-profile-evil`, `/jobs-anything`) are NOT API paths and must not be
+# treated as such — they fall through to the SPA/static mount like any other
+# non-API path, and can never smuggle a rejected request past the boundary.
+
+# Roots that exist ONLY as the exact path (no valid descendants).
+_API_EXACT_ROOTS: frozenset[str] = frozenset(
+    {
+        "/health",
+        "/ready",
+        "/openapi.json",
+        "/redoc",
+        "/career-profile",  # M07B: GET/PUT on the exact root only
+    }
+)
+
+# Roots that also define path-segment descendants.
+_API_DESCENDANT_ROOTS: frozenset[str] = frozenset(
+    {
+        "/jobs",
+        "/review",
+        "/live",
+        "/sources",
+        "/catalog",
+        "/ingestion-runs",
+        "/docs",
+        "/applications",  # M07B: /{id}, /{id}/status, /{id}/delete
+    }
+)
+
+# Mutation roots for the strict write guard. `_WRITE_EXACT_ROOTS` are paths
+# where the ROOT ITSELF accepts a mutating method (POST/PUT);
+# `_WRITE_DESCENDANT_ROOTS` protect both the root and every segment
+# descendant. `/review` keeps its existing semantics: only `/review/...`
+# descendants are writes (the bare `/review` root is read-only GET).
+_WRITE_EXACT_ROOTS: frozenset[str] = frozenset(
+    {
+        "/career-profile",  # M07B: PUT /career-profile (revisioned write/clear)
+    }
+)
+_WRITE_DESCENDANT_ROOTS: frozenset[str] = frozenset(
+    {
+        "/review",  # PUT/POST /review/vacancies/{id}, /review/decisions/{id}, /review/undo
+        "/applications",  # M07B: POST root, PUT/POST /{id}, /{id}/status, /{id}/delete
+    }
 )
 
 _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
@@ -85,8 +138,44 @@ _logger = logging.getLogger("roleradar.private")
 _Reject = tuple[int, str, str]
 
 
+def is_api_path(path: str) -> bool:
+    """Strict API path classification (M07B task 02).
+
+    True only for an exact known API root or a path-segment descendant of a
+    root that defines descendants. Never a bare prefix match —
+    `/applicationsx` and `/career-profile/extra` are NOT API paths.
+
+    Any query string is stripped first (a well-formed ASGI scope never carries
+    one in `path`, but the classifier stays correct if one appears).
+    """
+    path = path.split("?", 1)[0]
+    if path in _API_EXACT_ROOTS:
+        return True
+    return any(path == root or path.startswith(root + "/") for root in _API_DESCENDANT_ROOTS)
+
+
+def is_protected_write(path: str, method: str) -> bool:
+    """Whether a request is a private mutation requiring the strict write
+    guard (exact Origin, fetch metadata, JSON content type, body cap).
+
+    M07B task 02: covers the existing review writes and live POSTs plus the
+    application workspace mutations — `POST`/`PUT` on `/applications` (root
+    create/resume) and every `/applications/...` descendant, and `PUT` on the
+    exact `/career-profile` root. Shared policy; no per-route exceptions.
+    """
+    if method not in ("PUT", "POST"):
+        return False
+    path = path.split("?", 1)[0]
+    if path in _LIVE_POST_PATHS:
+        return True
+    if path in _WRITE_EXACT_ROOTS:
+        return True
+    return any(path == root or path.startswith(root + "/") for root in _WRITE_DESCENDANT_ROOTS)
+
+
 def _route_category(path: str) -> str:
-    if path.startswith(_API_PREFIXES):
+    path = path.split("?", 1)[0]
+    if is_api_path(path):
         return "api"
     if path.startswith(_ASSET_PREFIX):
         return "asset"
@@ -97,12 +186,6 @@ def _route_category(path: str) -> str:
 
 def _is_json_content_type(value: str) -> bool:
     return value.split(";", 1)[0].strip().lower() == "application/json"
-
-
-def _is_protected_write(path: str, method: str) -> bool:
-    if method not in ("PUT", "POST"):
-        return False
-    return path.startswith(_REVIEW_WRITE_PREFIX) or path in _LIVE_POST_PATHS
 
 
 def _is_cacheable_asset(path: str, method: str, status: int) -> bool:
@@ -140,7 +223,7 @@ class PrivateBoundaryMiddleware:
         # it so every generated link/redirect stays on the configured origin
         # (and can never downgrade to http:// or another host).
         scope["scheme"] = "https"
-        if _is_protected_write(path, method):
+        if is_protected_write(path, method):
             rejection = self._check_write_headers(headers)
             if rejection is not None:
                 await self._reject(send, rejection, method)
@@ -296,4 +379,6 @@ __all__ = [
     "MAX_PRIVATE_BODY_BYTES",
     "PrivateBoundaryMiddleware",
     "PrivateDeployment",
+    "is_api_path",
+    "is_protected_write",
 ]
