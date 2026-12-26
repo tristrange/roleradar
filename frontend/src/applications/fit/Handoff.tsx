@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime } from "../../format";
 import type { HandoffProps, OccurrenceAttribution } from "../contracts";
 import { permittedApplyUrl, safeListingUrl, urlHost } from "./links";
+import { availabilityText, humanizeToken, identityStateText, statusText } from "./labels";
 
 /**
  * M07B task 11 — employer handoff (review-before-apply and return
@@ -181,8 +182,10 @@ export function Handoff({
 
   const availabilityWarn =
     roleContext?.availability_state && roleContext.availability_state !== "active"
-      ? `Availability: ${roleContext.availability_state}${
-          roleContext.availability_reason ? ` — ${roleContext.availability_reason}` : ""
+      ? `Availability: ${availabilityText(roleContext.availability_state)}${
+          roleContext.availability_reason
+            ? ` — ${humanizeToken(roleContext.availability_reason)}`
+            : ""
         }. Verify the listing is still open on the employer site.`
       : null;
 
@@ -195,8 +198,8 @@ export function Handoff({
           </div>
         )}
         <p className="rr-fit-notice" role="status">
-          This application has already been submitted (status: {application.status}). This
-          handoff is read-only — status corrections happen in the application tracker.
+          This application has already been submitted (status: {statusText(application.status)}).
+          This handoff is read-only — status corrections happen in the application tracker.
         </p>
         {roleContext && (
           <p className="rr-fit-hint">
@@ -234,7 +237,7 @@ export function Handoff({
           </>
         ) : (
           <p className="rr-fit-notice" role="status">
-            Role evidence is unavailable for this record (identity state: {identity.state}).
+            Role evidence is unavailable for this record — {identityStateText(identity.state).toLowerCase()}.
             {identity.reason ? ` ${identity.reason}` : ""}
           </p>
         )}

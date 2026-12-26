@@ -191,6 +191,76 @@ function utf8ByteLength(body: CareerProfilePut): number {
   return new TextEncoder().encode(JSON.stringify(body)).length;
 }
 
+/**
+ * Task 14 — merge a successful save response into the local editor state when
+ * the owner kept editing WHILE the save was in flight. The server response is
+ * the canonical base (it carries the server-assigned fact IDs), but edits made
+ * during the flight must survive: scalar fields keep the newer local value,
+ * and fact rows keep their current content and order while their `fact_id` is
+ * fixed up from the server response (matched by stable client key, then by
+ * fact_id, then by position for facts that were new at save time). Facts added
+ * during the flight were never sent, so they correctly keep `fact_id: null`.
+ */
+function mergeSaveResponse(
+  atSave: EditorState,
+  current: EditorState,
+  server: CareerProfile,
+): EditorState {
+  const serverState = profileToState(server);
+  const scalar = (
+    key: "displayName" | "contactEmail" | "contactPhone" | "summary",
+  ): string => (current[key] !== atSave[key] ? current[key] : serverState[key]);
+
+  const mergeKind = <T extends { key: string; fact_id: string | null }>(
+    atSaveArr: T[],
+    currentArr: T[],
+    serverArr: T[],
+  ): T[] => {
+    // Map each at-save client key to the server-assigned fact_id.
+    const serverIdByKey = new Map<string, string | null>();
+    const usedServer = new Set<number>();
+    for (const f of atSaveArr) {
+      if (f.fact_id === null) continue;
+      const idx = serverArr.findIndex((s, i) => !usedServer.has(i) && s.fact_id === f.fact_id);
+      if (idx >= 0) {
+        usedServer.add(idx);
+        serverIdByKey.set(f.key, serverArr[idx].fact_id);
+      }
+    }
+    // Facts that were new at save time (fact_id null) match the remaining
+    // server rows in order — the server returns facts in the order sent.
+    const remaining = serverArr.map((s, i) => ({ s, i })).filter(({ i }) => !usedServer.has(i));
+    let ri = 0;
+    for (const f of atSaveArr) {
+      if (f.fact_id !== null || serverIdByKey.has(f.key)) continue;
+      if (ri < remaining.length) {
+        const { s, i } = remaining[ri];
+        usedServer.add(i);
+        ri += 1;
+        serverIdByKey.set(f.key, s.fact_id);
+      } else {
+        serverIdByKey.set(f.key, null);
+      }
+    }
+    // Rebuild in the CURRENT order so in-flight adds/removes/reorders survive.
+    return currentArr.map((cur) => {
+      const wasAtSave = atSaveArr.some((f) => f.key === cur.key);
+      if (!wasAtSave) return cur; // added during the flight: never sent, id stays null.
+      return { ...cur, fact_id: serverIdByKey.get(cur.key) ?? cur.fact_id };
+    });
+  };
+
+  return {
+    displayName: scalar("displayName"),
+    contactEmail: scalar("contactEmail"),
+    contactPhone: scalar("contactPhone"),
+    summary: scalar("summary"),
+    education: mergeKind(atSave.education, current.education, serverState.education),
+    experience: mergeKind(atSave.experience, current.experience, serverState.experience),
+    skills: mergeKind(atSave.skills, current.skills, serverState.skills),
+  };
+}
+
 // --- Validation ---------------------------------------------------------------
 
 interface FieldErrors {
@@ -363,6 +433,9 @@ export function ProfileEditor({
   onClear,
   draftHasSnapshot,
   onReturnToDraft,
+  conflictProfile = null,
+  onResolveConflict,
+  onDirtyChange,
 }: ProfileEditorProps) {
   // Client-side key counter for new facts (stable across renders).
   const keyCounter = useRef(0);
@@ -384,18 +457,51 @@ export function ProfileEditor({
   const lastRevision = useRef(profile.revision);
   const [saveSucceeded, setSaveSucceeded] = useState(false);
 
-  // Sync local state when the server profile revision changes (successful
-  // save or external refresh). Unsaved local edits are preserved through
-  // validation errors and conflicts because the revision does not change.
+  // Task 14 — conflict-safe reset. A revision change on the `profile` prop is
+  // treated as authoritative ONLY when it is this editor's own completed save
+  // (a save was in flight and the revision advanced past the one sent).
+  // Any other revision change — a concurrent tab's save, a conflict refetch —
+  // must NEVER reset local state: the owner's edits, row IDs and order are
+  // preserved and surfaced for deliberate review instead. This is the fix for
+  // the integration finding where a 409 refetch wiped unsaved edits.
+  const saveInFlightRef = useRef<{ revision: number; stateAtSave: EditorState } | null>(null);
+  const [externalChange, setExternalChange] = useState(false);
+
   useEffect(() => {
-    if (profile.revision !== lastRevision.current) {
-      lastRevision.current = profile.revision;
-      setState(profileToState(profile));
+    if (profile.revision === lastRevision.current) return;
+    const flight = saveInFlightRef.current;
+    const ownSaveCompleted =
+      flight !== null && !saving && profile.revision > flight.revision;
+    lastRevision.current = profile.revision;
+    if (ownSaveCompleted) {
+      saveInFlightRef.current = null;
+      // Preserve edits made while the save was in flight; otherwise take the
+      // canonical server state (which carries the assigned fact IDs).
+      setState((cur) =>
+        JSON.stringify(cur) === JSON.stringify(flight.stateAtSave)
+          ? profileToState(profile)
+          : mergeSaveResponse(flight.stateAtSave, cur, profile),
+      );
       setFieldErrors({ education: {}, experience: {}, skills: {} });
       setShowValidation(false);
       setSaveSucceeded(true);
+      setExternalChange(false);
+    } else {
+      // External revision change (not our save): keep every local edit.
+      saveInFlightRef.current = null;
+      setExternalChange(true);
+      setSaveSucceeded(false);
     }
-  }, [profile]);
+  }, [profile, saving]);
+
+  // Task 14 — report unsaved-change state so the host can guard navigation.
+  const isDirty = useMemo(() => {
+    const original = profileToState(profile);
+    return JSON.stringify(state) !== JSON.stringify(original);
+  }, [state, profile]);
+  useEffect(() => {
+    onDirtyChange?.(isDirty || conflictProfile != null);
+  }, [isDirty, conflictProfile, onDirtyChange]);
 
   // Compute the byte budget for the current edit state.
   const putBody = useMemo(
@@ -411,10 +517,6 @@ export function ProfileEditor({
   const displayedErrors = showValidation ? liveErrors : fieldErrors;
 
   const isEmpty = isStateEmpty(state);
-  const isDirty = useMemo(() => {
-    const original = profileToState(profile);
-    return JSON.stringify(state) !== JSON.stringify(original);
-  }, [state, profile]);
 
   // --- State updaters ---------------------------------------------------------
 
@@ -553,12 +655,49 @@ export function ProfileEditor({
     }
     if (overBudget) return; // button is disabled; guard anyway
     const body = buildPutBody(state, profile.revision);
+    // Record the in-flight save so the reset effect can tell our own
+    // completed save apart from an external revision change.
+    saveInFlightRef.current = { revision: profile.revision, stateAtSave: state };
+    setExternalChange(false);
     onSave(body);
   };
 
   const handleClearConfirm = () => {
     setShowClearConfirm(false);
     onClear(true);
+  };
+
+  // Task 14 — deliberate conflict resolution. Both choices require the owner
+  // to have reviewed the separately shown server version; neither is a blind
+  // overwrite and neither silently drops local edits.
+  const handleRetryConflict = () => {
+    if (!conflictProfile) return;
+    const errors = validateState(state);
+    if (hasErrors(errors)) {
+      setFieldErrors(errors);
+      setShowValidation(true);
+      return;
+    }
+    // Re-save the owner's local edits against the fresh conflict revision.
+    const body = buildPutBody(state, conflictProfile.revision);
+    saveInFlightRef.current = { revision: conflictProfile.revision, stateAtSave: state };
+    onResolveConflict?.("retry");
+    onSave(body);
+  };
+
+  const handleDiscardConflict = () => {
+    if (!conflictProfile) return;
+    // Accept the server version deliberately: reset local state to it and tell
+    // the controller to re-base. Pre-empt the prop update so the reset effect
+    // does not misread it as an external change.
+    lastRevision.current = conflictProfile.revision;
+    saveInFlightRef.current = null;
+    setState(profileToState(conflictProfile));
+    setFieldErrors({ education: {}, experience: {}, skills: {} });
+    setShowValidation(false);
+    setSaveSucceeded(false);
+    setExternalChange(false);
+    onResolveConflict?.("discard");
   };
 
   // --- Render -------------------------------------------------------------------
@@ -569,6 +708,9 @@ export function ProfileEditor({
   return (
     <div className="rr-profile-view">
       <header className="rr-profile-header">
+        {/* Task 14 — this slot owns the page h1 for the profile root (the
+            host AppHeader omits a competing title here), so the page keeps a
+            single h1 and no duplicate heading. Section headings stay h2. */}
         <h1 className="rr-profile-heading" tabIndex={-1}>
           Career profile
         </h1>
@@ -609,8 +751,93 @@ export function ProfileEditor({
         </div>
       )}
 
-      {/* Server error */}
-      {error && (
+      {/* Task 14 — save-conflict review. The server version is shown
+          SEPARATELY; local edits below are untouched until the owner chooses. */}
+      {conflictProfile && (
+        <div className="rr-profile-conflict" role="alert" aria-labelledby="rr-profile-conflict-title">
+          <h2 id="rr-profile-conflict-title" className="rr-profile-section-title">
+            This profile changed in another tab or session
+          </h2>
+          <p>
+            Your edits are kept below, exactly as you left them — nothing was
+            overwritten. The current saved version is shown here. Review it,
+            then choose deliberately: save your edits on top of it, or discard
+            your edits and accept it.
+          </p>
+          <div className="rr-profile-conflict-server">
+            <h3 className="rr-profile-conflict-subheading">Current saved version</h3>
+            <dl className="rr-profile-conflict-facts">
+              <div>
+                <dt>Display name</dt>
+                <dd>{conflictProfile.display_name ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Summary</dt>
+                <dd>{conflictProfile.summary ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Experience</dt>
+                <dd>
+                  {conflictProfile.experience.length === 0
+                    ? "None"
+                    : conflictProfile.experience.map((f) => f.role).join(", ")}
+                </dd>
+              </div>
+              <div>
+                <dt>Education</dt>
+                <dd>
+                  {conflictProfile.education.length === 0
+                    ? "None"
+                    : conflictProfile.education
+                        .map((f) => f.credential ?? f.institution)
+                        .join(", ")}
+                </dd>
+              </div>
+              <div>
+                <dt>Skills</dt>
+                <dd>
+                  {conflictProfile.skills.length === 0
+                    ? "None"
+                    : conflictProfile.skills.map((s) => s.name).join(", ")}
+                </dd>
+              </div>
+            </dl>
+          </div>
+          <div className="rr-profile-conflict-actions">
+            <button
+              type="button"
+              className="rr-profile-btn rr-profile-btn-primary"
+              onClick={handleRetryConflict}
+              disabled={saving}
+            >
+              Keep my edits and save on top
+            </button>
+            <button
+              type="button"
+              className="rr-profile-btn rr-profile-btn-danger"
+              onClick={handleDiscardConflict}
+              disabled={saving}
+            >
+              Discard my edits and accept the saved version
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* External (non-conflict) revision change notice */}
+      {externalChange && !conflictProfile && (
+        <div className="rr-profile-notice" role="status">
+          <Icon name="info" size={18} />
+          <p>
+            This profile changed elsewhere. Your unsaved edits below are kept;
+            review them before saving again.
+          </p>
+        </div>
+      )}
+
+      {/* Server error (conflicts with a fetched server version use the review
+          panel above; a bare stale_revision still explains itself here). */}
+      {error && !conflictProfile && (
         <div className="rr-profile-error" role="alert">
           <strong>
             {error.error === "stale_revision"
@@ -622,7 +849,7 @@ export function ProfileEditor({
                   : "Save failed. "}
           </strong>
           {error.message} Your edits are preserved below
-          {error.error === "stale_revision" ? " — refresh and retry." : "."}
+          {error.error === "stale_revision" ? " — review the current version and retry." : "."}
         </div>
       )}
 
@@ -1146,9 +1373,9 @@ export function ProfileEditor({
           type="button"
           className="rr-profile-btn rr-profile-btn-primary"
           onClick={handleSave}
-          disabled={saving || overBudget || !isDirty}
+          disabled={saving || overBudget || !isDirty || conflictProfile != null}
         >
-          {saving ? "Saving…" : "Save profile"}
+          {saving ? "Saving…" : conflictProfile != null ? "Resolve the conflict above to save" : "Save profile"}
         </button>
         {!isEmpty && (
           <button

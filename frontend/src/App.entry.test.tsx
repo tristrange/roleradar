@@ -691,7 +691,11 @@ describe("ApplicationNavigation callbacks", () => {
     expect(window.location.search).toContain("dest=profile");
 
     await userEvent.click(screen.getByRole("button", { name: "double-step-cv" }));
-    await waitFor(() => expect(window.location.search).toContain("step=cv"));
+    // Task 14 — the controller is the sole step owner (persisted via the
+    // server-backed draft.progress). The host deliberately OMITS the
+    // unsupported URL step parameter rather than ship a write-only value that
+    // diverges on browser Back/reload, so goToStep leaves the URL untouched.
+    expect(window.location.search).not.toContain("step=");
     // A step jump never replaces the root.
     expect(lastRoot(handle)).toEqual({ kind: "profile" });
   });

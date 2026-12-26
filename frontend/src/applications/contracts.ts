@@ -541,6 +541,30 @@ export interface ProfileEditorProps {
   /** True when a draft already holds an independent snapshot (disclosed). */
   draftHasSnapshot: boolean;
   onReturnToDraft: () => void;
+  /**
+   * Task 14 integration (additive, optional): the fresh server profile fetched
+   * after a stale_revision (409) save conflict. While set, the editor keeps
+   * the owner's local edits untouched, shows this server version SEPARATELY,
+   * and requires a deliberate retry-or-discard choice — never a blind
+   * overwrite and never a silent reset of local state. Null when no conflict
+   * is pending. The base `profile` prop stays at the revision the owner is
+   * editing against until the conflict is resolved.
+   */
+  conflictProfile?: CareerProfile | null;
+  /**
+   * Task 14 integration (additive, optional): the owner's deliberate conflict
+   * resolution. "discard" accepts the server version (the controller re-bases
+   * the `profile` prop onto `conflictProfile`); "retry" is handled by the
+   * editor re-saving its local edits against the conflict revision through
+   * `onSave`. Both require the owner to have reviewed the server version.
+   */
+  onResolveConflict?: (choice: "retry" | "discard") => void;
+  /**
+   * Task 14 integration (additive, optional): reports whether the editor holds
+   * unsaved local changes, so the host can guard navigation away from the
+   * profile root (unsaved profile edits count as dirty workspace state).
+   */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /** Task 10 — CV editor. */

@@ -160,6 +160,67 @@
   overflow-wrap: anywhere;
 }
 
+/* --- Save-conflict review (task 14) ------------------------------------------ */
+
+.rr-profile-view .rr-profile-conflict {
+  margin: 0 0 16px;
+  padding: 16px;
+  background: var(--rr-profile-warn-bg);
+  border: 1px solid var(--rr-profile-warn);
+  border-radius: var(--rr-profile-radius-sm);
+  color: var(--rr-profile-ink);
+}
+
+.rr-profile-view .rr-profile-conflict p {
+  margin: 8px 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.rr-profile-view .rr-profile-conflict-server {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--rr-profile-paper);
+  border: 1px solid var(--rr-profile-line);
+  border-radius: var(--rr-profile-radius-sm);
+}
+
+.rr-profile-view .rr-profile-conflict-subheading {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--rr-profile-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rr-profile-view .rr-profile-conflict-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.rr-profile-view .rr-profile-conflict-facts dt {
+  font-size: 12px;
+  color: var(--rr-profile-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rr-profile-view .rr-profile-conflict-facts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rr-profile-view .rr-profile-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
 /* --- Empty state ------------------------------------------------------------- */
 
 .rr-profile-view .rr-profile-empty {

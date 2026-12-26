@@ -249,7 +249,7 @@ describe("CvEditor", () => {
       name: "Replace saved CV text with proposal",
     });
     expect(
-      screen.getByText(/Replacing overwrites your manual edits/), 
+      screen.getByText(/Replacing overwrites your manual edits/),
     ).toBeInTheDocument();
     fireEvent.click(replace);
     expect(screen.getByLabelText("CV text")).toHaveValue(

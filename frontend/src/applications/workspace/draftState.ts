@@ -30,6 +30,16 @@ import type {
 export interface PendingDraft {
   overrides?: Record<string, FactOverride>;
   selectedOrder?: string[];
+  /**
+   * Task 14 — true when `selectedOrder` is a STAGED fit selection that has not
+   * been captured as evidence yet. A staged selection is displayed
+   * optimistically but is NEVER sent alone: the server rejects a bare
+   * `selected_order` write until the facts are captured (422). It travels only
+   * inside the explicit capture mutation (selected_order + capture_profile_revision
+   * + capture_fact_ids together). Staged selections survive step changes,
+   * background refetches and failed saves.
+   */
+  selectionStaged?: boolean;
   cvText?: string | null;
   letterText?: string | null;
   letterTemplate?: string | null;
@@ -64,6 +74,40 @@ export function hasPending(p: PendingChanges): boolean {
     d.progress !== undefined ||
     d.capture !== undefined
   );
+}
+
+/**
+ * Task 14 — true when a fit selection is staged locally but not yet captured.
+ * A staged selection counts as unsaved work (dirty) but is NOT sendable on its
+ * own: the server rejects a bare selected_order write (422) until the facts
+ * are captured. It is sent only inside the explicit capture mutation.
+ */
+export function hasStagedSelection(p: PendingChanges): boolean {
+  return p.draft?.selectionStaged === true && p.draft.selectedOrder !== undefined;
+}
+
+/**
+ * Task 14 — true when there is anything the autosave/flush may actually send.
+ * A purely staged selection (no capture, no other edits) is deliberately NOT
+ * sendable, so the flush loop must not spin on it or report a false failure.
+ */
+export function hasSendablePending(p: PendingChanges): boolean {
+  if (p.notes !== undefined || p.reminderDate !== undefined) return true;
+  const d = p.draft;
+  if (!d) return false;
+  if (
+    d.overrides !== undefined ||
+    d.cvText !== undefined ||
+    d.letterText !== undefined ||
+    d.letterTemplate !== undefined ||
+    d.progress !== undefined ||
+    d.capture !== undefined
+  ) {
+    return true;
+  }
+  // selected_order is sendable only together with a capture (never alone).
+  if (d.selectedOrder !== undefined && d.capture !== undefined) return true;
+  return false;
 }
 
 /** Blank means missing: null or whitespace-only text counts as absent. */
@@ -118,6 +162,12 @@ export function displayedLetterStale(draft: Draft, p: PendingChanges): boolean {
  * (omitted = keep server value). Draft fields are included only while the
  * application is preparing — a submitted snapshot is never regressed.
  * Returns null when nothing is sendable.
+ *
+ * Task 14 — a STAGED fit selection (selectionStaged, no capture) is never
+ * sent: the server rejects a bare selected_order write (422) until the facts
+ * are captured. selected_order is included ONLY inside the explicit capture
+ * mutation, where selected_order + capture_profile_revision + capture_fact_ids
+ * travel together in one write.
  */
 export function buildUpdateBody(
   revision: number,
@@ -141,8 +191,15 @@ export function buildUpdateBody(
       d.overrides = p.draft.overrides;
       draftAny = true;
     }
-    if (p.draft.selectedOrder !== undefined) {
-      d.selected_order = p.draft.selectedOrder;
+    // selected_order travels ONLY with a deliberate capture (never alone).
+    if (p.draft.capture !== undefined) {
+      if (p.draft.selectedOrder !== undefined) {
+        d.selected_order = p.draft.selectedOrder;
+      } else {
+        d.selected_order = p.draft.capture.factIds;
+      }
+      d.capture_profile_revision = p.draft.capture.profileRevision;
+      d.capture_fact_ids = p.draft.capture.factIds;
       draftAny = true;
     }
     if (p.draft.cvText !== undefined) {
@@ -161,17 +218,29 @@ export function buildUpdateBody(
       d.progress = p.draft.progress;
       draftAny = true;
     }
-    if (p.draft.capture !== undefined) {
-      d.capture_profile_revision = p.draft.capture.profileRevision;
-      d.capture_fact_ids = p.draft.capture.factIds;
-      draftAny = true;
-    }
     if (draftAny) {
       body.draft = d;
       any = true;
     }
   }
   return any ? body : null;
+}
+
+/**
+ * Task 14 — the portion of a pending batch that a flush does NOT send and must
+ * therefore keep locally: a staged (uncaptured) fit selection. Everything else
+ * in the batch is sendable and is detached for the flight. Returns a pending
+ * overlay holding only the staged selection (or empty when there is none), so
+ * a flush never silently drops an uncaptured selection.
+ */
+export function retainUnsendable(p: PendingChanges): PendingChanges {
+  if (hasStagedSelection(p) && p.draft) {
+    return {
+      seq: p.seq,
+      draft: { selectedOrder: p.draft.selectedOrder, selectionStaged: true },
+    };
+  }
+  return emptyPending();
 }
 
 /**
@@ -197,6 +266,7 @@ export function mergePending(failed: PendingChanges, current: PendingChanges): P
     }
     if (failed.draft.selectedOrder !== undefined && d.selectedOrder === undefined) {
       d.selectedOrder = failed.draft.selectedOrder;
+      d.selectionStaged = failed.draft.selectionStaged;
     }
     if (failed.draft.cvText !== undefined && d.cvText === undefined) d.cvText = failed.draft.cvText;
     if (failed.draft.letterText !== undefined && d.letterText === undefined) {

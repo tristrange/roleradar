@@ -78,9 +78,12 @@ import {
   displayedLetterStale,
   emptyPending,
   hasPending,
+  hasSendablePending,
+  hasStagedSelection,
   isDraftProgress,
   isMissingText,
   mergePending,
+  retainUnsendable,
   type PendingChanges,
 } from "./draftState";
 import {
@@ -111,6 +114,8 @@ const PROFILE_CONFLICT_MESSAGE =
   "The profile changed elsewhere. Review the current profile and retry; your edits are kept.";
 const SUBMIT_IDENTITY_MESSAGE =
   "The role is no longer current, so the application cannot be submitted. Review the current state on the board.";
+const SUBMIT_REVIEW_CHANGED_MESSAGE =
+  "The role changed since you reviewed it — the target, scope, eligibility, availability or application link is different now. Review the updated role below and confirm again.";
 const SUBMIT_CONFLICT_MESSAGE =
   "The application changed in another tab. Review the current state before submitting.";
 const SUBMIT_ALREADY_MESSAGE = "This application was already submitted elsewhere.";
@@ -142,6 +147,15 @@ interface ProfileRootState {
   profile: CareerProfile | null;
   saving: boolean;
   error: ApplicationErrorBody | null;
+  /**
+   * Task 14 — the fresh server profile fetched after a stale_revision (409)
+   * save conflict. While set, `profile` stays at the revision the owner is
+   * editing against (so the editor never resets local state), and the fresh
+   * version is shown separately for deliberate retry-or-discard review.
+   */
+  conflictProfile: CareerProfile | null;
+  /** Task 14 — whether the profile editor holds unsaved local changes. */
+  editorDirty: boolean;
 }
 
 interface PrepareState {
@@ -176,7 +190,14 @@ function freshBoardState(): BoardState {
   return { status: "loading", list: null, filter: null, error: null, loadingMore: false, deletingId: null };
 }
 function freshProfileRootState(): ProfileRootState {
-  return { status: "loading", profile: null, saving: false, error: null };
+  return {
+    status: "loading",
+    profile: null,
+    saving: false,
+    error: null,
+    conflictProfile: null,
+    editorDirty: false,
+  };
 }
 function freshPrepareState(handle: number): PrepareState {
   return {
@@ -252,6 +273,49 @@ function subtitleOf(detail: ApplicationDetail): string {
   return [detail.role_context?.employer_label, detail.role_context?.work_mode]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
     .join(" · ");
+}
+
+/**
+ * Task 14 — true when the ROLE the owner reviewed differs from the fresh
+ * server detail at first-submission time. The revision check alone is not
+ * enough: a catalog-side change (re-resolved target, changed scope, eligibility
+ * or availability, different permissible apply links) can move the identity
+ * WITHOUT bumping the application revision. Comparing the reviewed identity and
+ * permissible links against the fresh detail stops the submission for re-review
+ * instead of silently accepting a changed role. The fresh `basis` token itself
+ * is EXPECTED to differ (it is re-issued); what matters is what it points at.
+ */
+function identityReviewChanged(reviewed: ApplicationDetail, fresh: ApplicationDetail): boolean {
+  const a = reviewed.identity;
+  const b = fresh.identity;
+  if (
+    a.state !== b.state ||
+    a.target_handle !== b.target_handle ||
+    a.current_vacancy_id !== b.current_vacancy_id ||
+    a.anchor_occurrence_id !== b.anchor_occurrence_id
+  ) {
+    return true;
+  }
+  const ra = reviewed.role_context;
+  const rb = fresh.role_context;
+  if ((ra === null) !== (rb === null)) return true;
+  if (ra && rb) {
+    if (
+      ra.title !== rb.title ||
+      ra.employer_label !== rb.employer_label ||
+      ra.work_mode !== rb.work_mode ||
+      ra.denmark_eligibility !== rb.denmark_eligibility ||
+      ra.availability_state !== rb.availability_state
+    ) {
+      return true;
+    }
+    // Permissible application links: the owner picked among these, so a change
+    // in the set requires re-review.
+    const linksOf = (rc: NonNullable<typeof ra>) =>
+      rc.occurrences.map((o) => o.apply_url ?? "").sort();
+    if (JSON.stringify(linksOf(ra)) !== JSON.stringify(linksOf(rb))) return true;
+  }
+  return false;
 }
 
 // --- Inner component props --------------------------------------------------------
@@ -520,10 +584,14 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       if (!detail) return true;
       if (a.save.state === "conflict" && !force) return false;
       const batch = pendingRef.current;
-      if (!hasPending(batch)) return true;
+      // Task 14 — a purely staged (uncaptured) selection is not sendable; the
+      // flush must not spin on it or report a false failure.
+      if (!hasSendablePending(batch)) return true;
       const body = buildUpdateBody(detail.revision, batch, detail.status === "preparing");
       // Detach synchronously; edits made during the flight accumulate fresh.
-      pendingRef.current = emptyPending();
+      // A staged selection is NOT sendable, so it is retained locally rather
+      // than dropped — a flush never silently discards an uncaptured selection.
+      pendingRef.current = retainUnsendable(batch);
       if (!body) {
         // Nothing sendable (e.g. only draft fields on a submitted record).
         render();
@@ -563,11 +631,13 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   const flushLoop = useCallback(
     async (force: boolean): Promise<boolean> => {
       for (let i = 0; i < FLUSH_MAX_ROUNDS; i++) {
-        if (!hasPending(pendingRef.current)) return true;
+        // Task 14 — only sendable edits drive the loop; a staged selection is
+        // retained locally and never forces a flush or a false failure.
+        if (!hasSendablePending(pendingRef.current)) return true;
         const ok = await doFlush(force);
         if (!ok) return false;
       }
-      return !hasPending(pendingRef.current);
+      return !hasSendablePending(pendingRef.current);
     },
     [doFlush],
   );
@@ -602,12 +672,12 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   // --- Local edit entry points --------------------------------------------------------
 
   const updatePending = useCallback(
-    (mutate: (p: PendingChanges) => void, immediate = false) => {
+    (mutate: (p: PendingChanges) => void, immediate = false, schedule = true) => {
       mutate(pendingRef.current);
       pendingRef.current.seq += 1;
       render();
       if (immediate) void flushRef.current();
-      else scheduleAutosave();
+      else if (schedule) scheduleAutosave();
     },
     [render, scheduleAutosave],
   );
@@ -670,11 +740,20 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
             });
           break;
         case "selected_order":
-          // Selection changes never resend letter_text: the server marks the
-          // letter stale and only a deliberate keep/regenerate/edit resolves it.
+          // Task 14 — stage the fit selection LOCALLY. A bare selected_order
+          // write is rejected by the server (422) until the facts are captured,
+          // so the selection is displayed optimistically but never autosaved
+          // alone. It persists only inside the explicit capture mutation.
+          // Staged selections survive step changes, background refetches and
+          // failed saves (they live in the pending overlay). Selection changes
+          // never resend letter_text.
           updatePending((p) => {
-            p.draft = { ...p.draft, selectedOrder: event.value };
-          });
+            p.draft = {
+              ...p.draft,
+              selectedOrder: event.value,
+              selectionStaged: true,
+            };
+          }, false, false);
           break;
         case "override": {
           const displayedNow = applyPendingToDetail(detail, pendingRef.current);
@@ -687,16 +766,34 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
           });
           break;
         }
-        case "capture_evidence":
-          // Deliberate capture: sent immediately, serialized after any
+        case "capture_evidence": {
+          // Task 14 — deliberate capture: selected_order +
+          // capture_profile_revision + capture_fact_ids travel in ONE explicit
+          // mutation (never a bare selection write). Overrides for facts the
+          // owner just deselected are reconciled (dropped) deliberately as part
+          // of the same capture. Sent immediately, serialized after any
           // in-flight write.
+          const factIds = event.fact_ids;
+          const displayedNow = applyPendingToDetail(detail, pendingRef.current);
+          const currentOverrides = displayedNow.draft?.overrides ?? {};
+          const removedOverrideIds = Object.keys(currentOverrides).filter(
+            (fid) => !factIds.includes(fid),
+          );
           updatePending((p) => {
             p.draft = {
               ...p.draft,
-              capture: { profileRevision: event.profile_revision, factIds: event.fact_ids },
+              selectedOrder: factIds,
+              selectionStaged: false,
+              capture: { profileRevision: event.profile_revision, factIds },
             };
+            if (removedOverrideIds.length > 0) {
+              const reconciled = { ...currentOverrides };
+              for (const fid of removedOverrideIds) delete reconciled[fid];
+              p.draft.overrides = reconciled;
+            }
           }, true);
           break;
+        }
       }
     },
     [setStep, updatePending],
@@ -723,15 +820,39 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
   // --- Guarded navigation ----------------------------------------------------------------
 
   const guardedNavigate = useCallback(async (navigate: () => void) => {
+    const root = rootRef.current;
     const a = appRef.current;
-    if (rootRef.current.kind === "application" && a.detail && hasPending(pendingRef.current)) {
+    if (root.kind === "application" && a.detail && hasPending(pendingRef.current)) {
       const ok = await flushRef.current();
-      if (!ok) {
+      // Task 14 — after flushing the sendable edits, a staged (uncaptured) fit
+      // selection may remain. Never drop it silently: prompt before leaving.
+      if (hasStagedSelection(pendingRef.current)) {
+        const leave = window.confirm(
+          "Your fit selection has not been captured as evidence yet. Leave without saving it?",
+        );
+        if (!leave) return;
+      } else if (!ok) {
         const leave = window.confirm(
           "Your latest changes could not be saved. Leave without saving them?",
         );
         if (!leave) return;
       }
+      // Explicit user-confirmed leave: clear pending work and report a clean
+      // dirty state synchronously so the host guard lets the navigation through.
+      pendingRef.current = emptyPending();
+      a.save = { state: "idle" };
+      latest.current.onDirtyStateChange?.(false);
+    } else if (
+      root.kind === "profile" &&
+      (profileRootRef.current.editorDirty || profileRootRef.current.conflictProfile != null)
+    ) {
+      const leave = window.confirm(
+        "Your career profile has unsaved changes. Leave without saving them?",
+      );
+      if (!leave) return;
+      profileRootRef.current.editorDirty = false;
+      profileRootRef.current.conflictProfile = null;
+      latest.current.onDirtyStateChange?.(false);
     }
     navigate();
   }, []);
@@ -789,6 +910,7 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         cur.profile = updated;
         cur.saving = false;
         cur.error = null;
+        cur.conflictProfile = null;
         render();
       } catch (error) {
         if (epoch !== epochRef.current) return;
@@ -801,12 +923,16 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
             : toErrorBody(error);
         render();
         if (code === "stale_revision") {
-          // Re-fetch so the owner reviews the current profile before retrying;
-          // the editor keeps its unsent edits (slot-owned state).
+          // Task 14 — conflict-safe refetch. Do NOT replace `profile`: the
+          // editor is still editing against that base, and swapping it would
+          // reset (wipe) the owner's unsaved edits. Instead store the fresh
+          // server version separately as `conflictProfile`; the editor shows
+          // it beside the preserved local edits and requires a deliberate
+          // retry-or-discard choice. No blind overwrite.
           try {
             const fresh = await latest.current.client.getProfile();
             if (epoch !== epochRef.current || rootRef.current.kind !== "profile") return;
-            profileRootRef.current.profile = fresh;
+            profileRootRef.current.conflictProfile = fresh;
             render();
           } catch {
             // The error already explains the situation; retry reloads.
@@ -816,6 +942,36 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
     },
     [render],
   );
+
+  // Task 14 — deliberate profile-conflict resolution from the editor.
+  // "discard" re-bases the controller's profile onto the reviewed server
+  // version (the editor has already reset its own local state to match);
+  // "retry" is driven by the editor re-saving through onSave, so the
+  // controller only clears the stale error banner optimistically here.
+  const resolveProfileConflict = useCallback(
+    (choice: "retry" | "discard") => {
+      const p = profileRootRef.current;
+      if (choice === "discard") {
+        if (!p.conflictProfile) return;
+        p.profile = p.conflictProfile;
+        p.conflictProfile = null;
+        p.error = null;
+        p.editorDirty = false;
+        render();
+      } else {
+        p.error = null;
+        render();
+      }
+    },
+    [render],
+  );
+
+  const setProfileEditorDirty = useCallback((dirty: boolean) => {
+    const p = profileRootRef.current;
+    if (p.editorDirty === dirty) return;
+    p.editorDirty = dirty;
+    render();
+  }, [render]);
 
   const clearProfileRoot = useCallback(
     (confirmed: boolean) => {
@@ -932,7 +1088,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         let body: StatusTransitionRequest;
         if (firstSubmission) {
           // Re-check fresh detail and identity before the first submission,
-          // even after external navigation.
+          // even after external navigation. `current` is the post-flush detail
+          // the owner actually reviewed; the fresh read is compared against it.
+          const reviewed = current;
           const fresh = await latest.current.client.getApplication(current.id);
           if (epoch !== epochRef.current) return;
           writeSeqRef.current += 1;
@@ -950,6 +1108,16 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
           }
           if (fresh.revision !== current.revision) {
             fail(SUBMIT_CONFLICT_MESSAGE, "stale_revision");
+            return;
+          }
+          // Task 14 — the revision can be unchanged while the ROLE moved
+          // (catalog re-resolution, eligibility/availability or apply-link
+          // change). Never substitute the entry basis or silently accept a
+          // changed identity: stop for re-review and require explicit
+          // confirmation again. The fresh detail is already displayed so the
+          // owner reviews the current role.
+          if (identityReviewChanged(reviewed, fresh)) {
+            fail(SUBMIT_REVIEW_CHANGED_MESSAGE, "stale_target");
             return;
           }
           const basis = fresh.identity.basis;
@@ -1176,9 +1344,16 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
 
   // --- Dirty-navigation guard ------------------------------------------------------------------
 
+  // Task 14 — dirty state covers draft writes AND unsaved profile edits AND
+  // staged (uncaptured) fit selections, so the host can guard every navigation
+  // that would leave pending work behind.
   const dirty =
-    root.kind === "application" &&
-    (hasPending(pendingRef.current) || appRef.current.save.state === "saving");
+    (root.kind === "application" &&
+      (hasPending(pendingRef.current) || appRef.current.save.state === "saving")) ||
+    (root.kind === "profile" &&
+      (profileRootRef.current.editorDirty ||
+        profileRootRef.current.conflictProfile != null ||
+        profileRootRef.current.saving));
 
   useEffect(() => {
     onDirtyStateChange?.(dirty);
@@ -1229,7 +1404,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
     const Board = slots.board;
     return (
       <div className="rr-app">
-        <AppHeader onBack={onBack} title="Applications" />
+        {/* Task 14 — the board slot owns the page h1; the header omits a
+            competing title so the page keeps a single h1. */}
+        <AppHeader onBack={onBack} />
         <main className="rr-app-main">
           {b.status === "loading" && !b.list ? (
             <p role="status" className="rr-app-loading">
@@ -1288,7 +1465,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
       lastDetailRef.current.draft?.snapshot != null;
     return (
       <div className="rr-app">
-        <AppHeader onBack={onBack} title="Career profile" />
+        {/* Task 14 — the profile slot owns the page h1; the header omits a
+            competing title so the page keeps a single h1. */}
+        <AppHeader onBack={onBack} />
         <main className="rr-app-main">
           {p.status === "loading" && !p.profile ? (
             <p role="status" className="rr-app-loading">
@@ -1316,6 +1495,9 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
               onClear={clearProfileRoot}
               draftHasSnapshot={draftHasSnapshot}
               onReturnToDraft={returnToDraft}
+              conflictProfile={p.conflictProfile}
+              onResolveConflict={resolveProfileConflict}
+              onDirtyChange={setProfileEditorDirty}
             />
           ) : null}
         </main>
@@ -1686,7 +1868,17 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
         onDiscard={() => void discardLocalChanges()}
       />
       <Stepper current={step} disabled={a.transitioning} onJump={goToStep} />
-      <div className="rr-app-columns">
+      {/* Task 14 — the CV and letter editors render their OWN internal
+          two-column (facts + preview) layout. Beside a fixed notes sidebar
+          that became a narrow third column squeezing the document preview, so
+          on the document steps the notes stack below the editor instead. */}
+      <div
+        className={
+          step === "cv" || step === "letter"
+            ? "rr-app-columns rr-app-columns-stacked"
+            : "rr-app-columns"
+        }
+      >
         <main
           className="rr-app-main rr-app-steppanel"
           aria-label={STEP_LABELS[step]}

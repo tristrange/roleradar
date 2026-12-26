@@ -60,7 +60,7 @@ describe("FitReview role panel", () => {
     expect(screen.getByText("Example ApS")).toBeInTheDocument();
     expect(screen.getByText(/Work mode: Hybrid/)).toBeInTheDocument();
     expect(screen.getByText(/Denmark-eligible/)).toBeInTheDocument();
-    expect(screen.getByText(/Availability: Active/)).toBeInTheDocument();
+    expect(screen.getByText(/Availability: Open/)).toBeInTheDocument();
     // No assumed description or requirements content exists in the projection.
     expect(screen.queryByText(/description/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/requirements/i)).not.toBeInTheDocument();
@@ -207,17 +207,19 @@ describe("FitReview evidence capture", () => {
 
   it("shows the captured snapshot status", () => {
     setup();
-    expect(screen.getByText(/Evidence captured from profile revision 3/)).toBeInTheDocument();
+    // Task 14 — developer copy (raw revision numbers) removed; the capture
+    // time and fact count are the user-facing status.
+    expect(screen.getByText(/Evidence captured on/)).toBeInTheDocument();
   });
 
   it("warns when the profile changed since the snapshot", () => {
     setup({ profile: { ...PROFILE_NORMAL, revision: 4 } });
-    expect(screen.getByText(/Your profile has changed since/)).toBeInTheDocument();
+    expect(screen.getByText(/Your career profile has changed since/)).toBeInTheDocument();
   });
 
   it("shows when no snapshot has been captured", () => {
     setup({ application: appWith({ draft: draftWith({ snapshot: null }) }) });
-    expect(screen.getByText(/No evidence snapshot captured yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No evidence captured yet/)).toBeInTheDocument();
   });
 });
 

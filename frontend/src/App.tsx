@@ -317,10 +317,15 @@ export default function App({ isPrivate = false, applicationWorkspace }: AppProp
         });
       },
       goToStep: (step) => {
-        // The host records the requested step in the URL (deep-linkable,
-        // Back-friendly); the task-12 controller validates the jump against
-        // the draft and reconciles it with persisted progress.
-        updateRef.current({ step });
+        // Task 14 — the controller is the SOLE step owner: it validates jumps
+        // and persists the step through the server-backed `draft.progress`,
+        // restoring it on reopen. A URL `step` parameter would be a second,
+        // write-only source of truth that diverges from the displayed step on
+        // browser Back/Forward and on reload (the controller reads progress,
+        // not the query). Per the integration brief we therefore OMIT the
+        // unsupported step parameter rather than ship a divergent one; this
+        // notification is intentionally a no-op. `step` is void here.
+        void step;
       },
     }),
     [leaveGuard],

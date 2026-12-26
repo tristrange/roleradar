@@ -13,3 +13,4 @@
 
 export { WorkspaceController, createWorkspaceController } from "./WorkspaceController";
 export type { WorkspaceControllerInnerProps } from "./WorkspaceController";
+export { createApplicationWorkspaceHost } from "./host";

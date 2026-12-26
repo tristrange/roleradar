@@ -68,7 +68,12 @@ export function AppHeader({
 }: {
   backLabel?: string;
   onBack: () => void;
-  title: string;
+  /**
+   * Task 14 — optional so roots whose slot owns the page h1 (board, profile)
+   * can omit a competing title and keep a single h1 per page. Roots whose
+   * slots render only h2 sections (prepare, application) pass the title here.
+   */
+  title?: string;
   subtitle?: string | null;
   status?: ApplicationStatus;
   saveIndicator?: ReactNode;
@@ -79,10 +84,12 @@ export function AppHeader({
         <Icon name="back" size={16} />
         {backLabel}
       </button>
-      <div className="rr-app-titleblock">
-        <h1 className="rr-app-title">{title}</h1>
-        {subtitle ? <p className="rr-app-subtitle">{subtitle}</p> : null}
-      </div>
+      {title ? (
+        <div className="rr-app-titleblock">
+          <h1 className="rr-app-title">{title}</h1>
+          {subtitle ? <p className="rr-app-subtitle">{subtitle}</p> : null}
+        </div>
+      ) : null}
       {status ? (
         <span className={`rr-app-status rr-app-status-${status}`}>{STATUS_LABELS[status]}</span>
       ) : null}

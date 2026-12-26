@@ -346,7 +346,7 @@ describe("application workspace — edits and autosave", () => {
     await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
   });
 
-  it("never resends an untouched letter_text when the selection changes", async () => {
+  it("stages a selection change locally and never sends a bare selected_order (task 14)", async () => {
     const backend = new FakeBackend();
     backend.detail.draft!.progress = "fit";
     const harness = createHarness(backend);
@@ -354,16 +354,28 @@ describe("application workspace — edits and autosave", () => {
     renderHarness(harness, { kind: "application", id: 101 });
     await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
 
+    // Task 14 — a fit selection is STAGED locally: the server rejects a bare
+    // selected_order write (422) until the facts are captured, so toggling a
+    // fact must not PUT anything on its own.
     await user.click(screen.getByRole("button", { name: "select-facts" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(backend.updates).toHaveLength(0);
+    // The staged selection is displayed optimistically through the overlay.
+    await waitFor(() =>
+      expect(harness.seen.fitReview?.application.draft?.selected_order).toEqual(["exp-01"]),
+    );
+
+    // Only the explicit capture sends the selection — together with the
+    // capture fields in ONE mutation, and still never a bare letter_text.
+    await user.click(screen.getByRole("button", { name: "capture-evidence" }));
     await waitFor(() => expect(backend.updates).toHaveLength(1));
     const body = backend.updates[0];
-    expect(Object.keys(body.draft ?? {}).sort()).toEqual(["revision", "selected_order"]);
+    expect(body.draft?.selected_order).toEqual(["exp-01", "skill-01"]);
+    expect(body.draft?.capture_profile_revision).toBe(3);
+    expect(body.draft?.capture_fact_ids).toEqual(["exp-01", "skill-01"]);
     expect(body.draft?.letter_text).toBeUndefined();
-
-    // The server marked the letter stale; the letter step shows it.
-    await user.click(screen.getByRole("button", { name: "Letter" }));
-    await waitFor(() => expect(screen.getByTestId("slot-letter")).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("letter-stale")).toHaveTextContent("true"));
   });
 
   it("resends the unchanged letter only on a deliberate keep", async () => {

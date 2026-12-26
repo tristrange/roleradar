@@ -229,6 +229,14 @@
   align-items: start;
 }
 
+/* Task 14 — document steps (cv/letter) carry their own internal two-column
+   editor+preview layout; stacking the notes below avoids a narrow third
+   column squeezing the document preview. Higher specificity than the base
+   and the tablet rule so it wins at every width above the phone breakpoint. */
+.rr-app-columns.rr-app-columns-stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .rr-app-main {
   min-width: 0;
 }
@@ -334,9 +342,15 @@
 /* --- Phone (<=780px): single column, sticky actions above the safe area --------------------- */
 
 @media (max-width: 780px) {
+  /* Task 14 — the shell's bottom navigation (.rr-ws-bottomnav) is an in-flow
+     flex row BELOW the scroll container (.rr-ws-content), not an overlay on
+     top of it. The shell already reserves the navigation height, so the
+     workspace must NOT add its own bottom offset: a sticky bar offset by the
+     nav height floated one navigation above the bottom nav and covered
+     content. Stick the action bar to the bottom of the scroll port (flush
+     against the top of the in-flow bottom nav) and keep only normal padding. */
   .rr-app {
     padding: var(--rr-space-md, 16px);
-    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
   }
 
   .rr-app-columns {
@@ -354,7 +368,7 @@
 
   .rr-app-actions {
     position: sticky;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    bottom: 0;
     background: var(--rr-bg, #f8f7ef);
     margin: 0 calc(-1 * var(--rr-space-md, 16px));
     padding: 12px var(--rr-space-md, 16px);

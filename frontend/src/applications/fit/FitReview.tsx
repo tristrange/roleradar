@@ -9,6 +9,7 @@ import type {
   RoleContext,
 } from "../contracts";
 import { permittedApplyUrl, safeListingUrl } from "./links";
+import { availabilityText, humanizeToken, identityStateText } from "./labels";
 import { suggestFactIds } from "./suggestions";
 
 /**
@@ -125,7 +126,7 @@ function RolePanel({
         <p className="rr-fit-notice" role="status">
           {unlinked
             ? "This record is no longer linked to a catalog entry, so role evidence is unavailable. Your private notes, documents and status history are kept."
-            : `Role evidence is currently unavailable (identity state: ${application.identity.state}). ${
+            : `Role evidence is currently unavailable — ${identityStateText(application.identity.state).toLowerCase()}. ${
                 application.identity.reason || "Refresh to re-check the target."
               }`}
         </p>
@@ -158,8 +159,10 @@ function RolePanel({
           {eligibility.text}
         </li>
         <li className={!availabilityActive ? "rr-fit-uncertain" : undefined}>
-          Availability: {humanize(roleContext.availability_state, "Unknown")}
-          {roleContext.availability_reason ? ` — ${roleContext.availability_reason}` : ""}
+          Availability: {availabilityText(roleContext.availability_state)}
+          {roleContext.availability_reason
+            ? ` — ${humanizeToken(roleContext.availability_reason)}`
+            : ""}
         </li>
       </ul>
       {availabilityKnown && !availabilityActive && (
@@ -297,9 +300,9 @@ export function FitReview({
             What you bring
           </h2>
           <p className="rr-fit-hint">
-            From your career profile (revision {profile.revision}). Select the facts this
-            application should draw on. Suggestions come only from exact phrases in the
-            role title — they are not a score.
+            From your career profile. Select the facts this application should
+            draw on. Suggestions come only from exact phrases in the role
+            title — they are not a score.
           </p>
           {profileEmpty ? (
             <p className="rr-fit-notice" role="status">
@@ -385,19 +388,18 @@ export function FitReview({
           <div className="rr-fit-capture">
             {snapshot ? (
               <p className="rr-fit-hint">
-                Evidence captured from profile revision {snapshot.profile_revision} at{" "}
-                {formatDateTime(snapshot.captured_at)} · {snapshot.facts.length} fact
-                {snapshot.facts.length === 1 ? "" : "s"}
+                Evidence captured on {formatDateTime(snapshot.captured_at)} ·{" "}
+                {snapshot.facts.length} fact{snapshot.facts.length === 1 ? "" : "s"}
                 {snapshot.profile_revision !== profile.revision && (
                   <span className="rr-fit-warn">
                     {" "}
-                    Your profile has changed since (now revision {profile.revision}). Capture
-                    again to refresh the evidence.
+                    Your career profile has changed since. Capture again to refresh the
+                    evidence.
                   </span>
                 )}
               </p>
             ) : (
-              <p className="rr-fit-hint">No evidence snapshot captured yet.</p>
+              <p className="rr-fit-hint">No evidence captured yet.</p>
             )}
             <button
               type="button"
@@ -405,7 +407,7 @@ export function FitReview({
               onClick={captureEvidence}
               disabled={readOnly}
             >
-              Capture evidence ({selectedOrder.length} selected, profile r{profile.revision})
+              Capture evidence ({selectedOrder.length} selected)
             </button>
           </div>
         </section>

@@ -1,7 +1,9 @@
 import { flushSync } from "react-dom";
 import { useLayoutEffect, useRef, useState } from "react";
 import App from "./App";
+import type { ApplicationWorkspaceHost } from "./App";
 import { apiAvailability, fetchReady, invalidateApiRequests, readReviewAfterInterruption } from "./api";
+import { createApplicationWorkspaceHost } from "./applications/workspace/host";
 import { clearWriteUncertainty, getWriteUncertainty, pendingReviewWrite } from "./reviewActions";
 
 type Phase = "hidden" | "checking" | "unavailable" | "updated" | "available";
@@ -15,6 +17,13 @@ export function Shell() {
   const [checkDecisions, setCheckDecisions] = useState(false);
   const retry = useRef<() => void>(() => {});
   const isPrivate = meta("roleradar-deployment") === "tailscale-serve";
+  // M07B task 14 — one stable application-workspace host (real client + the
+  // nine real slots + document export) for the app lifetime. Created lazily
+  // once; the controller identity stays stable across profile return.
+  const workspaceHostRef = useRef<ApplicationWorkspaceHost | null>(null);
+  if (workspaceHostRef.current === null) {
+    workspaceHostRef.current = createApplicationWorkspaceHost();
+  }
 
   useLayoutEffect(() => {
     const pairedRelease = meta("roleradar-release");
@@ -124,7 +133,7 @@ export function Shell() {
             <button type="button" className="tab" onClick={() => setCheckDecisions(false)}>Dismiss</button>
           </div>
         )}
-        <App isPrivate={isPrivate} />
+        <App isPrivate={isPrivate} applicationWorkspace={workspaceHostRef.current ?? undefined} />
       </>
     );
   }
