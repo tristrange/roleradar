@@ -12,6 +12,9 @@ const apiProxy = Object.fromEntries(
   // "localhost:5173" + Origin "http://localhost:5173") unchanged instead of
   // rewriting Host to the API target, which would 403 every dev-proxy mutation.
   // M09B: add /ready for dev proxy
+  // M07B (task 12): proxy both new application roots — /applications
+  // (entry context, list, detail, status, delete) and /career-profile —
+  // with the same Host/Origin semantics as the existing entries.
   [
     "/jobs",
     "/review",
@@ -23,6 +26,8 @@ const apiProxy = Object.fromEntries(
     "/sources",
     "/docs",
     "/openapi.json",
+    "/applications",
+    "/career-profile",
   ].map((p) => [p, { target: apiTarget }]),
 );
 
