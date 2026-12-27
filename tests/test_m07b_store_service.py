@@ -747,9 +747,7 @@ def test_selection_requires_snapshot_and_membership(engine, session_factory) -> 
         assert exc.value.code == "validation_error"
 
 
-def test_override_empty_string_preserved_as_deliberate_suppression(
-    engine, session_factory
-) -> None:
+def test_override_empty_string_preserved_as_deliberate_suppression(engine, session_factory) -> None:
     """Codex review fix: an empty-string cv_line is a deliberate suppression
     (keep the fact heading, drop the wording), NOT a request to fall back to
     the captured wording. null is the explicit 'Use captured wording' action.
@@ -783,9 +781,7 @@ def test_override_empty_string_preserved_as_deliberate_suppression(
                 revision=2,
                 draft=DraftPut(
                     revision=2,
-                    overrides={
-                        ids["experience"]: {"included": True, "cv_line": "Custom wording."}
-                    },
+                    overrides={ids["experience"]: {"included": True, "cv_line": "Custom wording."}},
                 ),
             ),
             NOW,
