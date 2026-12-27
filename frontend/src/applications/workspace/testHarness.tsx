@@ -279,6 +279,16 @@ export function createFakeSlots(): {
             select-facts
           </button>
           <button
+            onClick={() => {
+              // Codex review fix test: pure reorder of the current selection
+              // (same fact IDs, reversed order) — must NOT be staged.
+              const current = props.application.draft?.selected_order ?? [];
+              props.onChange({ kind: "selected_order", value: [...current].reverse() });
+            }}
+          >
+            reorder-facts
+          </button>
+          <button
             onClick={() =>
               props.onChange({
                 kind: "capture_evidence",

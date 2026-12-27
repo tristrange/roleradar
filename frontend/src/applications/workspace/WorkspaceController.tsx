@@ -916,22 +916,42 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
               p.draft = { ...p.draft, progress: null };
             });
           break;
-        case "selected_order":
-          // Task 14 — stage the fit selection LOCALLY. A bare selected_order
-          // write is rejected by the server (422) until the facts are captured,
-          // so the selection is displayed optimistically but never autosaved
-          // alone. It persists only inside the explicit capture mutation.
-          // Staged selections survive step changes, background refetches and
-          // failed saves (they live in the pending overlay). Selection changes
-          // never resend letter_text.
+        case "selected_order": {
+          // Task 14 — stage the fit selection LOCALLY when it changes WHICH
+          // facts are selected (adds or removes IDs vs the current effective
+          // selection). A bare selected_order write that introduces facts not
+          // yet captured in the draft snapshot is rejected by the server (422),
+          // so a staged selection is displayed optimistically but never
+          // autosaved alone; it persists only inside the explicit capture
+          // mutation.
+          //
+          // Codex review fix — a pure REORDER of the same fact IDs already in
+          // the draft snapshot is not a new selection: the backend accepts
+          // selection-only writes whose IDs belong to the snapshot. Reorders
+          // are sendable directly (selectionStaged stays false), so Up/Down
+          // reordering in the CV editor persists without forcing a recapture
+          // that would replace the evidence with the current profile.
+          const snapshotIds = new Set(
+            (detail.draft?.snapshot?.facts ?? []).map((f) => f.fact_id),
+          );
+          const newOrder = Array.isArray(event.value) ? event.value : [];
+          const displayedNow = applyPendingToDetail(detail, pendingRef.current);
+          const currentIds = new Set(displayedNow.draft?.selected_order ?? []);
+          // Same set of IDs as the current effective selection, all within the
+          // snapshot → pure reorder, sendable. Any add/remove → staged.
+          const isPureReorder =
+            snapshotIds.size > 0 &&
+            newOrder.length === currentIds.size &&
+            newOrder.every((fid) => currentIds.has(fid) && snapshotIds.has(fid));
           updatePending((p) => {
             p.draft = {
               ...p.draft,
               selectedOrder: event.value,
-              selectionStaged: true,
+              selectionStaged: !isPureReorder,
             };
-          }, false, false);
+          }, false, isPureReorder);
           break;
+        }
         case "override": {
           const displayedNow = applyPendingToDetail(detail, pendingRef.current);
           const overrides = {

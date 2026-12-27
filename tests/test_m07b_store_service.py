@@ -702,3 +702,91 @@ def test_selection_requires_snapshot_and_membership(engine, session_factory) -> 
                 NOW,
             )
         assert exc.value.code == "validation_error"
+
+
+def test_override_empty_string_preserved_as_deliberate_suppression(
+    engine, session_factory
+) -> None:
+    """Codex review fix: an empty-string cv_line is a deliberate suppression
+    (keep the fact heading, drop the wording), NOT a request to fall back to
+    the captured wording. null is the explicit 'Use captured wording' action.
+    Normalizing "" to null would silently resurrect the removed text."""
+    service, identity, _clock = make_service(engine)
+    ids = seed_profile_with_facts(session_factory, service)
+    occ_id, handle = seed_occurrence(session_factory)
+    app_id = create_app(session_factory, service, identity, handle, occ_id, canon_id=handle)
+    with session_factory() as session:
+        # Capture evidence first so overrides resolve against the snapshot.
+        service.update_application(
+            session,
+            app_id,
+            UpdateApplicationRequest(
+                revision=1,
+                draft=DraftPut(
+                    revision=1,
+                    capture_profile_revision=2,
+                    capture_fact_ids=[ids["experience"]],
+                    selected_order=[ids["experience"]],
+                ),
+            ),
+            NOW,
+        )
+    with session_factory() as session:
+        # Set a non-empty override, then deliberately clear it to "".
+        detail = service.update_application(
+            session,
+            app_id,
+            UpdateApplicationRequest(
+                revision=2,
+                draft=DraftPut(
+                    revision=2,
+                    overrides={
+                        ids["experience"]: {"included": True, "cv_line": "Custom wording."}
+                    },
+                ),
+            ),
+            NOW,
+        )
+        assert detail.draft is not None
+        assert detail.draft.overrides[ids["experience"]].cv_line == "Custom wording."
+
+    with session_factory() as session:
+        # Deliberate suppression: empty string must survive the round-trip.
+        detail = service.update_application(
+            session,
+            app_id,
+            UpdateApplicationRequest(
+                revision=3,
+                draft=DraftPut(
+                    revision=3,
+                    overrides={ids["experience"]: {"included": True, "cv_line": ""}},
+                ),
+            ),
+            NOW,
+        )
+        assert detail.draft is not None
+        assert detail.draft.overrides[ids["experience"]].cv_line == ""
+
+    # Re-read from the database: the empty string must persist, not become null.
+    with session_factory() as session:
+        detail = service.get_application(session, app_id, NOW)
+        assert detail.draft is not None
+        assert detail.draft.overrides[ids["experience"]].cv_line == ""
+
+    with session_factory() as session:
+        # Explicit null reverts to the captured wording (the deliberate
+        # 'Use captured wording' action) — a different meaning from "".
+        detail = service.update_application(
+            session,
+            app_id,
+            UpdateApplicationRequest(
+                revision=4,
+                draft=DraftPut(
+                    revision=4,
+                    overrides={ids["experience"]: {"included": True, "cv_line": None}},
+                ),
+            ),
+            NOW,
+        )
+        assert detail.draft is not None
+        assert detail.draft.overrides[ids["experience"]].cv_line is None

@@ -81,6 +81,9 @@ export function hasPending(p: PendingChanges): boolean {
  * A staged selection counts as unsaved work (dirty) but is NOT sendable on its
  * own: the server rejects a bare selected_order write (422) until the facts
  * are captured. It is sent only inside the explicit capture mutation.
+ * A reorder within the existing snapshot is NOT staged (selectionStaged false)
+ * and is sendable directly — the backend accepts selection-only writes whose
+ * IDs belong to the snapshot.
  */
 export function hasStagedSelection(p: PendingChanges): boolean {
   return p.draft?.selectionStaged === true && p.draft.selectedOrder !== undefined;
@@ -105,8 +108,10 @@ export function hasSendablePending(p: PendingChanges): boolean {
   ) {
     return true;
   }
-  // selected_order is sendable only together with a capture (never alone).
-  if (d.selectedOrder !== undefined && d.capture !== undefined) return true;
+  // selected_order is sendable together with a capture, OR alone when it is
+  // a reorder within the existing snapshot (not staged — Codex review fix:
+  // the backend accepts selection-only writes whose IDs belong to the snapshot).
+  if (d.selectedOrder !== undefined && (!d.selectionStaged || d.capture !== undefined)) return true;
   return false;
 }
 
@@ -165,9 +170,11 @@ export function displayedLetterStale(draft: Draft, p: PendingChanges): boolean {
  *
  * Task 14 — a STAGED fit selection (selectionStaged, no capture) is never
  * sent: the server rejects a bare selected_order write (422) until the facts
- * are captured. selected_order is included ONLY inside the explicit capture
- * mutation, where selected_order + capture_profile_revision + capture_fact_ids
- * travel together in one write.
+ * are captured. selected_order is included inside the explicit capture
+ * mutation (selected_order + capture_profile_revision + capture_fact_ids
+ * travel together in one write), OR alone when it is a reorder within the
+ * existing snapshot (selectionStaged false — the backend accepts
+ * selection-only writes whose IDs belong to the snapshot).
  */
 export function buildUpdateBody(
   revision: number,
@@ -191,7 +198,8 @@ export function buildUpdateBody(
       d.overrides = p.draft.overrides;
       draftAny = true;
     }
-    // selected_order travels ONLY with a deliberate capture (never alone).
+    // selected_order travels with a deliberate capture, OR alone when it is
+    // a reorder within the existing snapshot (not staged — Codex review fix).
     if (p.draft.capture !== undefined) {
       if (p.draft.selectedOrder !== undefined) {
         d.selected_order = p.draft.selectedOrder;
@@ -200,6 +208,10 @@ export function buildUpdateBody(
       }
       d.capture_profile_revision = p.draft.capture.profileRevision;
       d.capture_fact_ids = p.draft.capture.factIds;
+      draftAny = true;
+    } else if (p.draft.selectedOrder !== undefined && !p.draft.selectionStaged) {
+      // Reorder within the existing snapshot: sendable without capture.
+      d.selected_order = p.draft.selectedOrder;
       draftAny = true;
     }
     if (p.draft.cvText !== undefined) {

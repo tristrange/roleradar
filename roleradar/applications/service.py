@@ -575,6 +575,11 @@ class ApplicationService:
             selection_changed = True
 
         # --- overrides (omitted keeps, explicit null clears) ---
+        # Codex review fix: cv_line/evidence preserve empty strings — "" is a
+        # deliberate suppression (keep the fact heading, drop the wording),
+        # while null means "fall back to the captured wording" (the explicit
+        # Use captured wording action). Normalizing "" to null would silently
+        # resurrect the removed text on the next read.
         if "overrides" in fields:
             raw_overrides = put.overrides
             overrides: dict[str, object] = {}
@@ -583,8 +588,8 @@ class ApplicationService:
                     repo.check_id_bounds([key], "override keys")
                     overrides[key] = {
                         "included": override.included,
-                        "cv_line": repo.blank_to_none(override.cv_line),
-                        "evidence": repo.blank_to_none(override.evidence),
+                        "cv_line": override.cv_line,
+                        "evidence": override.evidence,
                     }
         else:
             overrides = dict(draft.overrides or {})

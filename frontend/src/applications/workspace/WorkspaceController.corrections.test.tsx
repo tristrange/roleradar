@@ -192,6 +192,59 @@ describe("uncaptured evidence gate (task 15 correction)", () => {
     await user.click(screen.getByRole("button", { name: "confirm-submit" }));
     await waitFor(() => expect(backend.transitions).toHaveLength(1));
   });
+
+  it("Codex review: a pure reorder of already-captured facts is sendable without recapture", async () => {
+    const backend = new FakeBackend({ detail: capturedFitDetail() });
+    const harness = createHarness(backend);
+    const user = userEvent.setup();
+    renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    // The draft holds a capture with selected_order ["exp-01", "skill-01"].
+    expect(harness.seen.fitReview?.application.draft?.selected_order).toEqual([
+      "exp-01",
+      "skill-01",
+    ]);
+
+    // Pure reorder: same fact IDs, reversed order.
+    await user.click(screen.getByRole("button", { name: "reorder-facts" }));
+
+    // NOT staged: no uncaptured-selection banner.
+    await waitFor(() =>
+      expect(screen.queryByText(/has not been captured as evidence yet/i)).toBeNull(),
+    );
+
+    // The reorder is sendable: autosave persists it without a capture.
+    await waitFor(() => expect(backend.updates.length).toBeGreaterThanOrEqual(1));
+    const reorderUpdate = backend.updates.find((u) => u.draft?.selected_order != null);
+    expect(reorderUpdate?.draft?.selected_order).toEqual(["skill-01", "exp-01"]);
+    // No capture fields — this is a selection-only write within the snapshot.
+    expect(reorderUpdate?.draft?.capture_profile_revision).toBeUndefined();
+    expect(reorderUpdate?.draft?.capture_fact_ids).toBeUndefined();
+
+    // Display reflects the reordered selection.
+    expect(harness.seen.fitReview?.application.draft?.selected_order).toEqual([
+      "skill-01",
+      "exp-01",
+    ]);
+  });
+
+  it("Codex review: changing WHICH facts are selected (deselection) is still staged", async () => {
+    const backend = new FakeBackend({ detail: capturedFitDetail() });
+    const harness = createHarness(backend);
+    const user = userEvent.setup();
+    renderHarness(harness, { kind: "application", id: 101 });
+    await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
+
+    // The draft holds a capture with selected_order ["exp-01", "skill-01"].
+    // "select-facts" changes the set to ["exp-01"] — a deselection, not a reorder.
+    await user.click(screen.getByRole("button", { name: "select-facts" }));
+
+    // Still staged: the uncaptured-selection banner appears.
+    await waitFor(() =>
+      expect(screen.getByText(/has not been captured as evidence yet/i)).toBeInTheDocument(),
+    );
+  });
 });
 
 describe("concealment recovery stash (task 15 correction)", () => {
