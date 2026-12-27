@@ -161,6 +161,49 @@ def test_put_profile_stale_revision_changes_nothing(engine, session_factory) -> 
         assert out.revision == 2
 
 
+def test_put_profile_stale_revision_detected_before_fact_id_validation(
+    engine, session_factory
+) -> None:
+    """Codex review fix: when another tab deletes a fact (or clears the
+    profile), a pending save carrying the formerly valid fact IDs must fail
+    with stale_revision — not validation_error — so the client's conflict
+    recovery path (which only handles stale_revision) can engage."""
+    service, _identity, _clock = make_service(engine)
+    ids = seed_profile_with_facts(session_factory, service)
+
+    # Another tab clears the profile, bumping the revision.
+    with session_factory() as session:
+        service.put_profile(
+            session,
+            CareerProfilePut(revision=2, confirmed_clear=True),
+        )
+
+    # This tab's pending save still carries the deleted fact ID at the old
+    # revision. The revision conflict must be detected FIRST.
+    with session_factory() as session:
+        with pytest.raises(ApplicationError) as exc:
+            service.put_profile(
+                session,
+                _put_profile_body(
+                    2,
+                    display_name="Ada Example",
+                    experience=[
+                        ExperienceFactInput(
+                            fact_id=ids["experience"],
+                            role="Backend Engineer",
+                            organization="Example ApS",
+                            start_date="2019-08-01",
+                            end_date="2023-12-31",
+                            skills=["Python"],
+                            cv_line="Built Python services.",
+                            evidence="Shipped and operated them.",
+                        )
+                    ],
+                ),
+            )
+        assert exc.value.code == "stale_revision"
+
+
 def test_put_profile_idempotent_retry_is_noop(engine, session_factory) -> None:
     service, _identity, _clock = make_service(engine)
     ids = seed_profile_with_facts(session_factory, service)

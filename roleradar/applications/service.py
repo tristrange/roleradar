@@ -305,6 +305,16 @@ class ApplicationService:
 
         requested, has_new = repo.requested_profile_content(body)
         repo.validate_required_text(requested)
+        if not has_new and requested == current:
+            # Desired state already holds: idempotent retry / double click.
+            return repo.profile_to_out(row, now)
+        # Codex review fix: detect a stale revision BEFORE validating fact IDs
+        # against the current profile. If another tab deleted a fact or cleared
+        # the profile, the pending save still carries formerly valid IDs —
+        # rejecting them as validation_error would leave the editor on an
+        # obsolete revision with no conflict-resolution path (the client only
+        # exposes conflict recovery for stale_revision).
+        self._check_revision(body.revision, current_rev)
         self._validate_presented_fact_ids(row, requested)
         if repo.content_is_empty(requested) and not repo.content_is_empty(current):
             # Implicit erasure of a populated profile is refused; the owner
@@ -313,10 +323,6 @@ class ApplicationService:
                 "validation_error",
                 "a populated profile cannot be emptied without an explicit confirmed clear",
             )
-        if not has_new and requested == current:
-            # Desired state already holds: idempotent retry / double click.
-            return repo.profile_to_out(row, now)
-        self._check_revision(body.revision, current_rev)
 
         taken = repo.all_fact_ids(row)
         for collection in ("education", "experience", "skills"):

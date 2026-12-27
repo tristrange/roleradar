@@ -297,14 +297,6 @@ function entryDisplayChanged(prev: EntryContext, next: EntryContext): boolean {
   );
 }
 
-function allProfileFactIds(profile: CareerProfile): string[] {
-  return [
-    ...profile.experience.map((f) => f.fact_id),
-    ...profile.education.map((f) => f.fact_id),
-    ...profile.skills.map((f) => f.fact_id),
-  ];
-}
-
 function subtitleOf(detail: ApplicationDetail): string {
   return [detail.role_context?.employer_label, detail.role_context?.work_mode]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -1498,21 +1490,13 @@ export function WorkspaceController(props: WorkspaceControllerInnerProps) {
     const a = appRef.current;
     const detail = a.detail;
     if (!detail || detail.status !== "preparing") return;
-    const profile = a.profile;
-    if (!profile) {
-      a.notice = PROFILE_LOAD_MESSAGE;
-      render();
-      return;
-    }
-    // Deliberate evidence refresh: re-capture the current profile facts at
-    // the current profile revision. Never automatic.
-    updatePending((p) => {
-      p.draft = {
-        ...p.draft,
-        capture: { profileRevision: profile.revision, factIds: allProfileFactIds(profile) },
-      };
-    }, true);
-  }, [render, updatePending]);
+    // Codex review fix: "Refresh role evidence" refetches the application's
+    // current role context (and profile) WITHOUT mutating the draft snapshot
+    // or selection. The previous implementation recaptured every profile fact,
+    // replacing a tailored selection and potentially marking the letter stale.
+    // Profile recapture is a separate explicit control (capture_evidence).
+    void loadApplication(epochRef.current, detail.id);
+  }, [loadApplication]);
 
   const resolveStaleLetter = useCallback(
     (keep: boolean) => {

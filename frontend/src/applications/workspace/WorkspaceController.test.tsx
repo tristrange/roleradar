@@ -409,7 +409,7 @@ describe("application workspace — edits and autosave", () => {
     expect(backend.updates[0].draft?.capture_fact_ids).toEqual(["exp-01", "skill-01"]);
   });
 
-  it("refreshes evidence explicitly from the current profile (empty profile included)", async () => {
+  it("refreshes role evidence by refetching without mutating snapshot or selection", async () => {
     const backend = new FakeBackend({ profile: PROFILE_EMPTY });
     backend.detail.draft!.progress = "fit";
     const harness = createHarness(backend);
@@ -418,10 +418,13 @@ describe("application workspace — edits and autosave", () => {
     await waitFor(() => expect(screen.getByTestId("slot-fit")).toBeInTheDocument());
     expect(screen.getByTestId("fit-facts")).toHaveTextContent("0");
 
+    const readsBefore = backend.detailReads;
     await user.click(screen.getByRole("button", { name: "refresh-evidence" }));
-    await waitFor(() => expect(backend.updates).toHaveLength(1));
-    expect(backend.updates[0].draft?.capture_profile_revision).toBe(PROFILE_EMPTY.revision);
-    expect(backend.updates[0].draft?.capture_fact_ids).toEqual([]);
+
+    // Codex review fix: refresh refetches the application detail (fresh role
+    // context) WITHOUT recapturing profile facts into the draft snapshot.
+    await waitFor(() => expect(backend.detailReads).toBeGreaterThan(readsBefore));
+    expect(backend.updates).toHaveLength(0); // no capture mutation sent
   });
 
   it("keeps unsent edits and explains the failure, then recovers on retry", async () => {
