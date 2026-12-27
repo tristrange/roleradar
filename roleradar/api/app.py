@@ -139,10 +139,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -152,6 +152,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 from starlette.responses import FileResponse, HTMLResponse
 
+from roleradar.api.application_guard import guard_application_mutation
+from roleradar.api.applications import bind_application_guard
 from roleradar.api.private import PrivateBoundaryMiddleware
 from roleradar.api.review import ReviewError, ReviewWriter
 from roleradar.api.schemas import (
@@ -195,6 +197,8 @@ from roleradar.api.schemas import (
     VacancyActionRequest,
     WorkplaceVerdictOut,
 )
+from roleradar.applications.identity import CatalogIdentity
+from roleradar.applications.service import create_application_service
 from roleradar.catalog.availability import (
     OccurrenceAvailability,
     VacancyAvailability,
@@ -317,6 +321,35 @@ def create_app(
     if isinstance(bind, Engine):
         writer = ReviewWriter(bind, session_factory, sources, now, exclusions=exclusions)
 
+    # M07B (ADR 0010, task 13 integration): the application workspace. ONE
+    # CatalogIdentity instance per configured app serves the entry-context
+    # reads, the service's write-time revalidation (creation and the
+    # application-bound first-submission validator) and the batch list
+    # projection, so bases issued on a read verify on the write. The router is
+    # bound to the task-02 mutation guard and registered here — before the SPA
+    # fallback mount at the end of this factory. Construction is lazy (no
+    # database I/O), so a dead engine still builds the app. The frozen
+    # ApplicationRouterFactory protocol returns `object`; the bound factory
+    # concretely returns an APIRouter (06's conformance test asserts it), so
+    # the integrator casts locally rather than changing the frozen seam.
+    if isinstance(bind, Engine):
+        application_identity = CatalogIdentity(sources, exclusions)
+        application_service = create_application_service(
+            engine=bind,
+            identity=application_identity,
+            project_application_rows=application_identity.project_application_rows,
+            validate_target_basis=application_identity.validate_target_basis,
+            now=now,
+        )
+        application_router = bind_application_guard(guard_application_mutation)(
+            service=application_service,
+            identity=application_identity,
+            session_factory=session_factory,
+            now=now,
+            deployment=deployment,
+        )
+        app.include_router(cast(APIRouter, application_router))
+
     # M09A.2 (ADR 0009): `/ready` needs a BOUNDED database check, so it uses
     # its own single-connection engine with a short connect timeout and a 3 s
     # statement timeout (the shared engine's connect is unbounded; a dead
@@ -343,14 +376,24 @@ def create_app(
         release_id = f"{app.version}+{assets}" if assets else app.version
 
     # M07A: review-bearing responses (personal state + action basis on /jobs,
-    # and everything under /review) are never cached, including errors.
+    # and everything under /review) are never cached, including errors. M07B
+    # (task 13): the same holds for the application workspace roots —
+    # /applications and /career-profile — including unmatched paths under
+    # them (the router also marks its own responses no-store; this middleware
+    # is the defense-in-depth backstop). Over-marking a lookalike path is the
+    # safe direction for cache headers.
     @app.middleware("http")
     async def _no_store_review_bearing(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
         path = request.url.path
-        if path.startswith("/jobs") or path.startswith("/review"):
+        if (
+            path.startswith("/jobs")
+            or path.startswith("/review")
+            or path.startswith("/applications")
+            or path.startswith("/career-profile")
+        ):
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response

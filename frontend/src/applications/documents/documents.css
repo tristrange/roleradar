@@ -1,0 +1,472 @@
+/* M07B task 10 — documents feature styles, scoped to .rr-doc- prefix.
+   Consumes the shared --rr-* Copenhagen tokens with local fallbacks so the
+   slice renders correctly before the integrator wires global tokens.
+   No global resets; every rule is scoped to the documents subtree.
+   Print-to-PDF styles live in the exported HTML (drafting.ts), not here. */
+
+.rr-doc-editor,
+.rr-doc-preview-overlay {
+  --rr-doc-bg: var(--rr-bg, #f8f7ef);
+  --rr-doc-paper: var(--rr-paper, #fffefa);
+  --rr-doc-ink: var(--rr-ink, #193f35);
+  --rr-doc-muted: var(--rr-muted, #60726b);
+  --rr-doc-accent: var(--rr-accent, #175844);
+  --rr-doc-tint: var(--rr-tint, #e7efe4);
+  --rr-doc-line: var(--rr-line, #dfe3d8);
+  --rr-doc-on-accent: var(--rr-on-accent, #fffefa);
+  --rr-doc-focus: var(--rr-focus, #d88f5c);
+  --rr-doc-warn: var(--rr-warn, #8a5a00);
+  --rr-doc-warn-bg: var(--rr-warn-bg, #fbf0d3);
+  --rr-doc-body: var(--rr-body, "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --rr-doc-display: var(--rr-display, "Lora", Georgia, serif);
+  --rr-doc-radius: var(--rr-radius, 16px);
+  --rr-doc-radius-sm: var(--rr-radius-sm, 8px);
+  --rr-doc-touch: var(--rr-touch, 44px);
+
+  color: var(--rr-doc-ink);
+  font-family: var(--rr-doc-body);
+}
+
+:root[data-appearance="dark"] .rr-doc-editor,
+:root[data-appearance="dark"] .rr-doc-preview-overlay {
+  --rr-doc-bg: #0f1a16;
+  --rr-doc-paper: #1a2620;
+  --rr-doc-ink: #e8f0ea;
+  --rr-doc-muted: #8fa89e;
+  --rr-doc-accent: #5fb894;
+  --rr-doc-tint: #1e2d26;
+  --rr-doc-line: #2a3a32;
+  --rr-doc-on-accent: #0f1a16;
+  --rr-doc-focus: #e8a87c;
+  --rr-doc-warn: #e0b45c;
+  --rr-doc-warn-bg: #3a2f16;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-appearance="system"] .rr-doc-editor,
+  :root[data-appearance="system"] .rr-doc-preview-overlay {
+    --rr-doc-bg: #0f1a16;
+    --rr-doc-paper: #1a2620;
+    --rr-doc-ink: #e8f0ea;
+    --rr-doc-muted: #8fa89e;
+    --rr-doc-accent: #5fb894;
+    --rr-doc-tint: #1e2d26;
+    --rr-doc-line: #2a3a32;
+    --rr-doc-on-accent: #0f1a16;
+    --rr-doc-focus: #e8a87c;
+    --rr-doc-warn: #e0b45c;
+    --rr-doc-warn-bg: #3a2f16;
+  }
+}
+
+.rr-doc-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-4, 16px);
+  padding: var(--rr-space-4, 16px);
+}
+
+.rr-doc-editor-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--rr-space-3, 12px);
+  flex-wrap: wrap;
+}
+
+.rr-doc-title {
+  font-family: var(--rr-doc-display);
+  font-size: var(--rr-text-lg, 20px);
+  margin: 0 0 var(--rr-space-1, 4px);
+}
+
+.rr-doc-subtitle {
+  font-family: var(--rr-doc-display);
+  font-size: var(--rr-text-base, 15px);
+  margin: 0 0 var(--rr-space-2, 8px);
+}
+
+.rr-doc-muted {
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-1, 4px) 0;
+}
+
+.rr-doc-label {
+  display: block;
+  font-size: var(--rr-text-sm, 13px);
+  font-weight: 600;
+  margin: var(--rr-space-2, 8px) 0 var(--rr-space-1, 4px);
+}
+
+.rr-doc-notice {
+  background: var(--rr-doc-tint);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-3, 12px);
+  margin: 0;
+  font-size: var(--rr-text-sm, 13px);
+}
+
+.rr-doc-alert {
+  background: var(--rr-doc-warn-bg);
+  color: var(--rr-doc-warn);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-2, 8px) var(--rr-space-3, 12px);
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-2, 8px) 0;
+}
+
+.rr-doc-stale {
+  background: var(--rr-doc-warn-bg);
+  border: 1px solid var(--rr-doc-warn);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-doc-stale p {
+  margin: 0 0 var(--rr-space-2, 8px);
+  font-size: var(--rr-text-sm, 13px);
+}
+
+.rr-doc-submitted {
+  color: var(--rr-doc-accent);
+  font-size: var(--rr-text-sm, 13px);
+  font-weight: 600;
+  margin: var(--rr-space-1, 4px) 0 0;
+}
+
+/* Buttons: minimum 44px touch target, visible focus, no motion dependency. */
+.rr-doc-button {
+  min-height: var(--rr-doc-touch);
+  padding: var(--rr-space-2, 8px) var(--rr-space-4, 16px);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  background: var(--rr-doc-paper);
+  color: var(--rr-doc-ink);
+  font-family: var(--rr-doc-body);
+  font-size: var(--rr-text-sm, 13px);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rr-doc-button:hover:not(:disabled) {
+  border-color: var(--rr-doc-accent);
+}
+
+.rr-doc-button:focus-visible,
+.rr-doc-check input:focus-visible,
+.rr-doc-textarea:focus-visible,
+.rr-doc-input:focus-visible {
+  outline: 2px solid var(--rr-doc-focus);
+  outline-offset: 2px;
+}
+
+.rr-doc-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.rr-doc-button-primary {
+  background: var(--rr-doc-accent);
+  border-color: var(--rr-doc-accent);
+  color: var(--rr-doc-on-accent);
+}
+
+.rr-doc-button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--rr-doc-accent);
+  min-height: var(--rr-doc-touch);
+  padding: var(--rr-space-2, 8px) var(--rr-space-2, 8px);
+}
+
+/* Side-by-side editor/proposal on wide screens; stacked on phone. */
+.rr-doc-columns {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--rr-space-4, 16px);
+}
+
+@media (min-width: 900px) {
+  .rr-doc-columns {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+.rr-doc-fact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-3, 12px);
+}
+
+.rr-doc-divider {
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-xs, 12px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: var(--rr-space-3, 12px) 0 var(--rr-space-1, 4px);
+}
+
+.rr-doc-fact-card {
+  background: var(--rr-doc-paper);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-doc-fact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rr-space-2, 8px);
+}
+
+.rr-doc-check {
+  display: flex;
+  align-items: center;
+  gap: var(--rr-space-2, 8px);
+  min-height: var(--rr-doc-touch);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.rr-doc-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--rr-doc-accent);
+}
+
+.rr-doc-kind {
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-xs, 12px);
+  white-space: nowrap;
+}
+
+.rr-doc-dates {
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-1, 4px) 0 0;
+}
+
+.rr-doc-line,
+.rr-doc-original,
+.rr-doc-proposed {
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-2, 8px) 0 0;
+  overflow-wrap: break-word;
+}
+
+.rr-doc-original {
+  color: var(--rr-doc-muted);
+}
+
+.rr-doc-fact-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--rr-space-2, 8px);
+  flex-wrap: wrap;
+  margin-top: var(--rr-space-2, 8px);
+}
+
+.rr-doc-order {
+  display: inline-flex;
+  gap: var(--rr-space-1, 4px);
+  margin-left: auto;
+}
+
+.rr-doc-record-panel,
+.rr-doc-edit-panel {
+  border-top: 1px solid var(--rr-doc-line);
+  margin-top: var(--rr-space-2, 8px);
+  padding-top: var(--rr-space-2, 8px);
+}
+
+.rr-doc-record {
+  margin: var(--rr-space-2, 8px) 0 0;
+  font-size: var(--rr-text-sm, 13px);
+}
+
+.rr-doc-record-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) 2fr;
+  gap: var(--rr-space-2, 8px);
+  padding: var(--rr-space-1, 4px) 0;
+  border-bottom: 1px solid var(--rr-doc-line);
+}
+
+.rr-doc-record-row dt {
+  color: var(--rr-doc-muted);
+  font-weight: 600;
+}
+
+.rr-doc-record-row dd {
+  margin: 0;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.rr-doc-textarea,
+.rr-doc-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  background: var(--rr-doc-paper);
+  color: var(--rr-doc-ink);
+  font-family: var(--rr-doc-body);
+  font-size: var(--rr-text-base, 15px);
+  line-height: 1.5;
+  padding: var(--rr-space-2, 8px) var(--rr-space-3, 12px);
+}
+
+.rr-doc-textarea {
+  resize: vertical;
+  min-height: var(--rr-doc-touch);
+}
+
+.rr-doc-textarea-lg {
+  min-height: 12rem;
+}
+
+.rr-doc-proposal-column {
+  background: var(--rr-doc-tint);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius);
+  padding: var(--rr-space-4, 16px);
+}
+
+/* Task 15 correction — the proposal reads as a DRAFT sheet (dashed edge),
+   visually distinct from the saved text that actually exports. */
+.rr-doc-proposal-preview {
+  background: var(--rr-doc-paper);
+  border: 1px dashed var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-3, 12px);
+  font-family: var(--rr-doc-display);
+  font-size: var(--rr-text-sm, 13px);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  max-height: 24rem;
+  overflow-y: auto;
+  margin: var(--rr-space-2, 8px) 0;
+}
+
+.rr-doc-saved,
+.rr-doc-scaffold {
+  background: var(--rr-doc-paper);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius);
+  padding: var(--rr-space-4, 16px);
+}
+
+/* Shared preview overlay: centered dialog on desktop, full-screen sheet on
+   phone so the preview stays reachable above bottom navigation. */
+.rr-doc-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--rr-overlay, rgba(16, 22, 37, 0.45));
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0;
+}
+
+@media (min-width: 720px) {
+  .rr-doc-preview-overlay {
+    align-items: center;
+    padding: var(--rr-space-6, 24px);
+  }
+}
+
+.rr-doc-preview-dialog {
+  background: var(--rr-doc-bg);
+  color: var(--rr-doc-ink);
+  font-family: var(--rr-doc-body);
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-3, 12px);
+  width: 100%;
+  max-width: 52rem;
+  max-height: 100%;
+  padding: var(--rr-space-4, 16px);
+  overflow-y: auto;
+}
+
+@media (min-width: 720px) {
+  .rr-doc-preview-dialog {
+    border-radius: var(--rr-doc-radius);
+    max-height: calc(100vh - 48px);
+    box-shadow: var(--rr-shadow-lg, 0 18px 50px rgba(14, 41, 44, 0.27));
+  }
+}
+
+/* Task 15 correction — legible paper-like hierarchy for the export preview:
+   a centered sheet at the same measure as the exported HTML (46rem), serif
+   text at a comfortable reading size, and a soft sheet shadow. The preview
+   renders the exact exported plain text; the hierarchy comes from the sheet
+   framing and typography, never from re-styling the content itself. */
+.rr-doc-preview-paper {
+  background: var(--rr-doc-paper);
+  border: 1px solid var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  box-shadow: 0 1px 2px rgba(14, 41, 44, 0.06), 0 8px 24px rgba(14, 41, 44, 0.08);
+  padding: var(--rr-space-6, 32px) var(--rr-space-5, 24px);
+  max-width: 46rem;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.rr-doc-preview-text {
+  font-family: var(--rr-doc-display);
+  font-size: var(--rr-text-base, 15px);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+/* Task 15 correction — explicit labeling of what actually exports. */
+.rr-doc-export-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rr-space-2, 8px);
+  flex-wrap: wrap;
+  color: var(--rr-doc-muted);
+  font-size: var(--rr-text-sm, 13px);
+  margin: 0;
+}
+
+.rr-doc-export-label strong {
+  color: var(--rr-doc-ink);
+  font-weight: 650;
+}
+
+.rr-doc-missing {
+  background: var(--rr-doc-tint);
+  border: 1px dashed var(--rr-doc-line);
+  border-radius: var(--rr-doc-radius-sm);
+  padding: var(--rr-space-4, 16px);
+}
+
+.rr-doc-preview-actions {
+  display: flex;
+  gap: var(--rr-space-2, 8px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-doc-editor *,
+  .rr-doc-preview-overlay * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

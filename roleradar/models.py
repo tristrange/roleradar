@@ -21,12 +21,13 @@ status is never canonical closure of the underlying vacancy.
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -659,3 +660,233 @@ class LiveEmbargo(Base):
 
     scope_key: Mapped[str] = mapped_column(String(100), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# M07B application workspace (ADR 0010, migration 0009)
+# ---------------------------------------------------------------------------
+
+
+class ApplicationStatus(enum.StrEnum):
+    """Current application status (ADR 0010).
+
+    `preparing` is the only status with an editable draft. `applied` is
+    reached ONLY on explicit owner confirmation; the submitted statuses
+    (`applied`, `interview`, `offer`, `rejected`, `withdrawn`) accept explicit
+    correction among themselves but never regress to `preparing`.
+    """
+
+    PREPARING = "preparing"
+    APPLIED = "applied"
+    INTERVIEW = "interview"
+    OFFER = "offer"
+    REJECTED = "rejected"
+    WITHDRAWN = "withdrawn"
+
+
+SUBMITTED_STATUSES: frozenset[ApplicationStatus] = frozenset(
+    {
+        ApplicationStatus.APPLIED,
+        ApplicationStatus.INTERVIEW,
+        ApplicationStatus.OFFER,
+        ApplicationStatus.REJECTED,
+        ApplicationStatus.WITHDRAWN,
+    }
+)
+
+
+class DraftProgress(enum.StrEnum):
+    """The four workspace steps (task 12 layout). Profile setup is a SEPARATE
+    workspace root, not a draft step — progress tracks only the application
+    steps: fit, cv, letter, apply. NULL means not started."""
+
+    FIT = "fit"
+    CV = "cv"
+    LETTER = "letter"
+    APPLY = "apply"
+
+
+class CareerProfile(Base):
+    """The SINGLETON editable master profile (ADR 0010, migration 0009).
+
+    One row (CHECK id = 1) holds only the owner's independently authored
+    material: display name, contact lines, summary, and the ordered
+    education / experience / skill facts as JSONB documents whose entries
+    carry server-assigned stable `fact_id` values. `revision` is the
+    optimistic concurrency token incremented on every write; `cleared_at`
+    records an explicit confirmed clear (content nulled in the same
+    revisioned write). Drafts capture INDEPENDENT snapshots of selected
+    facts, so later profile edits or a clear never alter submitted documents.
+    No catalog field (title, employer, URL, provider ID, inferred skill) is
+    ever stored here.
+    """
+
+    __tablename__ = "career_profile"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_career_profile_singleton"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    contact_email: Mapped[str | None] = mapped_column(Text)
+    contact_phone: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text)
+    # Ordered fact documents: lists of entries each with a stable `fact_id`.
+    education: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
+    experience: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
+    # Skills are first-class facts with stable server-assigned `fact_id`s, like
+    # education/experience: a list of {"fact_id": str, "name": str} objects, so
+    # drafts select skills by stable ID and the selection round-trips.
+    skills: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Application(Base):
+    """The independent application aggregate (ADR 0010, migration 0009).
+
+    Keyed by its own stable private ID — never by a catalog identity.
+    `target_handle` is the originally requested retained vacancy HANDLE: a
+    polymorphic reference (active, content-free or aliased) with deliberately
+    NO foreign key to `vacancies`, exactly like `vacancy_decisions`
+    (ADR 0008) — a merge deletes the absorbed handle row and leaves a
+    `vacancy_aliases` row. `anchor_occurrence_id` is the captured occurrence
+    anchor, the ONLY basis for automatically following this record to a
+    current group; it is an indexed nullable FK with ON DELETE SET NULL, so a
+    retention purge or required erasure clears the pointer in the same
+    transaction WITHOUT cascading loss of the owner's personal record
+    (ADR 0004/0007). When the anchor is gone the record stays as a private
+    unlinked entry: notes, reminder date, status history and the draft
+    snapshot survive; no catalog content or link is retained or shown.
+
+    One application per unambiguous resolved target is enforced at CREATION
+    time under the writer lock (transaction-level uniqueness), never by a
+    database constraint: a later merge can legitimately make two records
+    resolve to the same current vacancy, and both stay independently visible.
+    `notes` and `reminder_date` (date-only, no notifications) remain editable
+    in every status.
+    """
+
+    __tablename__ = "applications"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('preparing', 'applied', 'interview', 'offer', 'rejected', 'withdrawn')",
+            name="ck_application_status",
+        ),
+        Index("ix_applications_anchor", "anchor_occurrence_id"),
+        Index("ix_applications_status", "status"),
+        Index("ix_applications_updated", "updated_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    status_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Originally requested handle (polymorphic: active / content-free / alias).
+    target_handle: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Captured occurrence anchor; NULL after the anchoring occurrence was
+    # erased (the record then stays as a detached private entry).
+    anchor_occurrence_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("source_occurrences.id", ondelete="SET NULL")
+    )
+    identity_captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    reminder_date: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    draft: Mapped[ApplicationDraft | None] = relationship(
+        back_populates="application", cascade="all, delete-orphan", uselist=False
+    )
+    status_events: Mapped[list[ApplicationStatusEvent]] = relationship(
+        back_populates="application",
+        cascade="all, delete-orphan",
+        order_by="ApplicationStatusEvent.recorded_at, ApplicationStatusEvent.id",
+    )
+
+
+class ApplicationDraft(Base):
+    """The revisioned draft, one row per application (ADR 0010).
+
+    Holds the profile evidence SNAPSHOT — an independent copy of selected
+    user-authored profile facts with their stable fact IDs, captured at a
+    validated profile revision — plus per-fact overrides, the owner's selected
+    order, CV text, letter text/template, and draft progress. NEVER catalog
+    fields. Once the application leaves `preparing` the service freezes this
+    row as the submitted snapshot; it is never regressed into an editable
+    draft. The row cascades only with the owner's explicit application delete.
+    """
+
+    __tablename__ = "application_drafts"
+    __table_args__ = (
+        CheckConstraint(
+            "progress IN ('fit', 'cv', 'letter', 'apply') OR progress IS NULL",
+            name="ck_application_draft_progress",
+        ),
+    )
+
+    application_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Durable letter-staleness state (task 05). `selection_revision` increments
+    # on every REAL selection change — an evidence capture/refresh that alters
+    # the snapshot, a selected-order change, or an override change — never on
+    # unrelated notes or progress-step writes, and never derived from
+    # `updated_at`. `letter_selection_revision` is the selection revision at
+    # which `letter_text` was last deliberately saved (keep / regenerate /
+    # edit); NULL while no letter text is stored. The served `letter_stale`
+    # flag derives deterministically from this pair: a stored letter whose
+    # letter_selection_revision is behind selection_revision is stale.
+    selection_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    letter_selection_revision: Mapped[int | None] = mapped_column(Integer)
+    # Profile revision validated at capture; NULL when nothing was captured.
+    profile_revision: Mapped[int | None] = mapped_column(Integer)
+    # Independent snapshot of selected profile facts (stable fact IDs + content).
+    evidence_snapshot: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    # Per-fact owner overrides keyed by stable fact ID.
+    overrides: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+    # Owner-chosen presentation order of selected fact IDs.
+    selected_order: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    cv_text: Mapped[str | None] = mapped_column(Text)
+    letter_text: Mapped[str | None] = mapped_column(Text)
+    letter_template: Mapped[str | None] = mapped_column(String(50))
+    progress: Mapped[str | None] = mapped_column(String(20))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    application: Mapped[Application] = relationship(back_populates="draft")
+
+
+class ApplicationStatusEvent(Base):
+    """One append-only status transition (ADR 0010).
+
+    `from_status` is NULL only on the initial creation event. Corrections
+    among submitted statuses append a new event; an idempotent retry of the
+    current status appends nothing (no duplicate events). Rows cascade only
+    with the owner's explicit application delete — never with a catalog
+    change. Recorded in UTC, atomically with the status change.
+    """
+
+    __tablename__ = "application_status_events"
+    __table_args__ = (
+        CheckConstraint(
+            "from_status IN ('preparing', 'applied', 'interview', 'offer', 'rejected', "
+            "'withdrawn') OR from_status IS NULL",
+            name="ck_application_event_from_status",
+        ),
+        CheckConstraint(
+            "to_status IN ('preparing', 'applied', 'interview', 'offer', 'rejected', 'withdrawn')",
+            name="ck_application_event_to_status",
+        ),
+        Index("ix_application_status_events_application", "application_id", "recorded_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False
+    )
+    from_status: Mapped[str | None] = mapped_column(String(20))
+    to_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    application: Mapped[Application] = relationship(back_populates="status_events")

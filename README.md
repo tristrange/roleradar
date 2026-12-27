@@ -8,6 +8,7 @@ RoleRadar is a personal job intelligence platform for finding software, AI, mach
 
 - **Discovery dashboard** — Browse, For You, Live search, and Operations destinations with local/remote/combined views, evidence-based filters (role family, seniority, employment type, discovery age), and deterministic relevance ranking. The Copenhagen workspace keeps desktop list/detail independent, uses explicit phone detail, and offers optional Focus over the current loaded page ([M05](docs/milestones/05-discovery-dashboard.md), [M06A](docs/milestones/06a-initial-personalized-ranking.md)).
 - **Personal vacancy review** — Direct Save, dismiss, restore, and 10-minute Undo on retained vacancies, collected in Saved with conflict visibility across identity changes ([M07A](docs/milestones/07a-personal-vacancy-review.md), [ADR 0008](docs/decisions/0008-personal-vacancy-decisions.md)).
+- **Application tracking** — Prepare a tailored CV and cover letter from an owner-authored career profile, record the submission only on explicit confirmation, and follow status history (applied, interview, offer, rejected, withdrawn) with private notes and date-only reminders. Submitted documents freeze as independent snapshots that survive later profile edits and source loss; downloads render locally ([M07B](docs/decisions/0010-application-tracking-and-private-documents.md), [ADR 0010](docs/decisions/0010-application-tracking-and-private-documents.md)).
 - **Bounded live lookup** — On-demand employer board lookup (Lever) and Careers Denmark keyword search, transient and memory-only, with durable rate-limit embargoes ([M04E](docs/milestones/04e-lever-live-lookup.md), [M04F](docs/milestones/04f-careers-denmark-live-search.md)).
 - **Scheduled ingestion** — Multi-source acquisition with per-source cadence, request-ledgers, scope rotation, retention enforcement, and operational reporting ([M02D](docs/milestones/02d-operational-ingestion-report-2026-12-03.md), [M03C](docs/milestones/03c-operational-closeout-report-2026-12-03.md)).
 - **Private self-hosting** — Opt-in HTTPS access via Tailscale Serve, iPhone PWA, launchd-managed operation, encrypted backups ([M09](docs/decisions/0009-private-mac-deployment.md), [owner guide](docs/PRIVATE-HOSTING.md)).
@@ -48,5 +49,5 @@ See [Development](docs/DEVELOPMENT.md) for the full workflow, [Architecture](doc
 | [Private hosting](docs/PRIVATE-HOSTING.md) | Mac + iPhone deployment, tailnet policy, backup/restore |
 | [Roadmap](docs/ROADMAP.md) | Milestone status, dependencies, exit criteria |
 | [Source register](docs/SOURCES.md) | Provider terms, adoption states, live probe evidence |
-| [Decisions](docs/decisions/) | Architecture decision records (ADR 0001–0009) |
+| [Decisions](docs/decisions/) | Architecture decision records (ADR 0001–0010) |
 | [Agent instructions](AGENTS.md) | Working agreements and data invariants |

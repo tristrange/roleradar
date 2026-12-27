@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "id": 102,
+      "revision": 4,
+      "status": "applied",
+      "status_updated_at": "2026-12-22T14:00:00Z",
+      "identity_state": "unlinked",
+      "current_title": null,
+      "current_employer": null,
+      "has_draft": true,
+      "progress": "apply",
+      "notes_present": true,
+      "reminder_date": null,
+      "updated_at": "2026-12-22T14:00:00Z"
+    },
+    {
+      "id": 101,
+      "revision": 2,
+      "status": "preparing",
+      "status_updated_at": "2026-12-21T09:30:00Z",
+      "identity_state": "resolved",
+      "current_title": "Backend Engineer",
+      "current_employer": "Example ApS",
+      "has_draft": true,
+      "progress": "cv",
+      "notes_present": true,
+      "reminder_date": "2027-01-15",
+      "updated_at": "2026-12-21T10:05:00Z"
+    },
+    {
+      "id": 103,
+      "revision": 1,
+      "status": "preparing",
+      "status_updated_at": "2026-12-20T08:00:00Z",
+      "identity_state": "resolved",
+      "current_title": "Data Engineer",
+      "current_employer": "Sample Data ApS",
+      "has_draft": false,
+      "progress": null,
+      "notes_present": false,
+      "reminder_date": null,
+      "updated_at": "2026-12-20T08:00:00Z"
+    }
+  ],
+  "total": 3,
+  "limit": 20,
+  "offset": 0,
+  "counts": {
+    "preparing": 2,
+    "applied": 1
+  }
+}

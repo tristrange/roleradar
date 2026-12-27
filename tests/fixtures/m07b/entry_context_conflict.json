@@ -1,0 +1,9 @@
+{
+  "handle": 5006,
+  "state": "conflict",
+  "basis": null,
+  "role_context": null,
+  "reason": "several applications already resolve to this target; choose a record explicitly",
+  "resumable_application_id": null,
+  "conflict": true
+}

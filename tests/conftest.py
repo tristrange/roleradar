@@ -90,7 +90,9 @@ def session_factory(engine: Engine) -> sessionmaker:
                 "TRUNCATE ingestion_runs, provider_requests, occurrence_removals, "
                 "match_edges, match_rejections, vacancy_aliases, board_coverage, "
                 "vacancy_closure_facts, source_policies, board_bindings, "
-                "vacancy_decisions, source_occurrences, vacancies, live_embargoes "
+                "vacancy_decisions, source_occurrences, vacancies, live_embargoes, "
+                "application_status_events, application_drafts, applications, "
+                "career_profile "
                 "RESTART IDENTITY CASCADE"
             )
         )

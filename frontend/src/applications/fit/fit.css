@@ -1,0 +1,378 @@
+/* M07B task 11 — role fit / notes / handoff styles, scoped to .rr-fit-.
+   Consumes the shared --rr-* Copenhagen tokens with local fallbacks so the
+   slice renders correctly in isolation (test harnesses) before the
+   integrator binds it; dark, light and system appearances come from
+   design/tokens.css with no per-feature dark redefinition. No global rules:
+   every selector is scoped to the fit subtree. */
+
+.rr-fit {
+  color: var(--rr-ink, #193f35);
+  font-family: var(--rr-body, "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: var(--rr-text-base, 15px);
+  line-height: 1.55;
+}
+
+.rr-fit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rr-space-4, 16px);
+  margin-top: var(--rr-space-4, 16px);
+}
+
+@media (min-width: 960px) {
+  .rr-fit-grid {
+    /* Task 15: the evidence panel ("What you bring") leads in DOM order, so it
+       takes the wider left column; the role context sits beside it — matching
+       the approved reference layout. */
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+.rr-fit-panel {
+  background: var(--rr-paper, #fffefa);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-lg, 16px);
+  box-shadow: var(--rr-shadow, 0 4px 16px rgba(44, 68, 48, 0.07));
+  padding: var(--rr-space-5, 20px);
+  margin-bottom: var(--rr-space-4, 16px);
+}
+
+.rr-fit-heading {
+  font-family: var(--rr-display, "Lora", Georgia, serif);
+  font-size: var(--rr-text-lg, 20px);
+  margin: 0 0 var(--rr-space-3, 12px);
+}
+
+.rr-fit-subheading {
+  font-family: var(--rr-display, "Lora", Georgia, serif);
+  font-size: var(--rr-text-base, 15px);
+  margin: var(--rr-space-4, 16px) 0 var(--rr-space-2, 8px);
+  padding: 0;
+}
+
+.rr-fit-role-title {
+  font-family: var(--rr-display, "Lora", Georgia, serif);
+  font-size: var(--rr-text-md, 17px);
+  font-weight: 700;
+  margin: 0;
+}
+
+.rr-fit-role-employer {
+  color: var(--rr-muted, #60726b);
+  margin: var(--rr-space-1, 4px) 0 var(--rr-space-3, 12px);
+}
+
+.rr-fit-factlist {
+  list-style: none;
+  margin: 0 0 var(--rr-space-3, 12px);
+  padding: 0;
+}
+
+.rr-fit-factlist li {
+  padding: var(--rr-space-1, 4px) 0;
+}
+
+.rr-fit-hint {
+  color: var(--rr-muted, #60726b);
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-2, 8px) 0;
+}
+
+.rr-fit-uncertain {
+  color: var(--rr-warn, #8a5a00);
+}
+
+.rr-fit-warn {
+  background: var(--rr-warn-bg, #fbf0d3);
+  border: 1px solid var(--rr-gold, #f8cd85);
+  border-radius: var(--rr-radius-sm, 8px);
+  color: var(--rr-warn, #8a5a00);
+  font-size: var(--rr-text-sm, 13px);
+  margin: var(--rr-space-3, 12px) 0;
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-fit-notice {
+  background: var(--rr-tint, #e7efe4);
+  border-radius: var(--rr-radius-sm, 8px);
+  margin: var(--rr-space-3, 12px) 0;
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-fit-error {
+  background: var(--rr-danger-bg, #fbe9e9);
+  border: 1px solid var(--rr-danger-border, #eec5c5);
+  border-radius: var(--rr-radius-sm, 8px);
+  color: var(--rr-danger, #9c2b2b);
+  margin-bottom: var(--rr-space-4, 16px);
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-fit-occurrences {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rr-fit-occurrence {
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--rr-space-1, 4px);
+  padding: var(--rr-space-3, 12px) 0;
+}
+
+.rr-fit-occurrence:first-child {
+  border-top: none;
+}
+
+.rr-fit-occurrence-source {
+  font-weight: 700;
+}
+
+.rr-fit-linkrow {
+  font-size: var(--rr-text-sm, 13px);
+}
+
+.rr-fit-linklabel {
+  color: var(--rr-muted, #60726b);
+}
+
+.rr-fit a {
+  color: var(--rr-accent, #175844);
+}
+
+.rr-fit a:focus-visible,
+.rr-fit button:focus-visible,
+.rr-fit input:focus-visible,
+.rr-fit textarea:focus-visible,
+.rr-fit [tabindex]:focus-visible {
+  outline: 2px solid var(--rr-focus, #d88f5c);
+  outline-offset: 2px;
+}
+
+.rr-fit-radio {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--rr-space-2, 8px);
+  min-height: var(--rr-touch, 44px);
+}
+
+.rr-fit-suggest {
+  background: var(--rr-tint, #e7efe4);
+  border-radius: var(--rr-radius-sm, 8px);
+  margin: var(--rr-space-3, 12px) 0;
+  padding: var(--rr-space-3, 12px);
+}
+
+.rr-fit-group {
+  border: none;
+  margin: 0 0 var(--rr-space-3, 12px);
+  padding: 0;
+}
+
+.rr-fit-facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rr-fit-fact {
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+}
+
+.rr-fit-fact:first-child {
+  border-top: none;
+}
+
+.rr-fit-fact-label {
+  align-items: flex-start;
+  cursor: pointer;
+  display: flex;
+  gap: var(--rr-space-3, 12px);
+  min-height: var(--rr-touch, 44px);
+  padding: var(--rr-space-2, 8px) 0;
+}
+
+.rr-fit-fact-label input[type="checkbox"] {
+  flex: none;
+  margin-top: 3px;
+  height: 20px;
+  width: 20px;
+}
+
+.rr-fit-fact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rr-fit-fact-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-weight: 700;
+  gap: var(--rr-space-2, 8px);
+}
+
+.rr-fit-badge {
+  background: var(--rr-tint, #e7efe4);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-pill, 999px);
+  color: var(--rr-accent, #175844);
+  font-size: var(--rr-text-xs, 12px);
+  font-weight: 400;
+  padding: 1px var(--rr-space-2, 8px);
+}
+
+.rr-fit-capture {
+  border-top: 1px solid var(--rr-line, #dfe3d8);
+  margin-top: var(--rr-space-4, 16px);
+  padding-top: var(--rr-space-3, 12px);
+}
+
+.rr-fit-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rr-space-3, 12px);
+  margin-top: var(--rr-space-4, 16px);
+}
+
+.rr-fit-button,
+.rr-fit-primary {
+  align-items: center;
+  border-radius: var(--rr-radius-pill, 999px);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-weight: 700;
+  justify-content: center;
+  min-height: var(--rr-touch, 44px);
+  padding: var(--rr-space-2, 8px) var(--rr-space-5, 20px);
+  text-decoration: none;
+}
+
+.rr-fit-button {
+  background: transparent;
+  border: 1px solid var(--rr-accent, #175844);
+  color: var(--rr-accent, #175844);
+}
+
+.rr-fit-primary {
+  background: var(--rr-accent, #175844);
+  border: 1px solid var(--rr-accent, #175844);
+  color: var(--rr-on-accent, #fffefa);
+}
+
+.rr-fit-button:disabled,
+.rr-fit-primary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.rr-fit-field {
+  margin-bottom: var(--rr-space-4, 16px);
+}
+
+.rr-fit-label {
+  display: block;
+  font-weight: 700;
+  margin-bottom: var(--rr-space-1, 4px);
+}
+
+.rr-fit-optional {
+  color: var(--rr-muted, #60726b);
+  font-weight: 400;
+}
+
+.rr-fit-input,
+.rr-fit-textarea {
+  background: var(--rr-paper, #fffefa);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-sm, 8px);
+  color: var(--rr-ink, #193f35);
+  font: inherit;
+  max-width: 100%;
+  padding: var(--rr-space-2, 8px) var(--rr-space-3, 12px);
+  width: 100%;
+}
+
+.rr-fit-input {
+  min-height: var(--rr-touch, 44px);
+}
+
+.rr-fit-textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.rr-fit-check {
+  align-items: flex-start;
+  cursor: pointer;
+  display: flex;
+  gap: var(--rr-space-2, 8px);
+  min-height: var(--rr-touch, 44px);
+  padding: var(--rr-space-2, 8px) 0;
+}
+
+.rr-fit-check input[type="checkbox"] {
+  flex: none;
+  height: 20px;
+  margin-top: 2px;
+  width: 20px;
+}
+
+.rr-fit-dialog-backdrop {
+  align-items: center;
+  background: var(--rr-overlay, rgba(16, 22, 37, 0.45));
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: var(--rr-space-4, 16px);
+  position: fixed;
+  z-index: 60;
+}
+
+.rr-fit-dialog {
+  background: var(--rr-paper, #fffefa);
+  border: 1px solid var(--rr-line, #dfe3d8);
+  border-radius: var(--rr-radius-lg, 16px);
+  box-shadow: var(--rr-shadow-lg, 0 18px 50px rgba(14, 41, 44, 0.27));
+  max-height: 90vh;
+  max-width: 480px;
+  overflow: auto;
+  padding: var(--rr-space-5, 20px);
+  width: 100%;
+}
+
+/* Small screens: stack action buttons full-width for touch. */
+@media (max-width: 600px) {
+  .rr-fit-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .rr-fit-actions .rr-fit-button,
+  .rr-fit-actions .rr-fit-primary {
+    width: 100%;
+  }
+}
+
+/* iOS zoom guard for form controls on touch devices. */
+@media (pointer: coarse) {
+  .rr-fit input,
+  .rr-fit textarea {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-fit *,
+  .rr-fit *::before,
+  .rr-fit *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}

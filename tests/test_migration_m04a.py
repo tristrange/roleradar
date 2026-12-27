@@ -1,10 +1,9 @@
 """M04A migration test: a clean database and a populated M03 fixture both
-upgrade to Alembic head (0008_vacancy_decisions) twice; the two known live
-namespaces get deterministic allowlist bindings; a populated board-shaped
-namespace without a reviewed binding STOPS the upgrade with a diagnostic;
-existing occurrences, handles, evidence, coverage, policies, ledger and
-restrictions survive; the supported M03 match is preserved in both arrival
-orders after upgrade.
+upgrade to the current Alembic head twice; the two known live namespaces get
+deterministic allowlist bindings; a populated board-shaped namespace without
+a reviewed binding STOPS the upgrade with a diagnostic; existing occurrences,
+handles, evidence, coverage, policies, ledger and restrictions survive; the
+supported M03 match is preserved in both arrival orders after upgrade.
 
 Runs against its own disposable database (created/dropped by the test); the
 shared test database is untouched.
@@ -18,6 +17,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 
@@ -59,6 +59,12 @@ def _alembic(url: str) -> AlembicConfig:
     cfg = AlembicConfig("alembic.ini")
     cfg.set_main_option("sqlalchemy.url", url)
     return cfg
+
+
+def _current_head() -> str:
+    """The single current Alembic head, resolved from the script directory so
+    this test keeps exercising LATEST as new migrations are added."""
+    return ScriptDirectory.from_config(AlembicConfig("alembic.ini")).get_current_head()
 
 
 def _fresh_db() -> None:
@@ -186,7 +192,7 @@ def test_clean_upgrade_to_head_twice() -> None:
         engine = _engine()
         with engine.connect() as conn:
             heads = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
-            assert heads == [("0008_vacancy_decisions",)]
+            assert heads == [(_current_head(),)]
             # allowlist bindings seeded even on an empty catalog
             rows = conn.execute(
                 text(

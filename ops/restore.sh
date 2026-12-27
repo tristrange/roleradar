@@ -252,14 +252,16 @@ cmd_run() {
         || { echo "restore: replan on restored copy failed" >&2; exit 1; }
 
     echo "== restore: verification queries (counts only, never content) =="
-    local decisions removals ledger vacancies tlibpq embargoes
+    local decisions removals ledger vacancies tlibpq embargoes applications career_profile
     tlibpq="$(libpq_dsn "$target_dsn")"
     decisions="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM vacancy_decisions' 2>/dev/null || echo '?')"
     removals="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM occurrence_removals' 2>/dev/null || echo '?')"
     ledger="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM provider_requests' 2>/dev/null || echo '?')"
     vacancies="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM vacancies' 2>/dev/null || echo '?')"
     embargoes="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM live_embargoes' 2>/dev/null || echo '?')"
-    echo "vacancies=$vacancies vacancy_decisions=$decisions occurrence_removals=$removals provider_requests=$ledger live_embargoes=$embargoes"
+    applications="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM applications' 2>/dev/null || echo '?')"
+    career_profile="$(PGCONNECT_TIMEOUT=5 "$PSQL_BIN" "$tlibpq" -tAc 'SELECT count(*) FROM career_profile' 2>/dev/null || echo '?')"
+    echo "vacancies=$vacancies vacancy_decisions=$decisions occurrence_removals=$removals provider_requests=$ledger live_embargoes=$embargoes applications=$applications career_profile=$career_profile"
     echo "restore: OK — isolated copy at '$target'; original database untouched;"
     echo "restore: erased content reconciliation, ledger high-water and embargo recovery are covered by"
     echo "restore: tests/test_m09a2_backup_restore.py (synthetic drill);"

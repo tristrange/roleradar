@@ -115,6 +115,29 @@ curl -X POST 'http://127.0.0.1:8000/review/undo' -H 'Content-Type: application/j
 
 Decisions persist in `vacancy_decisions` (migration `0008`). Undo receipts are in-process only (10-minute window, forgotten on restart); the decision itself persists. Restore clears the personal decision; on conflict it clears the whole group atomically.
 
+### Applications (M07B, ADR 0010)
+
+All application and profile responses are `Cache-Control: no-store`. Mutations require a loopback Host, an exact same Origin when one is sent, and a ≤ 16 KiB JSON body. First submission (`preparing → applied`) requires explicit confirmation, a fresh application-bound basis from the detail's `identity.basis`, and acknowledgment of any missing document; later corrections among submitted statuses use the revision alone. The entry-context basis from `GET /applications/entry/{handle}` is creation-kind and is not valid for submission.
+
+```sh
+curl 'http://127.0.0.1:8000/career-profile'                          # singleton career profile + revision
+curl -X PUT 'http://127.0.0.1:8000/career-profile' -H 'Content-Type: application/json' \
+  -d '{"revision":1,"profile":{...}}'                                 # save / confirmed clear
+curl 'http://127.0.0.1:8000/applications/entry/42'                   # entry context + creation basis
+curl 'http://127.0.0.1:8000/applications?status=preparing&limit=20&offset=0'
+curl -X POST 'http://127.0.0.1:8000/applications' -H 'Content-Type: application/json' \
+  -d '{"target_handle":42,"basis":"<entry creation basis>"}'
+curl 'http://127.0.0.1:8000/applications/7'                          # detail + full draft + identity.basis
+curl -X PUT 'http://127.0.0.1:8000/applications/7' -H 'Content-Type: application/json' \
+  -d '{"revision":2,"draft":{...}}'                                   # revision-checked draft/notes/reminder
+curl -X POST 'http://127.0.0.1:8000/applications/7/status' -H 'Content-Type: application/json' \
+  -d '{"revision":2,"to_status":"applied","confirm_submit":true,"basis":"<identity.basis>"}'
+curl -X POST 'http://127.0.0.1:8000/applications/7/delete' -H 'Content-Type: application/json' \
+  -d '{"revision":2,"confirm":true}'
+```
+
+Applications persist in `applications` / `application_drafts` / `application_status_events` with the singleton `career_profile` (migration `0009`). An application is keyed by its own stable private ID with a polymorphic `target_handle` (no FK to `vacancies`) and a nullable `anchor_occurrence_id` (`ON DELETE SET NULL`), so erasure or a merge never cascades loss of the owner's record. Submitted drafts freeze; notes and reminders stay editable.
+
 ### Live lookup (M04E/M04F, mode C — transient, no-store, memory-only)
 
 Served only when `[live_lookup].allow` / `search_allow` are non-empty in config.
@@ -158,6 +181,9 @@ uv run python -m roleradar serve   # dashboard at http://127.0.0.1:8000/
 ```
 
 ## Verify a change
+
+Pre-commit hooks (ruff format + ruff check) run automatically on commit.
+One-time setup: `uv sync && uv run pre-commit install`.
 
 ```sh
 uv run ruff format --check

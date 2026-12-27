@@ -35,10 +35,20 @@ export class ApiError extends Error {
 }
 
 let generation = 0;
+// Task 15 correction — concealment aborts in-flight requests, not just their
+// responses. Each request combines its own timeout (and caller signal) with
+// the CURRENT generation's abort signal; invalidateApiRequests() aborts that
+// generation and opens a fresh one, so requests started afterwards are
+// unaffected. Late responses were already ignored via the generation check;
+// aborting additionally stops the network transfer while the page is
+// concealed (ADR 0009: hide and invalidate sensitive views before suspension).
+let generationAbort: AbortController = new AbortController();
 export const apiAvailability = new EventTarget();
 
 export function invalidateApiRequests(): void {
   generation += 1;
+  generationAbort.abort();
+  generationAbort = new AbortController();
 }
 
 export function isUnavailable(error: unknown): boolean {
@@ -48,15 +58,17 @@ export function isUnavailable(error: unknown): boolean {
   return error.status >= 500 || error.status === 401 || error.status === 403;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit, reportFailure = true): Promise<T> {
   const started = generation;
   const timeout = AbortSignal.timeout(
     path === "/live/search" || path === "/live/lookup" ? 45_000 : 6_000,
   );
+  const signals: AbortSignal[] = [generationAbort.signal, timeout];
+  if (init?.signal) signals.push(init.signal);
   try {
     const resp = await fetch(path, {
       ...init,
-      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      signal: AbortSignal.any(signals),
       headers: { Accept: "application/json", ...(init?.headers ?? {}) },
       // WebKit can send Origin: null for explicit same-origin mode with no-referrer.
       redirect: "error",
@@ -79,6 +91,18 @@ async function requestJson<T>(path: string, init?: RequestInit, reportFailure = 
           } else {
             detail = JSON.stringify(d);
           }
+        } else if (
+          body &&
+          typeof body === "object" &&
+          "error" in body &&
+          typeof body.error === "string" &&
+          "message" in body &&
+          typeof body.message === "string"
+        ) {
+          // M07B application workspace envelope (ADR 0010): a frozen code and
+          // a static message at the top level, never an echo of input.
+          code = body.error;
+          detail = body.message;
         }
       } catch {
         // Keep the HTTP status when the error has no usable JSON body.

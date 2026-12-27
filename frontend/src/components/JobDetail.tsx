@@ -1,9 +1,69 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
+import type { ApplicationEntrySlotProps } from "../applications/contracts";
 import type { Job } from "../types";
 import type { ReviewFx } from "../reviewActions";
 import { ErrorBox, Loading } from "./Status";
 import { DetailBody } from "../detail/DetailBody";
+
+/**
+ * M07B task 07 — host binding for the application entry actions. The host
+ * (App) supplies this only while the application workspace is bound; task 14
+ * may refine roleContext/disabledReason with server entry-context data.
+ * Unbound (undefined): no entry controls render anywhere.
+ */
+export interface ApplicationEntryBinding {
+  /** Called with the EXACT requested handle (alias preserved) on Prepare. */
+  onPrepare: (targetHandle: number) => void;
+  /** Open the career profile workspace root. */
+  onOpenProfile: () => void;
+  /** Optional host-supplied label context (defaults to the displayed job). */
+  roleContext?: { title: string | null; employer_label: string | null } | null;
+  /** Optional host-supplied disabled reason (e.g. server entry state); takes
+   *  precedence over the client-side checks below. */
+  disabledReason?: string | null;
+}
+
+/**
+ * Builds the frozen 01 ApplicationEntrySlotProps for a displayed job.
+ *
+ * - targetHandle is the EXACT requested handle: a detail served through an
+ *   absorbed-handle alias prepares that alias (job.resolved_from), never the
+ *   canonical vacancy id — mirroring the M07A review-action rule.
+ * - Client-side disabled reasons cover the contexts the projection can know:
+ *   content-free handles (missing), conflicting personal decisions, and a
+ *   review write in flight. Server-side entry state (unavailable, ambiguous,
+ *   stale basis) is owned by task 12 and arrives via binding.disabledReason.
+ * - The M07A action_basis is NEVER used here; task 12 obtains the fresh
+ *   application-creation basis from GET /applications/entry/{handle}.
+ */
+export function createApplicationEntrySlotProps(
+  job: Job,
+  binding: ApplicationEntryBinding,
+  options: { reviewPending?: boolean } = {},
+): ApplicationEntrySlotProps {
+  const targetHandle = job.resolved_from ?? job.id;
+  let disabledReason = binding.disabledReason ?? null;
+  if (disabledReason === null) {
+    if (job.state === "content_free") {
+      disabledReason = "Preparing is unavailable: this handle's source content was removed.";
+    } else if (job.personal_state === "conflict") {
+      disabledReason = "Preparing is unavailable while saved decisions conflict; review them first.";
+    } else if (options.reviewPending === true) {
+      disabledReason = "Available once the current change finishes.";
+    }
+  }
+  return {
+    targetHandle,
+    roleContext: binding.roleContext ?? {
+      title: job.title,
+      employer_label: job.employer_label,
+    },
+    disabledReason,
+    onPrepare: binding.onPrepare,
+    onOpenProfile: binding.onOpenProfile,
+  };
+}
 
 /**
  * M05B scoped detail surface, Copenhagen redesign (task 05).
@@ -41,6 +101,7 @@ export function JobDetail({
   presentation = "modal",
   showClose = true,
   showReviewFeedback = true,
+  applicationEntry,
 }: {
   jobId: number;
   state: { data: Job | null; error: string | null; loading: boolean; reload: () => void };
@@ -60,6 +121,9 @@ export function JobDetail({
   showClose?: boolean;
   /** Automatic previews delegate Undo/errors to the app-level slot. */
   showReviewFeedback?: boolean;
+  /** M07B task 07: application entry binding. When present, the displayed
+   *  job renders the Prepare application / Career profile actions. */
+  applicationEntry?: ApplicationEntryBinding;
 }) {
   const { data: job, error, loading, reload } = state;
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -150,6 +214,15 @@ export function JobDetail({
 
   const titleId = "detail-heading";
 
+  // M07B: the entry slot props exist only when the host bound the workspace
+  // AND a job is actually displayed (loading/error render no entry controls).
+  const entrySlotProps: ApplicationEntrySlotProps | undefined =
+    applicationEntry != null && job != null
+      ? createApplicationEntrySlotProps(job, applicationEntry, {
+          reviewPending: reviewFx?.pending === true,
+        })
+      : undefined;
+
   const bodyContent = (
     <>
       {loading && <Loading label="Loading vacancy…" />}
@@ -175,6 +248,7 @@ export function JobDetail({
           showReviewFeedback={showReviewFeedback && !isFocus}
           titleId={titleId}
           presentation={presentation}
+          applicationEntry={entrySlotProps}
         />
       ) : (
         // Loading or error: keep the labelled title so aria-labelledby

@@ -1,10 +1,13 @@
 """M07A migration + backup/restore tests (ADR 0008, migration 0008).
 
-- A clean database upgrades to head (0008_vacancy_decisions) twice
-  (idempotent); the decision table starts EMPTY with the state CHECK
-  constraint and the nullable-occurrence index.
-- An upgrade from 0007_live_embargoes keeps the existing catalog intact and
-  starts with an empty decision table; downgrade drops only the new table.
+- A clean database upgrades to the M07A boundary (0008_vacancy_decisions)
+  twice (idempotent); the decision table starts EMPTY with the state CHECK
+  constraint and the nullable-occurrence index. The boundary is targeted
+  explicitly so later migrations (e.g. 0009) do not change what this test
+  proves about the M07A table shape.
+- An upgrade from 0007_live_embargoes to 0008_vacancy_decisions keeps the
+  existing catalog intact and starts with an empty decision table; the exact
+  0008 -> 0007 downgrade drops only the decision table.
 - Backup/restore: a consistent same-catalog backup (TEMPLATE copy of the
   disposable database, the same cluster) restored into an ISOLATED database
   preserves decision IDs, alias interpretation and Review counts.
@@ -50,6 +53,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 MC = registry_mc()
+
+# The M07A boundary this suite proves. Targeted explicitly (not "head") so
+# later additive migrations do not change what these tests assert.
+M07A_REV = "0008_vacancy_decisions"
+M07A_BASE = "0007_live_embargoes"
 
 
 def _alembic(url: str) -> AlembicConfig:
@@ -107,12 +115,14 @@ def _seed_catalog(sf: sessionmaker) -> dict[str, int]:
 def test_clean_upgrade_to_head_twice_and_table_shape() -> None:
     _drop_create(MIG_DB)
     try:
-        command.upgrade(_alembic(MIG_URL), "head")
-        command.upgrade(_alembic(MIG_URL), "head")  # idempotent at head
+        # Target the M07A boundary explicitly: this test proves the decision
+        # table's shape at its introducing revision, independent of later heads.
+        command.upgrade(_alembic(MIG_URL), M07A_REV)
+        command.upgrade(_alembic(MIG_URL), M07A_REV)  # idempotent at the boundary
         engine = _engine(MIG_URL)
         with engine.connect() as conn:
             heads = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
-            assert heads == [("0008_vacancy_decisions",)]
+            assert heads == [(M07A_REV,)]
             # state CHECK constraint present
             checks = conn.execute(
                 text(
@@ -160,32 +170,34 @@ def test_clean_upgrade_to_head_twice_and_table_shape() -> None:
 def test_upgrade_from_0007_preserves_catalog_and_starts_empty() -> None:
     _drop_create(MIG_DB)
     try:
-        command.upgrade(_alembic(MIG_URL), "0007_live_embargoes")
+        command.upgrade(_alembic(MIG_URL), M07A_BASE)
         engine = _engine(MIG_URL)
         sf = sessionmaker(bind=engine, expire_on_commit=False)
         ids = _seed_catalog(sf)
         with sf() as session:
             assert session.execute(select(Vacancy.id)).scalars().all()
-        # upgrade to head: catalog intact, decision table empty
-        command.upgrade(_alembic(MIG_URL), "head")
+        # upgrade 0007 -> 0008 (the M07A boundary): catalog intact, decision table empty
+        command.upgrade(_alembic(MIG_URL), M07A_REV)
         engine2 = _engine(MIG_URL)
         with engine2.connect() as conn:
             heads = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
-            assert heads == [("0008_vacancy_decisions",)]
+            assert heads == [(M07A_REV,)]
             assert conn.execute(text("SELECT count(*) FROM vacancy_decisions")).scalar_one() == 0
         with sessionmaker(bind=engine2)() as session:
             occs = session.execute(select(SourceOccurrence)).scalars().all()
             assert {o.external_id: o.vacancy_id for o in occs} == ids
-        # downgrade drops only the decision table; upgrade again works
-        command.downgrade(_alembic(MIG_URL), "-1")
+        # downgrade across the exact 0008 -> 0007 boundary drops only the
+        # decision table; re-upgrade to 0008 works. (A relative "-1" from a
+        # later head would remove different tables, so the boundary is named.)
+        command.downgrade(_alembic(MIG_URL), M07A_BASE)
         with engine2.connect() as conn:
             assert (
                 conn.execute(text("SELECT to_regclass('vacancy_decisions')")).scalar_one() is None
             )
-        command.upgrade(_alembic(MIG_URL), "head")
+        command.upgrade(_alembic(MIG_URL), M07A_REV)
         with engine2.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).fetchall() == [
-                ("0008_vacancy_decisions",)
+                (M07A_REV,)
             ]
     finally:
         with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
