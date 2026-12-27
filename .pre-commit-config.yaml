@@ -1,0 +1,12 @@
+# Pre-commit hooks: catch formatting/lint issues at commit time, not in CI.
+# Install with: uv run pre-commit install
+# Run manually: uv run pre-commit run --all-files
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-format
+        name: ruff format (auto-fix)
+      - id: ruff-check
+        name: ruff check (lint)
+        args: [--fix]

@@ -182,6 +182,9 @@ uv run python -m roleradar serve   # dashboard at http://127.0.0.1:8000/
 
 ## Verify a change
 
+Pre-commit hooks (ruff format + ruff check) run automatically on commit.
+One-time setup: `uv sync && uv run pre-commit install`.
+
 ```sh
 uv run ruff format --check
 uv run ruff check
